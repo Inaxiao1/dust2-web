@@ -76,7 +76,10 @@ export function mountRoomDirectory(section, {
     const card = node('article', 'directory-room' + (locked ? ' is-locked' : ''), '');
     const details = node('div', 'directory-details', '');
     const name = room.mapNameZh || room.mapName || room.mapId;
-    const title = node('h3', '', name + ' · ' + modeLabels[room.mode]);
+    const targetTag = Number.isInteger(room.winTarget) && room.winTarget > 0
+      ? (room.mode === 'deathmatch' ? ` · ${room.winTarget}杀` : ` · ${room.winTarget}胜`)
+      : '';
+    const title = node('h3', '', name + ' · ' + modeLabels[room.mode] + targetTag);
     if (locked) {
       const lockBadge = document.createElement('span');
       lockBadge.className = 'room-lock-badge';
@@ -86,8 +89,12 @@ export function mountRoomDirectory(section, {
     details.append(title);
     const seats = room.capacity - room.humans;
     const nodePrefix = room.nodeLabel ? room.nodeLabel + ' · ' : '';
+    const remSec = Number(room.remainingSeconds);
+    const remTag = Number.isFinite(remSec) && remSec > 0
+      ? ' · 剩 ' + Math.max(1, Math.ceil(remSec / 60)) + ' 分钟'
+      : '';
     details.append(node('div', 'directory-meta', nodePrefix + '房间 ' + room.code + ' · ' + room.humans + ' 名玩家 · '
-      + room.bots + ' 名人机 · 可加入 ' + (room.joinable ? seats : 0) + ' 人'));
+      + room.bots + ' 名人机 · 可加入 ' + (room.joinable ? seats : 0) + ' 人' + remTag));
     details.append(node('div', 'directory-players', '在线玩家　' + room.players.join('、')));
     const joinable = room.joinable && seats > 0;
     const fallback = graphicsMode === 'quality' && !room.qualityAvailable;

@@ -17,7 +17,7 @@ import { PRIMARY_WEAPONS } from '../shared/weapons.js';
 import { normalizeSkinLoadout } from '../shared/skins.js';
 import { normalizeAgentLoadout } from '../shared/agents.js';
 import { normalizeBotDifficulty } from '../shared/bot-difficulty.js';
-import { botCount } from '../shared/match-rules.js';
+import { botCount, normalizeWinTarget } from '../shared/match-rules.js';
 import { isMusicKit } from '../shared/music-kits.js';
 
 const WS_CONNECTING = 0;
@@ -182,6 +182,7 @@ export function createLocalBotSocket({ mapConfig, meta, nav, breakableCollision 
       const team = ['T', 'CT'].includes(msg.team) ? msg.team : 'auto';
       const bots = botCount(msg.bots);
       const botDifficulty = normalizeBotDifficulty(msg.botDifficulty);
+      const winTarget = normalizeWinTarget(mode, msg.winTarget);
       const primary = PRIMARY_WEAPONS.includes(msg.primary) ? msg.primary : 'auto';
       const name = (typeof msg.name === 'string' ? msg.name : 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20) || 'Player';
       const settings = {
@@ -207,6 +208,7 @@ export function createLocalBotSocket({ mapConfig, meta, nav, breakableCollision 
           mode,
           bots,
           botDifficulty,
+          winTarget,
           visibility: 'private',
           privateMap: localRuntime,
         });

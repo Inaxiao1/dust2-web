@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
 import {GameRoom,sanitizeInput} from '../server/game.js';
 import {initPhysics} from '../shared/physics.js';
-import {defuseDecision} from '../shared/match-rules.js';
+import {defuseDecision,DEFUSE_WIN_TARGETS,DEATHMATCH_WIN_TARGETS,QUICK_JOIN_WIN_TARGETS,roomTimeLimitSeconds} from '../shared/match-rules.js';
 import {BOT_AIM,smoothBotAim,angleDifference} from '../server/bot-aim.js';
 import {GrenadeSimulation} from '../server/grenades.js';
 import {DroppedWeapons} from '../server/dropped-weapons.js';
@@ -145,4 +145,114 @@ test('real sockets enforce owner-only bot changes and drop message bounds',{time
   await delay(260);other.send({type:'setBots',bots:0});assert.equal((await other.wait(m=>m.type==='botsUpdated')).botCount,0);
   room.round.phase='live';const player=room.players.get(other.welcome.id);player.alive=true;room.giveWeapon(player,'awp');room.selectSlot(player,1);
   other.send({type:'dropWeapon'});assert.equal((await other.wait(m=>m.type==='weaponDropped')).weaponId,'awp');other.send({type:'dropWeapon'});assert.equal((await other.wait(m=>m.type==='error')).code,'DROP_RATE');
+});
+
+test('configurable defuse targets (5/10/16) swap at halfRounds, win at target, and enter MR3 overtime',()=>{
+  assert.deepEqual([...DEFUSE_WIN_TARGETS],[5,10,16]);
+  assert.deepEqual(QUICK_JOIN_WIN_TARGETS,{defuse:5,deathmatch:40});
+  for(const [target,expectedLimit] of [[5,900],[10,1500],[16,2100]]){
+    const half=target-1,regMax=half*2,otTarget=half+4;
+    assert.equal(roomTimeLimitSeconds('defuse',target),expectedLimit);
+    const swap=defuseDecision({A:half,B:0},half,target);
+    assert.equal(swap.swapSides,true);assert.equal(swap.resetMoney,800);assert.equal(swap.winnerTeamId,null);
+    const win=defuseDecision({A:target,B:0},target,target);
+    assert.equal(win.winnerTeamId,'A');assert.equal(win.winTarget,target);
+    const ot=defuseDecision({A:half,B:half},regMax,target);
+    assert.equal(ot.period,'overtime');assert.equal(ot.overtimeNumber,1);assert.equal(ot.winTarget,otTarget);assert.equal(ot.resetMoney,10000);
+  }
+  let now=200000;
+  const room=new GameRoom('DEF5QA',{mode:'defuse',bots:0,winTarget:5,clock:()=>now,traceBullet:null});
+  const a=room.addHuman({},{name:'A',team:'CT'}),b=room.addHuman({},{name:'B',team:'T'});
+  assert.equal(room.match.winTarget,5);assert.equal(room.match.regulationHalfRounds,4);
+  assert.equal(room.match.timeLimitSeconds,900);assert.equal(room.match.expiresAt,now+900000);
+  for(let i=0;i<4;i++){winRound(room,i<3?'A':'B');if(i<3)room.startRound();}
+  assert.equal(a.team,'CT');
+  room.startRound();
+  assert.equal(a.team,'T');assert.equal(b.team,'CT');assert.equal(room.scores.T,3);assert.equal(room.scores.CT,1);
+  winRound(room,'A');room.startRound();winRound(room,'A');
+  assert.equal(room.match.status,'ended');assert.equal(room.match.winnerTeamId,'A');assert.equal(room.matchSnapshot().teams.A.score,5);
+});
+
+test('configurable deathmatch targets (40/70/100) end at exact target with calibrated countdowns',()=>{
+  assert.deepEqual([...DEATHMATCH_WIN_TARGETS],[40,70,100]);
+  for(const [target,expectedLimit] of [[40,600],[70,900],[100,1200]]){
+    let now=300000;
+    const room=new GameRoom('DM'+target,{mode:'deathmatch',bots:0,winTarget:target,clock:()=>now,traceBullet:null});
+    const a=room.addHuman({},{name:'A',team:'CT'}),b=room.addHuman({},{name:'B',team:'T'});
+    assert.equal(room.match.winTarget,target);assert.equal(room.match.timeLimitSeconds,expectedLimit);
+    assert.equal(room.match.expiresAt,now+expectedLimit*1000);
+    for(let i=0;i<target-1;i++){b.alive=true;b.health=100;room.kill(b,a,'m4a1');}
+    assert.equal(room.match.status,'live');assert.equal(room.scores.CT,target-1);
+    b.alive=true;b.health=100;room.kill(b,a,'m4a1');
+    assert.equal(room.match.status,'ended');assert.equal(room.match.winnerTeamId,a.teamId);assert.equal(room.scores.CT,target);
+    assert.ok(room.match.reason.includes(String(target)));
+  }
+});
+
+test('room hard-termination countdown settles by score, kills tiebreak, or draw',()=>{
+  // 1. Score leader wins on timeout
+  {
+    let now=400000;
+    const room=new GameRoom('TMO1',{mode:'deathmatch',bots:0,winTarget:40,rules:{roomTimeLimitSeconds:60},clock:()=>now,traceBullet:null});
+    const a=room.addHuman({},{name:'A',team:'CT'}),b=room.addHuman({},{name:'B',team:'T'});
+    room.kill(b,a,'m4a1');room.kill(b,a,'m4a1');
+    now+=59000;room.tick();assert.equal(room.match.status,'live');
+    now+=1500;room.tick();
+    assert.equal(room.match.status,'ended');assert.equal(room.match.winnerTeamId,a.teamId);
+    assert.equal(room.round.phase,'matchEnded');assert.ok(room.match.reason.includes('倒计时'));
+  }
+  // 2. Tied score settles by total team kills
+  {
+    let now=500000;
+    const room=new GameRoom('TMO2',{mode:'defuse',bots:0,winTarget:5,rules:{roomTimeLimitSeconds:60},clock:()=>now,traceBullet:null});
+    const a=room.addHuman({},{name:'A',team:'CT'}),b=room.addHuman({},{name:'B',team:'T'});
+    winRound(room,'A');room.startRound();winRound(room,'B');room.startRound();
+    a.kills=3;b.kills=1;
+    now+=61000;room.tick();
+    assert.equal(room.match.status,'ended');assert.equal(room.match.winnerTeamId,a.teamId);
+    assert.ok(room.match.reason.includes('总击杀'));
+  }
+  // 3. Tied score and tied kills settles cleanly as a draw
+  {
+    let now=600000;
+    const room=new GameRoom('TMO3',{mode:'defuse',bots:0,winTarget:5,rules:{roomTimeLimitSeconds:60},clock:()=>now,traceBullet:null});
+    room.addHuman({},{name:'A',team:'CT'});room.addHuman({},{name:'B',team:'T'});
+    now+=61000;room.tick();
+    assert.equal(room.match.status,'ended');assert.equal(room.match.winnerTeamId,null);
+    assert.equal(room.round.phase,'matchEnded');assert.equal(room.round.winner,null);
+    assert.ok(room.match.reason.includes('平局'));
+  }
+});
+
+test('real sockets accept valid custom winTarget, reject invalid values, and expose countdown in room-directory.json',{timeout:15000},async t=>{
+  const app=await startGameServer({port:0,host:'127.0.0.1',performanceDirectory:true});t.after(()=>app.close());
+  async function connectJoin(payload){
+    const ws=new WebSocket(`ws://127.0.0.1:${app.port}/ws`),messages=[];
+    ws.on('message',raw=>messages.push(JSON.parse(raw)));
+    await once(ws,'open');
+    ws.send(JSON.stringify({type:'join',name:'TargetQA',bots:0,...payload}));
+    const wait=async pred=>{for(let i=0;i<300;i++){const idx=messages.findIndex(pred);if(idx>=0)return messages.splice(idx,1)[0];await delay(10);}throw Error('Socket timeout');};
+    return {ws,wait};
+  }
+  const dm=await connectJoin({room:'DM40QA',mode:'deathmatch',winTarget:40});
+  t.after(()=>dm.ws.terminate());
+  const dmWelcome=await dm.wait(m=>m.type==='welcome');
+  assert.equal(dmWelcome.match.winTarget,40);assert.equal(dmWelcome.match.timeLimitSeconds,600);assert.ok(dmWelcome.match.expiresAt>Date.now());
+
+  const df=await connectJoin({room:'DF05QA',mode:'defuse',winTarget:5});
+  t.after(()=>df.ws.terminate());
+  const dfWelcome=await df.wait(m=>m.type==='welcome');
+  assert.equal(dfWelcome.match.winTarget,5);assert.equal(dfWelcome.match.timeLimitSeconds,900);assert.ok(dfWelcome.match.expiresAt>Date.now());
+
+  const bad=await connectJoin({room:'BADTQA',mode:'deathmatch',winTarget:999});
+  t.after(()=>bad.ws.terminate());
+  const err=await bad.wait(m=>m.type==='error');
+  assert.equal(err.code,'BAD_JOIN');
+
+  const res=await fetch(`http://127.0.0.1:${app.port}/room-directory.json`);
+  const rows=await res.json();
+  const dmRow=rows.find(r=>r.code==='DM40QA');
+  const dfRow=rows.find(r=>r.code==='DF05QA');
+  assert.equal(dmRow?.winTarget,40);assert.ok(dmRow?.remainingSeconds>0&&dmRow.remainingSeconds<=600);
+  assert.equal(dfRow?.winTarget,5);assert.ok(dfRow?.remainingSeconds>0&&dfRow.remainingSeconds<=900);
 });

@@ -74,9 +74,12 @@ test('directory follows real map workers and shared graphics rooms', {skip:!inst
   const other = await join(dust.performanceURL, {name:'Second map',mode:'defuse'});
   const rows = await waitRooms(rows => rows.length === 2 && rows.some(row => row.humans === 2));
   const shared = rows.find(row => row.mapId === mirage.id);
-  assert.deepEqual(shared, {
+  const { expiresAt, remainingSeconds, ...sharedRest } = shared;
+  assert.ok(Number.isFinite(expiresAt) && expiresAt > Date.now());
+  assert.ok(remainingSeconds > 0 && remainingSeconds <= 1200);
+  assert.deepEqual(sharedRest, {
     id:'de_mirage:SAMECODE',mapId:'de_mirage',mapName:'Mirage',mapNameZh:'荒漠迷城',qualityAvailable:!!mirage.qualityURL,
-    code:'SAMECODE',mode:'deathmatch',humans:2,bots:2,players:['FPS','Guest'],capacity:10,joinable:true,
+    code:'SAMECODE',mode:'deathmatch',winTarget:100,timeLimitSeconds:1200,humans:2,bots:2,players:['FPS','Guest'],capacity:10,joinable:true,
     full:false,phase:'live',scores:{CT:0,T:0},botDifficulty:'normal'
   });
   assert.deepEqual(rows.find(row => row.id === 'de_dust2:SAMECODE').players,['Second map']);

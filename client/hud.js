@@ -157,12 +157,24 @@ export class HUD {
 
     const roundLeft = Math.max(0, number(round.timeLeft) - elapsed);
     const bombLeft = Math.max(0, number(bomb.remaining) - elapsed);
-    this.text('round-time', round.phase==='matchEnded'?'结束':bomb.state === 'planted' ? clockText(bombLeft) : mode === 'deathmatch' ? '100' : round.phase === 'waiting' ? '—' : clockText(roundLeft));
-    if (this.elements['round-time']) this.elements['round-time'].style.color = bomb.state === 'planted' ? '#ffb28c' : '';
+    const match = snapshot.match || {};
+    const winTarget = number(match.winTarget, mode === 'deathmatch' ? 100 : 13);
+    const expiresAt = number(match.expiresAt, 0);
+    const roomLeft = expiresAt > 0 ? Math.max(0, (expiresAt - number(snapshot.time)) / 1000 - elapsed) : null;
+    this.text('round-time', round.phase === 'matchEnded' ? '结束' : bomb.state === 'planted' ? clockText(bombLeft) : mode === 'deathmatch' ? (roomLeft !== null ? clockText(roomLeft) : String(winTarget)) : round.phase === 'waiting' ? '—' : clockText(roundLeft));
+    if (this.elements['round-time']) {
+      this.elements['round-time'].style.color = bomb.state === 'planted' ? '#ffb28c'
+        : (mode === 'deathmatch' && roomLeft !== null && roomLeft <= 30) ? '#ff7c6e'
+          : (mode === 'deathmatch' && roomLeft !== null && roomLeft <= 120) ? '#ffd384' : '';
+    }
+    const roomTag = roomLeft !== null && round.phase !== 'matchEnded' ? ` · 房剩 ${clockText(roomLeft)}` : '';
     this.text('round-state', bomb.state === 'planted' ? `${bomb.site || ''} 区 · 炸弹已安装` :
-      round.phase==='matchEnded'?'比赛结束':mode === 'deathmatch' ? '率先获得 100 次击杀' : round.phase === 'waiting' ? '等待双方玩家' :
-        round.phase === 'freeze' ? `回合 ${number(round.number, 1)} · 准备` :
-          round.phase === 'ended' ? '下一回合即将开始' : `回合 ${number(round.number, 1)}`);
+      round.phase === 'matchEnded' ? '比赛结束' : mode === 'deathmatch' ? `目标 ${winTarget} 击杀` : round.phase === 'waiting' ? `等待双方玩家 · ${winTarget}胜${roomTag}` :
+        round.phase === 'freeze' ? `回合 ${number(round.number, 1)} · 准备 · ${winTarget}胜${roomTag}` :
+          round.phase === 'ended' ? `下一回合即将开始${roomTag}` : `回合 ${number(round.number, 1)} · ${winTarget}胜${roomTag}`);
+    if (this.elements['round-state']) {
+      this.elements['round-state'].style.color = mode === 'defuse' && bomb.state !== 'planted' && roomLeft !== null && roomLeft <= 60 ? '#ffd384' : '';
+    }
 
     let title = '', subtitle = '';
     if (mode === 'defuse' && round.phase === 'waiting') {
@@ -181,7 +193,7 @@ export class HUD {
     this.text('buy-note', mode === 'deathmatch' ? '死斗模式可免费更换武器与补充护甲。' :
       !self.alive ? '阵亡后无法购买，等待下一回合。' : buyLeft <= 0 ? '本回合购买时间已结束。' :
         !inBuyZone ? `请返回己方出生区购买 · 剩余 ${Math.ceil(buyLeft)} 秒` : `购买时间剩余 ${Math.ceil(buyLeft)} 秒 · 当前 $${number(self.money)}`);
-    if (time - this.lastBoard >= 250) { this.updateScoreboard(snapshot, self); this.updateRosters(snapshot,self); this.lastBoard = time; }
+    if (time - this.lastBoard >= 250) { this.updateScoreboard(snapshot, self, roomLeft); this.updateRosters(snapshot,self); this.lastBoard = time; }
     this.pruneFeed(time);
   }
 
@@ -210,9 +222,21 @@ export class HUD {
     if (this.interactTrack) this.interactTrack.hidden = !showTrack;
   }
 
-  updateScoreboard(snapshot, self) {
+  updateScoreboard(snapshot, self, roomLeft = null) {
     const body = this.elements['score-body'];
     if (!body) return;
+    const match = snapshot.match || {};
+    const dm = snapshot.mode === 'deathmatch';
+    const wt = number(match.winTarget, dm ? 100 : 13);
+    const regTarget = number(match.regulationWinTarget, wt);
+    const remText = roomLeft !== null && match.status !== 'ended' ? ` · 房间剩余 ${clockText(roomLeft)}` : '';
+    this.text('board-match-state', match.status === 'ended'
+      ? '比赛结束'
+      : dm
+        ? `团队死斗 · 目标 ${wt} 次击杀${remText}`
+        : match.period === 'overtime'
+          ? `加时赛 ${number(match.overtimeNumber, 1)} · 当前目标 ${wt} 回合${remText}`
+          : `竞技爆破 · 率先 ${regTarget} 回合 · ${number(match.roundsPlayed)} 回合已结束${remText}`);
     const players = [...(snapshot.players || [])].sort((a, b) =>
       Number(b.team === self.team) - Number(a.team === self.team) || String(a.team).localeCompare(String(b.team)) || number(b.kills) - number(a.kills) || number(a.deaths) - number(b.deaths));
     const key = JSON.stringify([self.id,snapshot.scores,snapshot.match, ...players.map(p => [p.id, p.name, p.team, p.bot, p.alive, p.kills, p.deaths, p.assists, p.headshots, p.money,p.botBuy])]);
@@ -235,7 +259,6 @@ export class HUD {
       fragment.appendChild(row);
     }
     body.replaceChildren(fragment);
-    const match=snapshot.match;this.text('board-match-state',match?.status==='ended'?'比赛结束':snapshot.mode==='deathmatch'?'团队死斗 · 率先 100 次击杀':match?.period==='overtime'?`加时赛 ${number(match.overtimeNumber,1)} · 当前目标 ${number(match.winTarget,16)}`:`竞技爆破 · 率先 13 回合 · ${number(match?.roundsPlayed)} 回合已结束`);
   }
 
   updateRosters(snapshot,self){

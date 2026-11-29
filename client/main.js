@@ -29,6 +29,7 @@ import { CS2_BASE_FOV, cs2FovToVertical, mouseRadiansPerCount, DEFAULT_CROSSHAIR
 import { Crosshair } from './crosshair.js';
 import {mountBotSettings} from './bot-settings.js';
 import {BOT_DIFFICULTIES,normalizeBotDifficulty,botDifficultyName} from '../shared/bot-difficulty.js';
+import {isAllowedWinTarget,roomTimeLimitSeconds} from '../shared/match-rules.js';
 import { mountSettings } from './settings-ui.js';
 import { getStoredVisualStyle, setStoredVisualStyle, applyVisualStyleToScene, getVisualStylePreset } from './arena-look-presets.js';
 import { upgradeAllSelects, upgradeSelect } from './tactical-select.js';
@@ -82,6 +83,7 @@ const TICKET_STORAGE_KEY='cs.join.ticket.v1';
 const RESUME_STORAGE_KEY='cs.resume.v1';
 const ROOM_PASSWORD_STORAGE_KEY='cs.room.password.v1';
 let pendingRoomPassword='';
+let selectedWinTarget=null;
 function consumeStagedRoomPassword(expectedMapId,expectedRoomCode,isExisting){
   try{
     const raw=sessionStorage.getItem(ROOM_PASSWORD_STORAGE_KEY);
@@ -602,7 +604,7 @@ async function start(joinExisting=false, directoryNavigation=false){
   if(loading)return;loading=true;pendingJoin=joinExisting;matchAudio.stop();
   $('start-button').disabled=true;$('join-button').disabled=true;$('loading-screen').hidden=false;
   $('loading-error').hidden=true;$('loading-spinner').hidden=false;
-  $('loading-mode').textContent=$('mode').value==='defuse'?'经典爆破 · 回合制':'团队死斗 · 自动重生';
+  $('loading-mode').textContent=$('mode').value==='defuse'?`经典爆破 · ${selectedWinTarget||13} 回合胜`:`团队死斗 · ${selectedWinTarget||100} 击杀`;
   $('loading-team').textContent={T:'进攻方 T',CT:'防守方 CT',auto:'自动平衡阵营'}[$('team').value];
   const weapon=getWeapon(primary);$('loading-weapon').textContent=`${weapon.name} · ${getSkin(skins.loadout[primary])?.name||weapon.skin}`;
   $('menu-status').textContent='正在加载战场。资源会缓存，之后进入更快。';
@@ -747,7 +749,9 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     const joinPassword=isOfflineLocal?'':(pendingRoomPassword||consumeStagedRoomPassword(privateMap?.mapId||'de_dust2',reqRoom,reqExisting));
     if(joinPassword)pendingRoomPassword=joinPassword;
     lastFullSnapshot=null;snapHistory.clear();lastAppliedSid=0;lastAckedSid=0;lastSentAckSid=0;lastAckSentAt=0;lastResyncReqAt=0;
-    activeSocket.send(JSON.stringify({type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,rtcAsyncClose:1,ackDelta:1,...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.physicsSha256}:{}),existing:reqExisting,...(revision?{appearanceRevision:revision}:{}),...(ticket?.joinToken?{joinToken:ticket.joinToken}:{}),...(storedResume?{resumeToken:storedResume}:{}),...(joinPassword?{password:joinPassword}:{}),playerUid:toyProgress.uid||getStoredOperatorUid(),reconnect:true,snapshotDelta:1,name,movementProtocol:1,shotProtocol:1,room:reqRoom,mode:ticket?.mode||$('mode').value,team:$('team').value,primary,skins:skins.loadout,weaponLoadout:armory.loadout,agents:agentsUI.loadout,musicKit:matchAudio.kit,bots:Number($('bots').value),botDifficulty:preferredBotDifficulty}));
+    const reqMode=ticket?.mode||$('mode').value;
+    const reqWinTarget=!reqExisting&&selectedWinTarget&&isAllowedWinTarget(reqMode,selectedWinTarget)?selectedWinTarget:undefined;
+    activeSocket.send(JSON.stringify({type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,rtcAsyncClose:1,ackDelta:1,...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.physicsSha256}:{}),existing:reqExisting,...(revision?{appearanceRevision:revision}:{}),...(ticket?.joinToken?{joinToken:ticket.joinToken}:{}),...(storedResume?{resumeToken:storedResume}:{}),...(joinPassword?{password:joinPassword}:{}),...(reqWinTarget?{winTarget:reqWinTarget}:{}),playerUid:toyProgress.uid||getStoredOperatorUid(),reconnect:true,snapshotDelta:1,name,movementProtocol:1,shotProtocol:1,room:reqRoom,mode:reqMode,team:$('team').value,primary,skins:skins.loadout,weaponLoadout:armory.loadout,agents:agentsUI.loadout,musicKit:matchAudio.kit,bots:Number($('bots').value),botDifficulty:preferredBotDifficulty}));
     // Watchdog for half-open UDP: if DataChannel opened but no server reply arrives within 3s,
     // transparently fall back to WebSocket instead of leaving the player stuck on the loading screen.
     if(!forceWs&&activeSocket.transportMode==='UDP'){
@@ -784,7 +788,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       $('menu').hidden=true;$('hud').hidden=false;document.body.classList.add('playing');
       $('pause-menu').dataset.entry='first';
       $('pause-title').textContent=isOfflineLocal?'人机练习 · 准备就绪':(data.resumed?'重连成功':'准备就绪');
-      $('pause-context').textContent=`${isOfflineLocal?'离线人机':`房间 ${room}${data.locked?' (已加密)':''}`} · ${data.team==='CT'?'反恐精英':'恐怖分子'} · ${mode==='defuse'?'竞技爆破':'团队死斗'}`;
+      const wtLabel=data.match?.winTarget?(mode==='defuse'?` (${data.match.winTarget}胜)`:` (${data.match.winTarget}杀)`):'';
+      $('pause-context').textContent=`${isOfflineLocal?'离线人机':`房间 ${room}${data.locked?' (已加密)':''}`} · ${data.team==='CT'?'反恐精英':'恐怖分子'} · ${mode==='defuse'?'竞技爆破':'团队死斗'}${wtLabel}`;
       $('resume-button').firstChild.textContent='进入战场 ';
       $('pause-menu').hidden=false;
       roomMenu.update(snapshot,connectionId);
@@ -1180,7 +1185,7 @@ function chooseTeam(team){
 document.querySelectorAll('[data-team]').forEach(el=>el.addEventListener('click',()=>chooseTeam(el.dataset.team)));
 document.querySelectorAll('[data-primary]').forEach(el=>el.addEventListener('click',()=>choosePrimary(el.dataset.primary)));
 $('auto-team').addEventListener('click',()=>chooseTeam('auto'));chooseTeam($('team').value);
-function updateModeLabels(){const defuse=$('mode').value==='defuse';$('loadout-mode').textContent=defuse?'爆破从手枪局开始，B 购买主武器':'团队死斗开局直接装备';if($('room-mode-note'))$('room-mode-note').textContent=defuse?'13 回合获胜 · 每 12 回合换边 · 12:12 进入加时，每 3 回合换边':'团队击杀累计至 100，比赛结束';if($('lobby-mode-label'))$('lobby-mode-label').textContent=defuse?'竞技爆破':'团队死斗';}
+function updateModeLabels(){const defuse=$('mode').value==='defuse';const wt=selectedWinTarget&&isAllowedWinTarget(defuse?'defuse':'deathmatch',selectedWinTarget)?selectedWinTarget:(defuse?13:100);const mins=Math.round(roomTimeLimitSeconds(defuse?'defuse':'deathmatch',wt)/60);$('loadout-mode').textContent=defuse?'爆破从手枪局开始，B 购买主武器':'团队死斗开局直接装备';if($('room-mode-note'))$('room-mode-note').textContent=defuse?`${wt} 回合获胜 · 每 ${wt-1} 回合换边 · 限时 ${mins} 分钟`:`团队击杀累计至 ${wt}，比赛结束 · 限时 ${mins} 分钟`;if($('lobby-mode-label'))$('lobby-mode-label').textContent=defuse?'竞技爆破':'团队死斗';}
 $('mode').addEventListener('change',updateModeLabels);updateModeLabels();
 $('host-bots-apply')?.addEventListener('click',()=>{send({type:'setBots',bots:Number($('host-bots').value)});});
 $('menu-play-tab')?.addEventListener('click',()=>$('start-button').focus());
@@ -1241,6 +1246,7 @@ globalThis.visualViewport?.addEventListener('resize',resizeViewport);resizeViewp
 function syncTouchSurface(){touchControls?.setActive(touchPlaying&&gameSurfaceActive()&&snapshot?.match?.status!=='ended');}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}});
 export function joinDirectoryRoom({code,mode}, directoryNavigation=false){
+  selectedWinTarget=null;
   $('room-code').value=code;
   $('mode').value=mode;
   chooseTeam('auto');
@@ -1250,6 +1256,8 @@ export function joinDirectoryRoom({code,mode}, directoryNavigation=false){
 export function quickStartRoom(options='defuse'){
   const opts=typeof options==='string'?{mode:options}:(options||{});
   if(opts.mode==='deathmatch'||opts.mode==='defuse')$('mode').value=opts.mode;
+  const targetMode=$('mode').value==='deathmatch'?'deathmatch':'defuse';
+  selectedWinTarget=opts.winTarget!==undefined&&opts.winTarget!==null&&opts.winTarget!==''&&isAllowedWinTarget(targetMode,opts.winTarget)?Number(opts.winTarget):null;
   if(opts.bots!==undefined&&opts.bots!==null&&/^[0-9]$/.test(String(opts.bots)))$('bots').value=String(opts.bots);
   if(opts.difficulty&&BOT_DIFFICULTIES.includes(opts.difficulty))saveBotPreference(opts.difficulty);
   chooseTeam(['auto','T','CT'].includes(opts.team)?opts.team:'auto');

@@ -39,13 +39,17 @@ test('gateway exposes quick-join, cross-map room lookup, summary counts and rais
   assert.equal(quick.action, 'create');
   assert.equal(quick.mapId, 'de_mirage');
   assert.equal(quick.mode, 'deathmatch');
-  assert.equal(quick.joinUrl, '/perf/play/de_mirage/?autostart=1&matchMode=deathmatch');
+  assert.equal(quick.winTarget, 40);
+  assert.equal(quick.timeLimitSeconds, 600);
+  assert.equal(quick.joinUrl, '/perf/play/de_mirage/?autostart=1&matchMode=deathmatch&winTarget=40');
 
   const quickDefault = await fetch(base + 'quick-join.json?mode=any&preferredMap=invalid_map').then(r => r.json());
   assert.equal(quickDefault.action, 'create');
   assert.equal(quickDefault.mapId, 'de_dust2');
   assert.equal(quickDefault.mode, 'defuse');
-  assert.equal(quickDefault.joinUrl, '/perf/play/de_dust2/?autostart=1&matchMode=defuse');
+  assert.equal(quickDefault.winTarget, 5);
+  assert.equal(quickDefault.timeLimitSeconds, 900);
+  assert.equal(quickDefault.joinUrl, '/perf/play/de_dust2/?autostart=1&matchMode=defuse&winTarget=5');
 
   const badCode = await fetch(base + 'find-room.json?code=!!').then(r => r.json());
   assert.equal(badCode.found, false);

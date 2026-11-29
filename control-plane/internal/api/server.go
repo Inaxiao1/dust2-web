@@ -544,6 +544,20 @@ func (s *Server) selectFallbackMapAndWorker(preferredMap string) (string, store.
 	return "", store.WorkerInfo{}, store.ErrNoHealthyWorker
 }
 
+func quickJoinWinTarget(mode string) int {
+	if mode == "deathmatch" {
+		return 40
+	}
+	return 5
+}
+
+func isAllowedWinTarget(mode string, target int) bool {
+	if mode == "deathmatch" {
+		return target == 40 || target == 70 || target == 100
+	}
+	return target == 5 || target == 10 || target == 13 || target == 16
+}
+
 func (s *Server) handleQuickJoinPreview(w http.ResponseWriter, r *http.Request) {
 	wantedMode := strings.TrimSpace(r.URL.Query().Get("mode"))
 	if wantedMode != "defuse" && wantedMode != "deathmatch" {
@@ -579,6 +593,7 @@ func (s *Server) handleQuickJoinPreview(w http.ResponseWriter, r *http.Request) 
 		"action":        "create",
 		"mapId":         fallbackMap,
 		"mode":          fallbackMode,
+		"winTarget":     quickJoinWinTarget(fallbackMode),
 		"totalRooms":    totalRooms,
 		"totalHumans":   totalHumans,
 		"joinableRooms": 0,
@@ -685,6 +700,7 @@ func (s *Server) handleQuickJoin(w http.ResponseWriter, r *http.Request) {
 		"roomCode":      room.Code,
 		"mapId":         mapID,
 		"mode":          fallbackMode,
+		"winTarget":     quickJoinWinTarget(fallbackMode),
 		"visibility":    "public",
 		"workerId":      worker.WorkerID,
 		"workerWsUrl":   worker.WsURL,
@@ -699,6 +715,7 @@ func (s *Server) handleQuickJoin(w http.ResponseWriter, r *http.Request) {
 type createRoomRequest struct {
 	MapID      string `json:"mapId"`
 	Mode       string `json:"mode"`
+	WinTarget  int    `json:"winTarget,omitempty"`
 	Visibility string `json:"visibility"`
 	PlayerName string `json:"playerName"`
 	PlayerUID  string `json:"playerUid"`
@@ -721,6 +738,10 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	mode := "defuse"
 	if req.Mode == "deathmatch" {
 		mode = "deathmatch"
+	}
+	if req.WinTarget != 0 && !isAllowedWinTarget(mode, req.WinTarget) {
+		writeError(w, http.StatusBadRequest, "INVALID_WIN_TARGET", "invalid winTarget for requested mode")
+		return
 	}
 	visibility := "public"
 	if req.Visibility == "private" {
@@ -755,7 +776,7 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	s.metrics.roomsCreated.Add(1)
 	s.metrics.tokensIssued.Add(1)
-	writeJSON(w, http.StatusCreated, map[string]any{
+	resp := map[string]any{
 		"roomCode":    room.Code,
 		"mapId":       req.MapID,
 		"mode":        mode,
@@ -764,7 +785,11 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		"workerWsUrl": worker.WsURL,
 		"joinToken":   signed,
 		"expiresAt":   claims.ExpiresAt,
-	})
+	}
+	if req.WinTarget != 0 {
+		resp["winTarget"] = req.WinTarget
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 type joinRoomRequest struct {

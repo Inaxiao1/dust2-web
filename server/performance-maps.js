@@ -20,6 +20,7 @@ import {packagedSkinAssets} from '../shared/packaged-skin-assets.js';
 import {validateDownloadConfig} from '../shared/download-config.js';
 import {buildOfflineMapManifests} from './offline-map-manifests.js';
 import {createMailStore} from './mail-store.js';
+import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root=path.resolve(process.env.PERF_MAP_ROOT || path.join(repo,'artifacts/performance-maps/maps-v1'));
@@ -885,11 +886,15 @@ async function quickJoinRecommendation(modeParam, preferredMap) {
       }
       const fallbackMap = maps.has(data.mapId) ? data.mapId : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]);
       const fallbackMode = data.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
-      const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode });
+      const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
+      const timeLimitSeconds = roomTimeLimitSeconds(fallbackMode, winTarget);
+      const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(winTarget) });
       return {
         action: 'create',
         mapId: fallbackMap,
         mode: fallbackMode,
+        winTarget,
+        timeLimitSeconds,
         joinUrl: '/perf/play/' + fallbackMap + '/?' + params,
         totalRooms: data.totalRooms || 0,
         totalHumans: data.totalHumans || 0,
@@ -941,11 +946,15 @@ async function quickJoinRecommendation(modeParam, preferredMap) {
   const bestNode = rankedNodes[0];
   const fallbackMap = maps.has(preferredMap) ? preferredMap : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]);
   const fallbackMode = wantedMode === 'deathmatch' ? 'deathmatch' : 'defuse';
-  const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, ...(clusterPeers.length ? { node: bestNode.id } : {}) });
+  const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
+  const timeLimitSeconds = roomTimeLimitSeconds(fallbackMode, winTarget);
+  const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(winTarget), ...(clusterPeers.length ? { node: bestNode.id } : {}) });
   return {
     action: 'create',
     mapId: fallbackMap,
     mode: fallbackMode,
+    winTarget,
+    timeLimitSeconds,
     ...(clusterPeers.length ? { nodeId: bestNode.id, nodeLabel: bestNode.label } : {}),
     joinUrl: '/perf/play/' + fallbackMap + '/?' + params,
     totalRooms: directory.totalRooms,
@@ -1132,16 +1141,26 @@ const server=http.createServer(async(req,res)=>{
       const {status,ok,data}=await fetchControlPlane('/api/v1/quick-join',{method:'POST',headers:clientForwardHeaders,body:JSON.stringify(body)});
       if(!ok){json(res,status,data);return;}
       const mode=data.mode==='deathmatch'?'deathmatch':'defuse';
+      const createTarget=QUICK_JOIN_WIN_TARGETS[mode];
       const params=data.action==='join'
         ? new URLSearchParams({room:data.roomCode,join:'1',matchMode:mode})
-        : new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode});
-      json(res,status,{...data,joinUrl:'/perf/play/'+data.mapId+'/?'+params});return;
+        : new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode,winTarget:String(createTarget)});
+      json(res,status,{
+        ...data,
+        ...(data.action!=='join'?{winTarget:createTarget,timeLimitSeconds:roomTimeLimitSeconds(mode,createTarget)}:{}),
+        joinUrl:'/perf/play/'+data.mapId+'/?'+params,
+      });return;
     }
     if(p==='/perf/api/rooms'){
       const body=await readJsonBody(req);
       const {status,ok,data}=await fetchControlPlane('/api/v1/rooms',{method:'POST',headers:clientForwardHeaders,body:JSON.stringify(body)});
       if(!ok){json(res,status,data);return;}
-      const params=new URLSearchParams({autostart:'1',matchMode:data.mode==='deathmatch'?'deathmatch':'defuse',room:data.roomCode});
+      const mode=data.mode==='deathmatch'?'deathmatch':'defuse';
+      const params=new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode});
+      const reqTarget=data.winTarget??body?.winTarget;
+      if(reqTarget!==undefined&&reqTarget!==null&&isAllowedWinTarget(mode,reqTarget)){
+        params.set('winTarget',String(Number(reqTarget)));
+      }
       json(res,status,{...data,joinUrl:'/perf/play/'+data.mapId+'/?'+params});return;
     }
     const joinMatch=/^\/perf\/api\/rooms\/([A-Z0-9]{4,12})\/join$/i.exec(p);

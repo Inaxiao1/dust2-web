@@ -40,7 +40,7 @@ import { STARTER_SKINS } from '../shared/progression.js';
 import { DEFAULT_AGENT_IDS, getAgent, normalizeAgentLoadout } from '../shared/agents.js';
 import { EQUIPMENT, UTILITY_IDS, MAX_GRENADES, getEquipment, canTeamBuyEquipment, equipmentPrice, grenadeCount } from '../shared/equipment.js';
 import { GrenadeSimulation } from './grenades.js';
-import { MATCH_RULES, botCount, defuseDecision, grenadeMode, grenadeStrength } from '../shared/match-rules.js';
+import { MATCH_RULES, botCount, defuseDecision, grenadeMode, grenadeStrength, normalizeWinTarget, roomTimeLimitSeconds } from '../shared/match-rules.js';
 import { BOT_AIM, smoothBotAim } from './bot-aim.js';
 import {BOT_DIFFICULTIES,normalizeBotDifficulty} from '../shared/bot-difficulty.js';
 import {recoverNavigation,navigationEdge} from './bot-navigation.js';
@@ -133,7 +133,7 @@ export function applyArmorDamage(rawDamage, player, { headshot=false, armorRatio
 }
 
 export class GameRoom {
-  constructor(code, { mode = 'defuse', bots = 6, botDifficulty = 'normal', visibility = 'public', password = '', clock = () => Date.now(), rules = {}, traceBullet=defaultTraceBullet, privateMap=null } = {}) {
+  constructor(code, { mode = 'defuse', bots = 6, botDifficulty = 'normal', visibility = 'public', password = '', winTarget = null, clock = () => Date.now(), rules = {}, traceBullet=defaultTraceBullet, privateMap=null } = {}) {
     this.gridVision = rules.gridVision ?? (process.env.DUSTII_GRID_VISION === '1');
     this.privateMap=privateMap; this.code = code; this.mode = mode==='deathmatch'?'deathmatch':'defuse'; this.desiredBots = botCount(bots);
     this.visibility = visibility;
@@ -143,10 +143,27 @@ export class GameRoom {
     this.botUtilityTimeline=new BotUtilityTimeline(clock);
     this.scores = { T: 0, CT: 0 }; this.events = []; this.eventCounter = 0; this.botCounter = 0; this.spawnCounter = { T: 0, CT: 0 };
     this.teamSides={A:'CT',B:'T'};this.lossLevels={A:1,B:1};this.teamBuys={};
-    this.match={status:'live',period:'regulation',roundsPlayed:0,overtimeNumber:0,winTarget:mode==='deathmatch'?MATCH_RULES.deathmatchWinTarget:13,winnerTeamId:null};
+    const resolvedWinTarget=normalizeWinTarget(mode,winTarget);
+    const timeLimitSeconds=Number.isFinite(Number(this.rules.roomTimeLimitSeconds))
+      ? Math.max(0, Number(this.rules.roomTimeLimitSeconds))
+      : roomTimeLimitSeconds(mode,resolvedWinTarget);
+    this.createdAt = clock();
+    this.match={
+      status:'live',
+      period:'regulation',
+      roundsPlayed:0,
+      overtimeNumber:0,
+      winTarget:resolvedWinTarget,
+      regulationWinTarget:mode==='defuse'?resolvedWinTarget:0,
+      regulationHalfRounds:mode==='defuse'?resolvedWinTarget-1:0,
+      startedAt:this.createdAt,
+      timeLimitSeconds,
+      expiresAt:timeLimitSeconds>0?this.createdAt+timeLimitSeconds*1000:0,
+      winnerTeamId:null,
+    };
     this.pendingTransition=null;
     this.spawnPoints=MAP.spawns;
-    this.createdAt = clock(); this.round = { number: 0, phase: mode === 'deathmatch' ? 'live' : 'waiting', phaseEndsAt: 0, buyEndsAt: 0, winner: null, reason: '' };
+    this.round = { number: 0, phase: mode === 'deathmatch' ? 'live' : 'waiting', phaseEndsAt: 0, buyEndsAt: 0, winner: null, reason: '' };
     this.bomb = this.emptyBomb();
     this.nav = Array.isArray(MAP.nav) ? MAP.nav : [];
     this.navMap = new Map(this.nav.map(n => [String(n.id), n]));
@@ -671,21 +688,41 @@ export class GameRoom {
     this.round.mvp=mvp;
     this.emit('round_end',{round:this.round.number,winner:team,reason,mvp,mvpId:mvp?.id||null,scores:{...this.scores}});
     const scores=Object.fromEntries(Object.entries(this.teamSides).map(([id,side])=>[id,this.scores[side]]));
-    const decision=defuseDecision(scores,this.match.roundsPlayed);
+    const decision=defuseDecision(scores,this.match.roundsPlayed,this.match.regulationWinTarget);
     Object.assign(this.match,{period:decision.period,overtimeNumber:decision.overtimeNumber,winTarget:decision.winTarget});
     for(const p of this.players.values())this.cancelGrenade(p,'round');
-    if(decision.winnerTeamId)this.endMatch(decision.winnerTeamId,'率先赢得比赛所需回合');
+    if(decision.winnerTeamId)this.endMatch(decision.winnerTeamId,`率先赢得 ${decision.winTarget} 回合`);
     else this.pendingTransition=decision;
+  }
+
+  endMatchByTimeout(){
+    if(this.match.status==='ended')return;
+    const scoreA=this.scores[this.teamSides.A]||0,scoreB=this.scores[this.teamSides.B]||0;
+    if(scoreA!==scoreB){
+      this.endMatch(scoreA>scoreB?'A':'B','房间倒计时结束 · 比分领先获胜');
+      return;
+    }
+    let killsA=0,killsB=0;
+    for(const p of this.players.values()){
+      if(p.teamId==='A')killsA+=p.kills||0;
+      else if(p.teamId==='B')killsB+=p.kills||0;
+    }
+    if(killsA!==killsB){
+      this.endMatch(killsA>killsB?'A':'B','房间倒计时结束 · 总击杀领先获胜');
+      return;
+    }
+    this.endMatch(null,'房间倒计时结束 · 双方平局');
   }
 
   endMatch(winnerTeamId,reason){
     if(this.match.status==='ended')return;
     this.matchEndedWallAt=Date.now();
-    Object.assign(this.match,{status:'ended',winnerTeamId,reason,endedAt:this.clock(),mvp:matchMvp(this,winnerTeamId)});
-    Object.assign(this.round,{phase:'matchEnded',phaseEndsAt:0,winner:this.teamSides[winnerTeamId],reason});
+    const winnerSide=winnerTeamId?this.teamSides[winnerTeamId]||null:null;
+    Object.assign(this.match,{status:'ended',winnerTeamId:winnerTeamId||null,reason,endedAt:this.clock(),mvp:matchMvp(this,winnerTeamId||null)});
+    Object.assign(this.round,{phase:'matchEnded',phaseEndsAt:0,winner:winnerSide,reason});
     this.pendingTransition=null;this.grenades.clear();this.defuseKits=[];
     for(const p of this.players.values()){p.respawnAt=0;p.reloadEndsAt=0;p.pendingFire=false;this.resetRevolverTrigger(p,'match');this.cancelGrenade(p,'match');p.input=neutralInput();p.effectiveInput=neutralInput();p.vx=p.vy=p.vz=0;}
-    this.emit('match_end',{winnerTeamId,winner:this.teamSides[winnerTeamId],reason,match:this.matchSnapshot()});
+    this.emit('match_end',{winnerTeamId:winnerTeamId||null,winner:winnerSide,reason,match:this.matchSnapshot()});
   }
 
   kill(victim, killer, weapon = 'world', headshot = false, metadata={}) {
@@ -722,7 +759,7 @@ export class GameRoom {
     if (credited) { scorer.kills++;if(headshot)scorer.headshots=(scorer.headshots||0)+1;scorer.roundKills=(scorer.roundKills||0)+1;scorer.lifeKills=(scorer.lifeKills||0)+1;scorer.killCards||=[];if(scorer.killCards.length<5)scorer.killCards.push({weapon,headshot,backstab:metadata.backstab===true});killer.money = Math.min(16000, killer.money + (weapon === 'knife' ? 750 : 300)); if (this.mode === 'deathmatch') this.scores[killer.team]++; }
     const weaponSkin = weapon === 'knife' && killer ? this.heldSkin(killer, 'knife') : undefined;
     this.emit('kill', { killerId: killer?.id || null, victimId: victim.id, killerName: scorer?.name || '环境',killerControllerId:killer?.controllerId||null, victimName: victim.name, weapon, ...(weaponSkin ? { weaponSkin } : {}), headshot,...metadata,...assist,credited,killerRoundKills:credited?scorer.roundKills:0,killerLifeKills:credited?scorer.lifeKills:0 });
-    if(this.mode==='deathmatch'&&killer&&this.scores[killer.team]>=MATCH_RULES.deathmatchWinTarget)this.endMatch(killer.teamId,'队伍率先完成 100 次击杀');
+    if(this.mode==='deathmatch'&&killer&&this.scores[killer.team]>=this.match.winTarget)this.endMatch(killer.teamId,`队伍率先完成 ${this.match.winTarget} 次击杀`);
   }
 
   damagePlayer(victim, attacker, rawDamage, weapon, headshot=false, armorRatio=1, bypassArmor=false) {
@@ -1199,6 +1236,7 @@ export class GameRoom {
     this.privateMap?.activate?.(this);
     const now = this.clock();
     if(this.match.status==='ended')return;
+    if(this.match.expiresAt>0&&now>=this.match.expiresAt){this.endMatchByTimeout();return;}
     this.maybeStart();
     this.recordPoses();
     if (this.mode === 'defuse') {

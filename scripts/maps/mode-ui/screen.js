@@ -47,6 +47,31 @@ const matchRouteUrl = (mapId, params) => {
 const storageKey = 'duskrain.map-graphics.v1';
 const modeLabels = { defuse: '竞技爆破', deathmatch: '团队死斗' };
 const teamLabels = { auto: '自动平衡', T: 'T · 恐怖分子', CT: 'CT · 反恐精英' };
+const WIN_TARGET_OPTIONS = {
+  defuse: [
+    { value: 5, label: '5 回合胜', sub: '限时 15 分钟', timeMinutes: 15 },
+    { value: 10, label: '10 回合胜', sub: '限时 25 分钟', timeMinutes: 25 },
+    { value: 16, label: '16 回合胜', sub: '限时 35 分钟', timeMinutes: 35 },
+  ],
+  deathmatch: [
+    { value: 40, label: '40 击杀', sub: '限时 10 分钟', timeMinutes: 10 },
+    { value: 70, label: '70 击杀', sub: '限时 15 分钟', timeMinutes: 15 },
+    { value: 100, label: '100 击杀', sub: '限时 20 分钟', timeMinutes: 20 },
+  ],
+};
+const QUICK_JOIN_TARGETS = { defuse: 5, deathmatch: 40 };
+const targetOptionFor = (mode, target) => {
+  const list = WIN_TARGET_OPTIONS[mode === 'deathmatch' ? 'deathmatch' : 'defuse'];
+  return list.find(o => o.value === Number(target)) || list[0];
+};
+const ensureWinTargetParam = (urlStr, target) => {
+  if (typeof urlStr !== 'string' || !urlStr || !target) return urlStr;
+  const qIdx = urlStr.indexOf('?');
+  const base = qIdx >= 0 ? urlStr.slice(0, qIdx) : urlStr;
+  const qs = new URLSearchParams(qIdx >= 0 ? urlStr.slice(qIdx + 1) : '');
+  if (!qs.has('winTarget')) qs.set('winTarget', String(target));
+  return base + '?' + qs.toString();
+};
 const query = new URLSearchParams(location.search);
 
 const AGENT_SHOWCASE = {
@@ -67,7 +92,10 @@ try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 let quickMode = ['any', 'defuse', 'deathmatch'].includes(saved.quickMode) ? saved.quickMode : 'any';
 let customMatchType = saved.customMatchType === 'offline' ? 'offline' : 'online';
 let customMode = saved.customMode === 'deathmatch' ? 'deathmatch' : 'defuse';
+let customDefuseTarget = [5, 10, 16].includes(Number(saved.customDefuseTarget)) ? Number(saved.customDefuseTarget) : 5;
+let customDeathmatchTarget = [40, 70, 100].includes(Number(saved.customDeathmatchTarget)) ? Number(saved.customDeathmatchTarget) : 40;
 let customTeam = ['auto', 'T', 'CT'].includes(saved.customTeam) ? saved.customTeam : 'auto';
+const activeCustomTarget = () => (customMode === 'deathmatch' ? customDeathmatchTarget : customDefuseTarget);
 let customBots = Number.isInteger(saved.customBots) && saved.customBots >= 0 && saved.customBots <= 9 ? saved.customBots : 9;
 let customDifficulty = ['easy', 'normal', 'hard', 'vitality'].includes(saved.customDifficulty) ? saved.customDifficulty : 'normal';
 let previewFaction = saved.previewFaction === 'T' ? 'T' : 'CT';
@@ -575,6 +603,8 @@ function remember() {
       quickMode,
       customMatchType,
       customMode,
+      customDefuseTarget,
+      customDeathmatchTarget,
       customTeam,
       customBots,
       customDifficulty,
@@ -668,16 +698,21 @@ function renderQuickJoinUI(rec) {
     const r = rec.room;
     const mapLabel = r.mapNameZh || r.mapName || r.mapId;
     const modeLabel = modeLabels[r.mode] || '对战';
+    const targetTag = Number.isInteger(r.winTarget) && r.winTarget > 0
+      ? (r.mode === 'deathmatch' ? ` · ${r.winTarget}杀` : ` · ${r.winTarget}胜`)
+      : '';
     const nodeTag = r.nodeLabel ? `${r.nodeLabel} · ` : '';
     title.textContent = `快速加入 · ${mapLabel}`;
-    hint.textContent = `${nodeTag}${modeLabel} · ${r.humans}/${r.capacity} 真人在线 · 点击直连`;
+    hint.textContent = `${nodeTag}${modeLabel}${targetTag} · ${r.humans}/${r.capacity} 真人在线 · 点击直连`;
   } else {
     const mapObj = maps.find(m => m.id === rec.mapId) || selected;
     const mapLabel = mapObj?.nameZh || '炙热沙城 II';
-    const modeLabel = modeLabels[rec.mode] || '竞技爆破';
+    const modeKey = rec.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+    const modeLabel = modeLabels[modeKey] || '竞技爆破';
+    const opt = targetOptionFor(modeKey, rec.winTarget || QUICK_JOIN_TARGETS[modeKey]);
     const nodeTag = rec.nodeLabel ? `${rec.nodeLabel} · ` : '';
     title.textContent = `快速开战 · ${mapLabel}`;
-    hint.textContent = `${nodeTag}秒开「${modeLabel}」新战局 · 自动补齐人机`;
+    hint.textContent = `${nodeTag}秒开「${modeLabel} · ${opt.label}」新战局 · ${opt.sub}`;
   }
 }
 
@@ -686,15 +721,25 @@ async function refreshQuickJoin() {
   const params = new URLSearchParams({ mode: quickMode, preferredMap });
   try {
     const rec = await apiJson('/perf/quick-join.json?' + params);
-    if (rec?.joinUrl) rec.joinUrl = toLocalMatchUrl(rec.joinUrl);
+    if (rec?.joinUrl) {
+      rec.joinUrl = toLocalMatchUrl(rec.joinUrl);
+      if (rec.action === 'create') {
+        const modeKey = rec.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+        const qt = QUICK_JOIN_TARGETS[modeKey];
+        rec.winTarget = qt;
+        rec.joinUrl = ensureWinTargetParam(rec.joinUrl, qt);
+      }
+    }
     renderQuickJoinUI(rec);
   } catch {
     const fallbackMode = quickMode === 'deathmatch' ? 'deathmatch' : 'defuse';
+    const qt = QUICK_JOIN_TARGETS[fallbackMode];
     renderQuickJoinUI({
       action: 'create',
       mapId: preferredMap,
       mode: fallbackMode,
-      joinUrl: matchRouteUrl(preferredMap, new URLSearchParams({ autostart: '1', matchMode: fallbackMode })),
+      winTarget: qt,
+      joinUrl: matchRouteUrl(preferredMap, new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(qt) })),
     });
   }
 }
@@ -761,6 +806,35 @@ function syncCustomUI() {
   document.querySelectorAll('[data-custom-difficulty]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.customDifficulty === customDifficulty);
   });
+  const isDm = customMode === 'deathmatch';
+  const targetOpts = WIN_TARGET_OPTIONS[isDm ? 'deathmatch' : 'defuse'];
+  const curTarget = activeCustomTarget();
+  const curOpt = targetOptionFor(customMode, curTarget);
+  const targetLabel = $('customWinTargetLabel');
+  if (targetLabel) targetLabel.textContent = isDm ? '目标击杀数' : '胜利回合数';
+  const timeNote = $('customTimeLimitNote');
+  if (timeNote) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
+  const targetRow = $('customWinTargetRow');
+  if (targetRow) {
+    targetRow.replaceChildren(...targetOpts.map(opt => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cs-seg cs-seg-target' + (opt.value === curTarget ? ' active' : '');
+      btn.dataset.customTarget = String(opt.value);
+      const st = document.createElement('strong');
+      st.textContent = opt.label;
+      const sm = document.createElement('small');
+      sm.textContent = opt.sub;
+      btn.append(st, sm);
+      btn.addEventListener('click', () => {
+        if (customMode === 'deathmatch') customDeathmatchTarget = opt.value;
+        else customDefuseTarget = opt.value;
+        syncCustomUI();
+        remember();
+      });
+      return btn;
+    }));
+  }
   const diffField = $('customDifficultyField');
   if (diffField) diffField.hidden = customMatchType !== 'offline';
   const pwField = $('customPasswordField');
@@ -787,7 +861,7 @@ function syncCustomUI() {
       : '在线联机';
     const hasPw = customMatchType !== 'offline' && Boolean(($('customRoomPassword')?.value || '').trim());
     const pwTag = hasPw ? ' · 已设密码' : '';
-    $('customLaunchSummary').textContent = `${modeTag} · ${selected.nameZh} · ${modeLabels[customMode]} · ${teamLabels[customTeam]} · ${customBots} 名人机${pwTag}`;
+    $('customLaunchSummary').textContent = `${modeTag} · ${selected.nameZh} · ${modeLabels[customMode]} (${curOpt.label}/${curOpt.timeMinutes}分钟) · ${teamLabels[customTeam]} · ${customBots} 名人机${pwTag}`;
   }
 }
 
@@ -889,10 +963,12 @@ function launchQuickOffline() {
   const mapId = selected?.id || 'de_dust2';
   const mode = quickMode === 'deathmatch' ? 'deathmatch' : 'defuse';
   const bots = customBots > 0 ? customBots : 9;
+  const winTarget = QUICK_JOIN_TARGETS[mode];
   const params = new URLSearchParams({
     offline: '1',
     autostart: '1',
     matchMode: mode,
+    winTarget: String(winTarget),
     bots: String(bots),
     team: customTeam || 'auto',
     difficulty: customDifficulty || 'normal',
@@ -944,9 +1020,11 @@ $('toggleCustomPassword')?.addEventListener('click', () => {
 $('customLaunchBtn')?.addEventListener('click', async () => {
   if (!selected) return;
   const btn = $('customLaunchBtn');
+  const winTarget = activeCustomTarget();
   const params = new URLSearchParams({
     autostart: '1',
     matchMode: customMode,
+    winTarget: String(winTarget),
     bots: String(customBots),
     team: customTeam,
   });
@@ -969,6 +1047,7 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
       const ticket = await postApiJson('/perf/api/rooms', {
         mapId: selected.id,
         mode: customMode,
+        winTarget,
         visibility: 'public',
         playerName: toyIdentity.playerName,
         playerUid: toyIdentity.uid || '',
@@ -1000,7 +1079,11 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       }).catch(() => null);
       if (ticket?.joinUrl) {
         stageJoinTicket(ticket);
-        location.assign(toLocalMatchUrl(ticket.joinUrl));
+        const modeKey = ticket.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+        const targetUrl = ticket.action === 'create'
+          ? ensureWinTargetParam(toLocalMatchUrl(ticket.joinUrl), QUICK_JOIN_TARGETS[modeKey])
+          : toLocalMatchUrl(ticket.joinUrl);
+        location.assign(targetUrl);
         return;
       }
     }
@@ -1011,7 +1094,11 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       return;
     }
     if (fresh?.joinUrl) {
-      location.assign(toLocalMatchUrl(fresh.joinUrl));
+      const modeKey = fresh.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+      const targetUrl = fresh.action === 'create'
+        ? ensureWinTargetParam(toLocalMatchUrl(fresh.joinUrl), QUICK_JOIN_TARGETS[modeKey])
+        : toLocalMatchUrl(fresh.joinUrl);
+      location.assign(targetUrl);
       return;
     }
   } finally {

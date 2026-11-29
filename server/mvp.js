@@ -26,7 +26,7 @@ export function roundMvp(room,winner,objective) {
 }
 
 export function matchMvp(room,winnerTeamId) {
-  const candidates=[...room.players.values()].filter(p=>p.teamId===winnerTeamId);
+  const candidates=[...room.players.values()].filter(p=>!winnerTeamId||p.teamId===winnerTeamId);
   candidates.sort((a,b)=>(b.mvpStars||0)-(a.mvpStars||0)||b.kills-a.kills||
     b.assists-a.assists||a.deaths-b.deaths||(a.seat??10)-(b.seat??10));
   const best=candidates[0];

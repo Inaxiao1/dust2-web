@@ -810,6 +810,10 @@ body[data-faction="T"] .stage-agent-plate { border-left-color: var(--portal-gold
 .cs-seg:hover { background: var(--portal-card-hover); border-color: rgba(255, 255, 255, 0.34); color: var(--portal-ink); }
 .cs-seg.active { border-color: var(--portal-gold); background: rgba(227, 189, 107, 0.14); color: #f5dfac; box-shadow: inset 0 -2px var(--portal-gold); }
 .cs-seg.cs-seg-ct.active { border-color: var(--portal-blue); background: var(--portal-blue-bg); color: #cbe7f4; box-shadow: inset 0 -2px var(--portal-blue); }
+.cs-seg.cs-seg-target { display: grid; gap: 2px; padding: 8px 6px; }
+.cs-seg.cs-seg-target strong { font-size: 12.5px; font-weight: 700; color: inherit; line-height: 1.2; }
+.cs-seg.cs-seg-target small { font-size: 10px; font-weight: 500; color: #8da1a8; line-height: 1.2; }
+.cs-seg.cs-seg-target.active small { color: #e9d198; }
 
 .cs-bot-bar { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px; gap: 7px; align-items: center; }
 .cs-step-btn { height: 34px; border: 1px solid var(--portal-line-strong); background: var(--portal-btn); color: var(--portal-ink); font-size: 16px; font-weight: 600; }

@@ -12,7 +12,7 @@ import { normalizeSkinLoadout } from '../shared/skins.js';
 import { roomSkinPlan,roomAgentIds } from '../shared/room-cosmetics.js';
 import { normalizeAgentLoadout } from '../shared/agents.js';
 import {BOT_DIFFICULTIES,normalizeBotDifficulty} from '../shared/bot-difficulty.js';
-import { botCount } from '../shared/match-rules.js';
+import { botCount, isAllowedWinTarget, QUICK_JOIN_WIN_TARGETS } from '../shared/match-rules.js';
 import { initPhysics } from '../shared/physics.js';
 import {MAP} from '../shared/map-data.js';
 import { GameRoom, TICK_RATE, SNAPSHOT_RATE } from './game.js';
@@ -77,6 +77,7 @@ function applyCors(req, res, allowedOrigins) {
 
 function publicRoomDirectory(rooms, includeNames = false, draining = false) {
   const rows = [];
+  const nowMs = Date.now();
   for (const room of rooms.values()) {
     if (room.visibility !== 'public') continue;
     if (room.match?.status === 'ended' || room.round?.phase === 'matchEnded') continue;
@@ -85,8 +86,14 @@ function publicRoomDirectory(rooms, includeNames = false, draining = false) {
       if (socket.readyState === WebSocket.OPEN) players.push(room.players.get(id).name);
     }
     if (!players.length) continue;
+    const expiresAt = room.match?.expiresAt || 0;
+    const remainingSeconds = expiresAt ? Math.max(0, Math.ceil((expiresAt - nowMs) / 1000)) : 0;
     rows.push({
       code: room.code, mode: room.mode, botDifficulty: room.botDifficulty,
+      winTarget: room.match?.winTarget,
+      timeLimitSeconds: room.match?.timeLimitSeconds || 0,
+      expiresAt,
+      remainingSeconds,
       humans: players.length, bots: room.botCount, capacity: room.humanCapacity,
       full: room.humanCount >= room.humanCapacity, joinable: !draining && room.joinable,
       ...(room.locked ? { locked: true } : {}),
@@ -122,11 +129,18 @@ function joinSettings(msg) {
   if(msg.bots!==undefined&&(!Number.isInteger(msg.bots)||msg.bots<0||msg.bots>9))return {error:'机器人数量必须为 0–9 的整数。'};
   if(msg.botDifficulty!==undefined&&!BOT_DIFFICULTIES.includes(msg.botDifficulty))return {error:'无效的人机难度。'};
   const bots = botCount(msg.bots),botDifficulty=normalizeBotDifficulty(msg.botDifficulty);
+  let winTarget = null;
+  if (msg.winTarget !== undefined && msg.winTarget !== null && msg.winTarget !== '') {
+    if (!isAllowedWinTarget(mode, msg.winTarget)) return { error: '无效的获胜目标设置。' };
+    winTarget = Number(msg.winTarget);
+  } else if (msg.quickJoin === true) {
+    winTarget = QUICK_JOIN_WIN_TARGETS[mode];
+  }
   if(msg.musicKit!==undefined&&!isMusicKit(msg.musicKit))return {error:'无效的音乐盒。'};
   const primary = PRIMARY_WEAPONS.includes(msg.primary) ? msg.primary : 'auto';
   const resumeToken = typeof msg.resumeToken === 'string' && /^[a-f0-9]{16,64}$/i.test(msg.resumeToken.trim()) ? msg.resumeToken.trim() : null;
   const playerUid = typeof msg.playerUid === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(msg.playerUid.trim()) ? msg.playerUid.trim() : null;
-  return { name, room, password, mode, team, bots, botDifficulty, primary, musicKit:msg.musicKit, visibility:msg.visibility, weaponLoadout:msg.weaponLoadout,skins:normalizeSkinLoadout(msg.skins),agents:normalizeAgentLoadout(msg.agents),movementProtocol:msg.movementProtocol===1?1:0,shotProtocol:msg.shotProtocol===1?1:0, resumeToken, playerUid };
+  return { name, room, password, mode, team, bots, botDifficulty, winTarget, primary, musicKit:msg.musicKit, visibility:msg.visibility, weaponLoadout:msg.weaponLoadout,skins:normalizeSkinLoadout(msg.skins),agents:normalizeAgentLoadout(msg.agents),movementProtocol:msg.movementProtocol===1?1:0,shotProtocol:msg.shotProtocol===1?1:0, resumeToken, playerUid };
 }
 
 function tokensMatch(expected, actual) {
@@ -564,7 +578,7 @@ export async function startGameServer({
         }
         if (!room) {
           if (rooms.size >= maxRooms) { error(socket, 'SERVER_FULL', '服务器当前房间数量已达上限。'); return; }
-          room = new GameRoom(settings.room, { mode: settings.mode, bots: settings.bots, botDifficulty:settings.botDifficulty, visibility:settings.visibility, password:settings.password, rules, privateMap });
+          room = new GameRoom(settings.room, { mode: settings.mode, bots: settings.bots, botDifficulty:settings.botDifficulty, visibility:settings.visibility, password:settings.password, winTarget:settings.winTarget, rules, privateMap });
           room.onShotRejected = (pid, reason) => telemetry.recordShotRejected(pid, reason);
           rooms.set(settings.room, room); created = true;
         }
@@ -849,7 +863,9 @@ export async function startGameServer({
       maps: [advertisedMapId],
       maxRooms,
       intervalMs: heartbeatIntervalMs,
-      getState: () => ({
+      getState: () => {
+        const nowMs = Date.now();
+        return {
         draining,
         tickP99Ms: performanceMetrics.snapshot().tickP99Ms || performanceMetrics.snapshot().tickP95Ms || 0,
         rooms: [...rooms.values()]
@@ -862,12 +878,17 @@ export async function startGameServer({
               if (pl) playerNames.push(pl.name);
             }
           }
+          const expiresAt = r.match?.expiresAt || 0;
           return {
             code: r.code,
             mapId: advertisedMapId,
             mode: r.mode,
             visibility: r.visibility,
             botDifficulty: r.botDifficulty,
+            winTarget: r.match?.winTarget || 0,
+            timeLimitSeconds: r.match?.timeLimitSeconds || 0,
+            expiresAt,
+            remainingSeconds: expiresAt ? Math.max(0, Math.ceil((expiresAt - nowMs) / 1000)) : 0,
             humans: playerNames.length,
             bots: r.botCount,
             capacity: r.humanCapacity,
@@ -877,7 +898,8 @@ export async function startGameServer({
             players: playerNames,
           };
         }),
-      }),
+      };
+      },
     });
   }
   let closed = false;

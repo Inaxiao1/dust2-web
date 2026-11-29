@@ -31,20 +31,24 @@ type WorkerInfo struct {
 }
 
 type RoomInfo struct {
-	Code          string         `json:"code"`
-	MapID         string         `json:"mapId"`
-	WorkerID      string         `json:"workerId"`
-	Mode          string         `json:"mode"`
-	Visibility    string         `json:"visibility"`
-	BotDifficulty string         `json:"botDifficulty,omitempty"`
-	Humans        int            `json:"humans"`
-	Bots          int            `json:"bots"`
-	Capacity      int            `json:"capacity"`
-	Phase         string         `json:"phase"`
-	Joinable      bool           `json:"joinable"`
-	Scores        map[string]int `json:"scores"`
-	Players       []string       `json:"players,omitempty"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
+	Code             string         `json:"code"`
+	MapID            string         `json:"mapId"`
+	WorkerID         string         `json:"workerId"`
+	Mode             string         `json:"mode"`
+	Visibility       string         `json:"visibility"`
+	BotDifficulty    string         `json:"botDifficulty,omitempty"`
+	WinTarget        int            `json:"winTarget,omitempty"`
+	TimeLimitSeconds int            `json:"timeLimitSeconds,omitempty"`
+	ExpiresAt        int64          `json:"expiresAt,omitempty"`
+	RemainingSeconds int            `json:"remainingSeconds,omitempty"`
+	Humans           int            `json:"humans"`
+	Bots             int            `json:"bots"`
+	Capacity         int            `json:"capacity"`
+	Phase            string         `json:"phase"`
+	Joinable         bool           `json:"joinable"`
+	Scores           map[string]int `json:"scores"`
+	Players          []string       `json:"players,omitempty"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
 }
 
 type WorkerHeartbeat struct {

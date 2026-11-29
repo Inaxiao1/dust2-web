@@ -80,27 +80,32 @@ export class MatchPresentation {
   showResult(snapshot,self){
     const match=snapshot?.match;if(!match)return;
     const ownId=self?.teamId||Object.entries(match.teams||{}).find(([,t])=>t.side===self?.team)?.[0];
-    const winner=match.teams?.[match.winnerTeamId];const won=!!ownId&&ownId===match.winnerTeamId;
+    const isDraw=!match.winnerTeamId;
+    const winner=isDraw?null:match.teams?.[match.winnerTeamId];const won=!isDraw&&!!ownId&&ownId===match.winnerTeamId;
     const key=JSON.stringify([snapshot.room,match,self?.id]);if(key===this.resultKey)return;this.resultKey=key;
     const first=!this.ended;this.ended=true;clearTimeout(this.swapTimer);this.swap.hidden=true;this.roundPanel.hidden=true;this.element.hidden=false;this.result.hidden=false;
     awardContent(this.matchAward,match.mvp,true);this.result.classList.toggle('has-mvp',!!match.mvp);this.element.classList.add('ended');
-    this.result.dataset.result=won?'victory':'defeat';this.result.dataset.team=winner?.side||'CT';
-    this.result.querySelector('.match-winner-icon').replaceChildren(uiIcon(winner?.side||'CT'));
+    this.result.dataset.result=isDraw?'draw':(won?'victory':'defeat');this.result.dataset.team=winner?.side||self?.team||'CT';
+    this.result.querySelector('.match-winner-icon').replaceChildren(uiIcon(winner?.side||self?.team||'CT'));
     const own=match.teams?.[ownId],other=Object.entries(match.teams||{}).find(([id])=>id!==ownId)?.[1];
     this.result.querySelector('.match-result-score').textContent=`${own?.score??match.teams?.A?.score??0} : ${other?.score??match.teams?.B?.score??0}`;
-    this.result.querySelector('h1').textContent=ownId?(won?'胜利':'失败'):'比赛结束';
-    this.result.querySelector('.match-result-heading>p').textContent=`${winner?.side==='CT'?'反恐精英':'恐怖分子'}获胜 · ${snapshot.mode==='deathmatch'?'团队死斗':'竞技爆破'}${match.period==='overtime'?` · 加时 ${match.overtimeNumber||1}`:''}`;
-    const players=(snapshot.players||[]).filter(p=>p.teamId? p.teamId===match.winnerTeamId:p.team===winner?.side).sort((a,b)=>(b.kills||0)-(a.kills||0));
+    this.result.querySelector('h1').textContent=isDraw?'平局':ownId?(won?'胜利':'失败'):'比赛结束';
+    const modeLabel=snapshot.mode==='deathmatch'?'团队死斗':'竞技爆破';
+    const reasonText=match.reason?` · ${match.reason}`:'';
+    this.result.querySelector('.match-result-heading>p').textContent=isDraw
+      ? `${modeLabel}${reasonText||' · 房间倒计时结束 · 双方平局'}`
+      : `${winner?.side==='CT'?'反恐精英':'恐怖分子'}获胜 · ${modeLabel}${match.period==='overtime'?` · 加时 ${match.overtimeNumber||1}`:''}${reasonText}`;
+    const players=(isDraw?[...(snapshot.players||[])]:(snapshot.players||[]).filter(p=>p.teamId? p.teamId===match.winnerTeamId:p.team===winner?.side)).sort((a,b)=>(b.kills||0)-(a.kills||0));
     this.result.querySelector('.match-winners').replaceChildren(...players.slice(0,5).map((p,i)=>{
       const card=document.createElement('div');card.className='result-player';const assetPreview=AGENT_ASSETS[p.agentId]?.preview,preview=typeof assetPreview==='string'?assetPreview:assetPreview?.file;
       if(preview){const img=document.createElement('img');img.src=imageAssetURL(preview);img.alt='';card.append(img);}else card.append(uiIcon(p.team));
-      const badge=document.createElement('small');badge.textContent=i===0?'最多击杀':p.bot?'机器人':'获胜队伍';
+      const badge=document.createElement('small');badge.textContent=i===0?'最多击杀':p.bot?'机器人':(isDraw?'全场战绩':'获胜队伍');
       const name=document.createElement('b');name.textContent=p.name||'玩家';
       const stats=document.createElement('span');stats.textContent=`${p.kills||0} 击杀 · ${p.deaths||0} 死亡 · ${p.assists||0} 助攻`;
       card.append(badge,name,stats);return card;
     }));
     this.result.querySelector('.match-personal').textContent=self?`你的战绩　${self.kills||0} 击杀　${self.deaths||0} 死亡　${self.assists||0} 助攻`:'';
-    if(first){this.onEnd({won,match,snapshot});this.result.querySelector('#match-return-button').focus({preventScroll:true});}
+    if(first){this.onEnd({won,draw:isDraw,match,snapshot});this.result.querySelector('#match-return-button').focus({preventScroll:true});}
   }
   reset(){clearTimeout(this.swapTimer);this.seen.clear();this.room=null;this.ended=false;this.resultKey=null;this.roundKey=null;this.roundPanel.hidden=true;this.matchAward.hidden=true;this.element.hidden=true;this.swap.hidden=true;this.result.hidden=true;this.element.classList.remove('ended');}
   dispose(){this.reset();this.element.remove();}

@@ -10,7 +10,8 @@ const retainedValue=p=>(primary(p)?Math.min(2900,getWeapon(primary(p)).price):0)
 export const lossIncome=(room,team)=>1400+500*Math.min(4,Math.max(0,room.lossLevels?.[room.teamForSide(team)]??1));
 export function lastInvestmentRound(room,team){
   const played=room.match.roundsPlayed||0,opponent=team==='T'?'CT':'T';
-  return room.scores[opponent]>=(room.match.winTarget||13)-1||(played<24?(played+1)%12===0:(played-24+1)%3===0);
+  const half=room.match?.regulationHalfRounds||12,regMax=half*2;
+  return room.scores[opponent]>=(room.match.winTarget||(half+1))-1||(played<regMax?(played+1)%half===0:(played-regMax+1)%3===0);
 }
 export function planTeamBuy(room,team){
   const players=[...room.players.values()].filter(p=>p.team===team),target=fullTarget(team),income=lossIncome(room,team);

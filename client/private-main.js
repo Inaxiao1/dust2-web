@@ -143,7 +143,8 @@ export const ready=bootstrap().then(module=>{
   }else{
    const currentUrl=new URL(location.href);
    const rawRoom=(currentUrl.searchParams.get('room')||'').replace(/[^A-Za-z0-9]/g,'').slice(0,12);
-   if(rawRoom){
+   const isAutostartCreate=currentUrl.searchParams.get('autostart')==='1'||isOfflineMode;
+   if(rawRoom&&!isAutostartCreate){
     const requestedMode=currentUrl.searchParams.get('matchMode')==='deathmatch'?'deathmatch':'defuse';
     module.joinDirectoryRoom({code:rawRoom,mode:requestedMode},true);
    }else{
@@ -151,13 +152,15 @@ export const ready=bootstrap().then(module=>{
     const requestedBots=currentUrl.searchParams.get('bots');
     const requestedTeam=currentUrl.searchParams.get('team')||'auto';
     const requestedDifficulty=currentUrl.searchParams.get('difficulty')||null;
+    const requestedWinTarget=currentUrl.searchParams.get('winTarget');
     currentUrl.searchParams.delete('autostart');
     currentUrl.searchParams.delete('matchMode');
     currentUrl.searchParams.delete('bots');
     currentUrl.searchParams.delete('team');
     currentUrl.searchParams.delete('difficulty');
+    currentUrl.searchParams.delete('winTarget');
     history.replaceState(null,'',currentUrl);
-    module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty});
+    module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty,winTarget:requestedWinTarget});
    }
   }
  }

@@ -212,13 +212,21 @@
             <div class="cs-choice-row" role="group" aria-label="选择对战模式">
               <button type="button" class="cs-choice active" data-custom-mode="defuse">
                 <strong>竞技爆破</strong>
-                <small>13 回合制 · 12 回合换边</small>
+                <small>可选 5 / 10 / 16 回合制</small>
               </button>
               <button type="button" class="cs-choice" data-custom-mode="deathmatch">
                 <strong>团队死斗</strong>
-                <small>自由重生 · 100 击杀</small>
+                <small>自由重生 · 40 / 70 / 100 击杀</small>
               </button>
             </div>
+          </div>
+
+          <div class="cs-field" id="customWinTargetField">
+            <div class="cs-field-head">
+              <span class="cs-field-label" id="customWinTargetLabel">胜利回合数</span>
+              <small class="cs-field-note" id="customTimeLimitNote">房间上限 15 分钟 · 超时按比分结算</small>
+            </div>
+            <div class="cs-team-row" id="customWinTargetRow" role="group" aria-label="选择获胜目标"></div>
           </div>
 
           <div class="cs-field">
