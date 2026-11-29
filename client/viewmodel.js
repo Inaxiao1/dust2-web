@@ -25,6 +25,9 @@ export async function loadViewModels(library) {
   animationSource=results[0];
 }
 
+const BASE_VIEWMODEL_FOV = cs2FovToVertical(68);
+const AIMED_VIEWMODEL_FOV = cs2FovToVertical(45);
+
 /** The original CS2 viewmodel skeleton and .vnmclip poses, in metres.
  * Source 2 Viewer exports the arm and weapon skeletons independently. The
  * weapon is attached to the animated `wpn` joint, cancelling the duplicate
@@ -34,7 +37,7 @@ export async function loadViewModels(library) {
 export class ViewWeapon {
   constructor(camera) {
     this.camera = camera;
-    camera.fov = 68;
+    camera.fov = BASE_VIEWMODEL_FOV;
     camera.updateProjectionMatrix();
     this.group = new THREE.Group();
     camera.add(this.group);
@@ -214,7 +217,7 @@ export class ViewWeapon {
     if(!p||!this.active)return;
     if(this.opticActive!==optic){this.opticActive=optic;if(['sg553','aug'].includes(this.id))this.playOn(this.active,optic?'aimIdle':'idle',.1);}
     this.aimBlend=THREE.MathUtils.lerp(this.aimBlend,optic?1:0,1-Math.exp(-(optic?10:8)*dt));
-    const aimedFov=cs2FovToVertical(45),gunFov=THREE.MathUtils.lerp(68,aimedFov,this.aimBlend);
+    const gunFov=THREE.MathUtils.lerp(BASE_VIEWMODEL_FOV,AIMED_VIEWMODEL_FOV,this.aimBlend);
     if(Math.abs(this.camera.fov-gunFov)>.01){this.camera.fov=gunFov;this.camera.updateProjectionMatrix();}
     this.primeUtility(p.grenadeState);
     const planting=this.id==='c4'&&p.bombAction==='plant';

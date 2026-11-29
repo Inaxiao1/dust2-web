@@ -1,29 +1,37 @@
 /**
- * Prevent first-person viewmodel bare-arm skin from poking through outer agent
- * sleeves without altering any GLB file on disk (preserving asset SHA-256 locks).
+ * Fix first-person viewmodel arm/sleeve visual artifacts without altering any
+ * GLB file on disk (preserving asset SHA-256 locks):
  *
- * Background:
- * Exported CS2 agent first-person GLBs include both the full bare-arm bodygroup
- * (`bare_arm_*`) and the agent's sleeve primitive.
- * - Full-sleeve agents (`ct-sas`, `ct-ava`, `ct-syfers`, `ct-operator`,
- *   `t-number-k`): the sleeve extends past the glove cuff, completely enclosing
- *   the forearm and wrist, so the overlapping inner `bare_arm` mesh is hidden
- *   and sleeve cloth uses DoubleSide so wide swings never expose backface holes.
- * - Short/rolled-sleeve agents (`t-phoenix`, `t-enforcer`): the rolled sleeve
- *   only wraps a short band on the upper arm while the forearm, elbow, and upper
- *   bicep can all appear during wide animations like knife heavy swings. We NEVER
- *   delete triangles from the main bare-arm cylinder (guaranteeing zero hollow
- *   arm gaps). Instead we hide redundant inner bare patches (t-phoenix prim[1]),
- *   enable DoubleSide + subtle outward cloth clearance (+4.5 mm) along true
- *   perpendicular arm-cylinder normals, and recess covered bare-arm vertices
- *   radially inward around the arm's true 3D sloped bone axis.
- * - Sleeveless agents (`ct-ricksaw`, `t-miami`, `t-silent-darryl`): untouched.
+ * 1. Sleeve/bare-arm clipping:
+ *    - Full-sleeve agents (`ct-sas`, `ct-ava`, `ct-syfers`, `ct-operator`,
+ *      `t-number-k`): hide the completely enclosed inner `bare_arm` mesh and
+ *      enable DoubleSide on the outer sleeve cloth.
+ *    - Short/rolled-sleeve agents (`t-phoenix`, `t-enforcer`): NEVER delete
+ *      triangles or compress/recess vertices of the main bare arm cylinder
+ *      (`culledTriangles = 0`, `recessedVertices = 0`), preserving 100% native
+ *      Valve elbow/bicep muscle anatomy. Instead hide the redundant inner
+ *      bare-arm patch (`t-phoenix` prim[1]), enable DoubleSide on the sleeve,
+ *      and expand ONLY the rolled sleeve cloth radially outward (+7 mm) around
+ *      the sloped 3D arm axis so bare skin never pokes through.
+ *    - Sleeveless agents (`ct-ricksaw`, `t-miami`, `t-silent-darryl`): leave
+ *      bare-arm volume untouched.
+ *
+ * 2. Unmodeled open shoulder-end stumps during wide swings (e.g. knife heavy /
+ *    karambit / butterfly / ultrawide / mobile viewports):
+ *    Exported CS2 first-person arms & sleeves terminate in an open cut-off
+ *    cylinder at the upper bicep (`|X| ~ 0.21-0.29`). For every visible arm or
+ *    full-sleeve mesh, extrude ONLY its proximal open shoulder boundary loop
+ *    smoothly back toward the shoulder (+18 cm along the upper-arm axis,
+ *    preserving skin weights, normals, UVs, and tangents) with a closed back
+ *    cap so an unmodeled hollow stump can never enter the camera frustum.
  */
 import * as THREE from 'three';
 
 const BARE_ARM_RE = /bare_arm/i;
 const GLOVE_RE = /glove|hedge\s*maze/i;
 const WATCH_RE = /watch/i;
+const SHORT_SLEEVE_RADIAL_CLEARANCE = 0.007;
+const SHOULDER_EXTENSION_RINGS = [0.09, 0.18];
 
 function meshMaterialName(mesh) {
   const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
@@ -77,23 +85,15 @@ function absXRange(meshes) {
   return { min, max };
 }
 
-function unitNormal(normAttr, idx) {
-  if (!normAttr) return [0, 1, 0];
-  const nx = normAttr.getX(idx);
-  const ny = normAttr.getY(idx);
-  const nz = normAttr.getZ(idx);
-  const len = Math.hypot(nx, ny, nz) || 1;
-  return [nx / len, ny / len, nz / len];
-}
-
 /**
- * Fit a 3D sloped arm axis `(origin, dir)` per side (L/R) from the bare-arm
- * shoulder and wrist rings so radial directions are truly perpendicular to the
- * A-pose cylinder and open cuff-cap normals (parallel to `dir`) are excluded.
+ * Fit a 3D sloped arm axis `(origin, dir, upperDir)` per side (L/R) from the
+ * bare-arm shoulder, mid-upper-arm, and wrist rings so radial directions are
+ * truly perpendicular to the A-pose cylinder and shoulder extensions follow
+ * the upper-arm bone direction.
  */
-export function buildSlopedArmAxes(bareMesh) {
-  const pos = bareMesh.geometry.attributes.position;
-  const verts = collectReferencedIndices(bareMesh.geometry);
+export function buildSlopedArmAxes(refMesh) {
+  const pos = refMesh.geometry.attributes.position;
+  const verts = collectReferencedIndices(refMesh.geometry);
   const buildSide = (isLeft) => {
     const pts = [];
     for (let i = 0; i < verts.length; i++) {
@@ -102,7 +102,10 @@ export function buildSlopedArmAxes(bareMesh) {
       if ((x < 0) !== isLeft) continue;
       pts.push([x, pos.getY(idx), pos.getZ(idx), Math.abs(x)]);
     }
-    if (!pts.length) return { o: [0, 1.35, -0.1], d: [isLeft ? -1 : 1, 0, 0] };
+    if (!pts.length) {
+      const d = [isLeft ? -1 : 1, 0, 0];
+      return { o: [0, 1.35, -0.1], d, upperDir: d };
+    }
     pts.sort((a, b) => a[3] - b[3]);
     const k = Math.max(6, Math.floor(pts.length * 0.12));
     const avg = (slice) => {
@@ -111,10 +114,19 @@ export function buildSlopedArmAxes(bareMesh) {
       return [x / slice.length, y / slice.length, z / slice.length];
     };
     const shoulder = avg(pts.slice(0, k));
+    const upperMidStart = Math.min(pts.length - k, Math.floor(pts.length * 0.30));
+    const upperMid = avg(pts.slice(upperMidStart, upperMidStart + k));
     const wrist = avg(pts.slice(-k));
-    const dx = wrist[0] - shoulder[0], dy = wrist[1] - shoulder[1], dz = wrist[2] - shoulder[2];
-    const len = Math.hypot(dx, dy, dz) || 1;
-    return { o: shoulder, d: [dx / len, dy / len, dz / len] };
+    const norm3 = (a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz) || 1;
+      return [dx / len, dy / len, dz / len];
+    };
+    return {
+      o: shoulder,
+      d: norm3(shoulder, wrist),
+      upperDir: norm3(shoulder, upperMid),
+    };
   };
   const L = buildSide(true);
   const R = buildSide(false);
@@ -129,8 +141,218 @@ export function buildSlopedArmAxes(bareMesh) {
     const rx = x - px, ry = y - py, rz = z - pz;
     const r = Math.hypot(rx, ry, rz);
     const inv = r > 1e-6 ? 1 / r : 0;
-    return { s, r, rx: rx * inv, ry: ry * inv, rz: rz * inv, d: ax.d };
+    return { s, r, rx: rx * inv, ry: ry * inv, rz: rz * inv, d: ax.d, upperDir: ax.upperDir };
   };
+}
+
+function readAttrTuple(attr, index, out) {
+  const size = attr.itemSize;
+  out[0] = attr.getX(index);
+  if (size > 1) out[1] = attr.getY(index);
+  if (size > 2) out[2] = attr.getZ(index);
+  if (size > 3) out[3] = attr.getW(index);
+}
+
+/**
+ * Extrude open proximal shoulder-end boundary loops back along the upper-arm
+ * axis toward the shoulder socket and cap the far end so wide melee swings
+ * never expose an unmodeled hollow stump. Existing vertices are untouched.
+ */
+export function extendProximalShoulderEnds(mesh, project) {
+  const oldGeo = mesh?.geometry;
+  const posAttr = oldGeo?.attributes?.position;
+  const indexAttr = oldGeo?.index;
+  if (!posAttr || !indexAttr) return 0;
+
+  const idxArr = indexAttr.array;
+  const keyOf = (v) => `${Math.round(posAttr.getX(v) * 2000)},${Math.round(posAttr.getY(v) * 2000)},${Math.round(posAttr.getZ(v) * 2000)}`;
+  const edgeCount = new Map();
+  const directed = [];
+
+  for (let t = 0; t < idxArr.length; t += 3) {
+    const tri = [idxArr[t], idxArr[t + 1], idxArr[t + 2]];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e], b = tri[(e + 1) % 3];
+      const ka = keyOf(a), kb = keyOf(b);
+      if (ka === kb) continue;
+      const ek = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      edgeCount.set(ek, (edgeCount.get(ek) || 0) + 1);
+      directed.push([a, b, ek]);
+    }
+  }
+
+  const boundaryEdges = directed.filter(([, , ek]) => edgeCount.get(ek) === 1);
+  if (!boundaryEdges.length) return 0;
+
+  // Group boundary edges into connected loops by welded 3D position
+  const adj = new Map();
+  for (let i = 0; i < boundaryEdges.length; i++) {
+    const [a, b] = boundaryEdges[i];
+    const ka = keyOf(a), kb = keyOf(b);
+    if (!adj.has(ka)) adj.set(ka, []);
+    if (!adj.has(kb)) adj.set(kb, []);
+    adj.get(ka).push({ edgeIdx: i, next: kb });
+    adj.get(kb).push({ edgeIdx: i, next: ka });
+  }
+
+  const visited = new Set();
+  const shoulderLoops = [];
+  for (const start of adj.keys()) {
+    if (visited.has(start)) continue;
+    const queue = [start];
+    visited.add(start);
+    const edgeIndices = new Set();
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const entry of adj.get(cur)) {
+        edgeIndices.add(entry.edgeIdx);
+        if (!visited.has(entry.next)) {
+          visited.add(entry.next);
+          queue.push(entry.next);
+        }
+      }
+    }
+    const edges = [];
+    let minAx = Infinity;
+    let maxAx = -Infinity;
+    for (const ei of edgeIndices) {
+      const [a, b] = boundaryEdges[ei];
+      edges.push([a, b]);
+      const axA = Math.abs(posAttr.getX(a));
+      const axB = Math.abs(posAttr.getX(b));
+      if (axA < minAx) minAx = axA;
+      if (axB < minAx) minAx = axB;
+      if (axA > maxAx) maxAx = axA;
+      if (axB > maxAx) maxAx = axB;
+    }
+    // Only extrude true proximal shoulder-end open rings (never wrist/glove cuffs at |X| >= 0.48)
+    if (edges.length >= 6 && minAx < 0.35 && maxAx < 0.43) {
+      shoulderLoops.push(edges);
+    }
+  }
+
+  if (!shoulderLoops.length) return 0;
+
+  const oldCount = posAttr.count;
+  const ringCount = SHOULDER_EXTENSION_RINGS.length;
+
+  // Build vertex cloning plan for each selected shoulder loop
+  const extraVertSpecs = []; // { srcVertex, offset: [dx,dy,dz] | null, absPos: [x,y,z] | null, normal: [nx,ny,nz] | null }
+  const extraIndices = [];
+
+  for (const edges of shoulderLoops) {
+    const uniqueVerts = [];
+    const vertRingMap = new Map(); // origVert -> [ring1Idx, ring2Idx, ...]
+    for (const [a, b] of edges) {
+      for (const v of [a, b]) {
+        if (!vertRingMap.has(v)) {
+          uniqueVerts.push(v);
+          const rings = [];
+          const x = posAttr.getX(v), y = posAttr.getY(v), z = posAttr.getZ(v);
+          const p = project(x, y, z);
+          const dir = p.upperDir || p.d;
+          for (let r = 0; r < ringCount; r++) {
+            const dist = SHOULDER_EXTENSION_RINGS[r];
+            const newIdx = oldCount + extraVertSpecs.length;
+            extraVertSpecs.push({
+              srcVertex: v,
+              absPos: [x - dir[0] * dist, y - dir[1] * dist, z - dir[2] * dist],
+              normal: null,
+            });
+            rings.push(newIdx);
+          }
+          vertRingMap.set(v, rings);
+        }
+      }
+    }
+
+    // Add far-ring centroid cap vertex (copies skin weights & UV from first loop vertex)
+    let cx = 0, cy = 0, cz = 0;
+    const sampleV = uniqueVerts[0];
+    const sampleP = project(posAttr.getX(sampleV), posAttr.getY(sampleV), posAttr.getZ(sampleV));
+    const backDir = sampleP.upperDir || sampleP.d;
+    for (const v of uniqueVerts) {
+      const lastRingIdx = vertRingMap.get(v)[ringCount - 1];
+      const spec = extraVertSpecs[lastRingIdx - oldCount];
+      cx += spec.absPos[0];
+      cy += spec.absPos[1];
+      cz += spec.absPos[2];
+    }
+    const invN = 1 / uniqueVerts.length;
+    const capIdx = oldCount + extraVertSpecs.length;
+    extraVertSpecs.push({
+      srcVertex: sampleV,
+      absPos: [cx * invN, cy * invN, cz * invN],
+      normal: [-backDir[0], -backDir[1], -backDir[2]],
+    });
+
+    // Extrude outward-facing quads along each ring & cap the far end
+    for (const [a, b] of edges) {
+      const aRings = vertRingMap.get(a);
+      const bRings = vertRingMap.get(b);
+      let prevA = a;
+      let prevB = b;
+      for (let r = 0; r < ringCount; r++) {
+        const nextA = aRings[r];
+        const nextB = bRings[r];
+        extraIndices.push(prevB, prevA, nextA, prevB, nextA, nextB);
+        prevA = nextA;
+        prevB = nextB;
+      }
+      extraIndices.push(prevB, prevA, capIdx);
+    }
+  }
+
+  const newCount = oldCount + extraVertSpecs.length;
+  const newGeo = new THREE.BufferGeometry();
+  const tuple = [0, 0, 0, 0];
+
+  for (const [name, srcAttr] of Object.entries(oldGeo.attributes)) {
+    const itemSize = srcAttr.itemSize;
+    const isIntIndex = name === 'skinIndex';
+    const ArrayCtor = isIntIndex ? Uint16Array : Float32Array;
+    const data = new ArrayCtor(newCount * itemSize);
+
+    for (let i = 0; i < oldCount; i++) {
+      readAttrTuple(srcAttr, i, tuple);
+      const base = i * itemSize;
+      for (let c = 0; c < itemSize; c++) data[base + c] = tuple[c];
+    }
+
+    for (let k = 0; k < extraVertSpecs.length; k++) {
+      const spec = extraVertSpecs[k];
+      const base = (oldCount + k) * itemSize;
+      if (name === 'position') {
+        data[base] = spec.absPos[0];
+        data[base + 1] = spec.absPos[1];
+        data[base + 2] = spec.absPos[2];
+      } else if (name === 'normal' && spec.normal) {
+        data[base] = spec.normal[0];
+        data[base + 1] = spec.normal[1];
+        data[base + 2] = spec.normal[2];
+      } else {
+        readAttrTuple(srcAttr, spec.srcVertex, tuple);
+        for (let c = 0; c < itemSize; c++) data[base + c] = tuple[c];
+      }
+    }
+
+    newGeo.setAttribute(name, new THREE.BufferAttribute(data, itemSize, false));
+  }
+
+  const totalIndices = idxArr.length + extraIndices.length;
+  const IndexCtor = newCount > 65535 ? Uint32Array : Uint16Array;
+  const newIndex = new IndexCtor(totalIndices);
+  newIndex.set(idxArr, 0);
+  for (let i = 0; i < extraIndices.length; i++) {
+    newIndex[idxArr.length + i] = extraIndices[i];
+  }
+  newGeo.setIndex(new THREE.BufferAttribute(newIndex, 1));
+  newGeo.computeBoundingBox();
+  newGeo.computeBoundingSphere();
+
+  mesh.geometry = newGeo;
+  oldGeo.dispose();
+  return shoulderLoops.length;
 }
 
 export function fixAgentArmSleeveClipping(scene) {
@@ -139,6 +361,7 @@ export function fixAgentArmSleeveClipping(scene) {
     hiddenMeshes: 0,
     culledTriangles: 0,
     recessedVertices: 0,
+    extendedShoulderLoops: 0,
   };
   if (!scene?.traverse) return result;
 
@@ -159,7 +382,21 @@ export function fixAgentArmSleeveClipping(scene) {
     }
   });
 
-  if (!bareMeshes.length || !sleeveMeshes.length) return result;
+  if (!bareMeshes.length) return result;
+
+  const mainBare = bareMeshes.reduce((best, m) => {
+    const r = absXRange([m]);
+    const bestR = best ? absXRange([best]) : { max: -Infinity };
+    return r.max > bestR.max ? m : best;
+  }, null);
+  const project = buildSlopedArmAxes(mainBare);
+
+  // Sleeveless agents (ct-ricksaw, t-miami, t-silent-darryl):
+  // Keep bare-arm volume 100% untouched; only extend proximal shoulder ends.
+  if (!sleeveMeshes.length) {
+    result.extendedShoulderLoops += extendProximalShoulderEnds(mainBare, project);
+    return result;
+  }
 
   const sleeveRange = absXRange(sleeveMeshes);
   const gloveRange = absXRange(gloveMeshes);
@@ -178,27 +415,26 @@ export function fixAgentArmSleeveClipping(scene) {
       bare.visible = false;
       result.hiddenMeshes++;
     }
+    for (const sleeve of sleeveMeshes) {
+      result.extendedShoulderLoops += extendProximalShoulderEnds(sleeve, project);
+    }
     return result;
   }
 
   // Short/rolled-sleeve agents (t-phoenix, t-enforcer):
-  // Never cull main bare-arm triangles so wide swings (knife heavy) stay 100% solid.
+  // Keep 100% of main bare-arm vertices & triangles untouched (zero muscle/joint
+  // pinch and zero hollow forearm gaps). Hide redundant inner bare-arm patch
+  // (t-phoenix prim[1]), expand ONLY the rolled sleeve radially outward around
+  // the sloped arm cylinder, and extend the main bare-arm proximal shoulder ends.
   result.mode = 'short-sleeve-fit';
 
-  const mainBare = bareMeshes.reduce((best, m) => {
-    const r = absXRange([m]);
-    const bestR = best ? absXRange([best]) : { max: -Infinity };
-    return r.max > bestR.max ? m : best;
-  }, null);
-  const project = buildSlopedArmAxes(mainBare);
-
-  // 1. Expand outer-cloth sleeve vertices (+5.5 mm) so coplanar bicep cloth
-  //    wraps cleanly outside bare arm skin; exclude axial cuff-rim edges.
-  const sleeveOutwardBias = 0.0055;
-  const sleevePos = [];
-  const sleeveNorm = [];
-  let sleeveMinS = Infinity;
-  let sleeveMaxS = -Infinity;
+  for (const bare of bareMeshes) {
+    const bareRange = absXRange([bare]);
+    if (bare !== mainBare && bareRange.max <= sleeveRange.max + 0.008) {
+      bare.visible = false;
+      result.hiddenMeshes++;
+    }
+  }
 
   for (const sleeve of sleeveMeshes) {
     const oldGeo = sleeve.geometry;
@@ -207,27 +443,21 @@ export function fixAgentArmSleeveClipping(scene) {
     sleeve.geometry = geo;
 
     const pos = geo.attributes.position;
-    const norm = geo.attributes.normal;
     const verts = collectReferencedIndices(geo);
     let sleeveModified = false;
 
     for (let i = 0; i < verts.length; i++) {
       const idx = verts[i];
-      let sx = pos.getX(idx), sy = pos.getY(idx), sz = pos.getZ(idx);
-      const [snx, sny, snz] = unitNormal(norm, idx);
+      const sx = pos.getX(idx), sy = pos.getY(idx), sz = pos.getZ(idx);
       const p = project(sx, sy, sz);
-      const axialDot = Math.abs(snx * p.d[0] + sny * p.d[1] + snz * p.d[2]);
-      const radialDot = snx * p.rx + sny * p.ry + snz * p.rz;
-      if (axialDot > 0.72 || radialDot < 0.15) continue;
-      if (p.s < sleeveMinS) sleeveMinS = p.s;
-      if (p.s > sleeveMaxS) sleeveMaxS = p.s;
-      sx += snx * sleeveOutwardBias;
-      sy += sny * sleeveOutwardBias;
-      sz += snz * sleeveOutwardBias;
-      pos.setXYZ(idx, sx, sy, sz);
+      if (p.r < 1e-4) continue;
+      pos.setXYZ(
+        idx,
+        sx + p.rx * SHORT_SLEEVE_RADIAL_CLEARANCE,
+        sy + p.ry * SHORT_SLEEVE_RADIAL_CLEARANCE,
+        sz + p.rz * SHORT_SLEEVE_RADIAL_CLEARANCE,
+      );
       sleeveModified = true;
-      sleevePos.push(sx, sy, sz);
-      sleeveNorm.push(snx, sny, snz);
     }
     if (sleeveModified) {
       pos.needsUpdate = true;
@@ -235,73 +465,6 @@ export function fixAgentArmSleeveClipping(scene) {
     }
   }
 
-  const sleeveVertCount = sleevePos.length / 3;
-  const targetClearance = 0.011;
-
-  // 2. Recess bare-arm vertices covered by the short sleeve band radially inward
-  //    around the true sloped 3D arm axis (preserving forearm & shoulder volume).
-  for (const bare of bareMeshes) {
-    const bareRange = absXRange([bare]);
-    if (bare !== mainBare && bareRange.max <= sleeveRange.max + 0.008) {
-      bare.visible = false;
-      result.hiddenMeshes++;
-      continue;
-    }
-
-    const oldGeo = bare.geometry;
-    const geo = oldGeo.clone();
-    oldGeo.dispose();
-    bare.geometry = geo;
-
-    const pos = geo.attributes.position;
-    const verts = collectReferencedIndices(geo);
-    let modified = false;
-
-    for (let vi = 0; vi < verts.length; vi++) {
-      const idx = verts[vi];
-      const bx = pos.getX(idx), by = pos.getY(idx), bz = pos.getZ(idx);
-      const p = project(bx, by, bz);
-      if (p.s < sleeveMinS - 0.025 || p.s > sleeveMaxS + 0.016) continue;
-
-      let bestD2 = Infinity;
-      let bestJ = -1;
-      for (let j = 0; j < sleeveVertCount; j++) {
-        const j3 = j * 3;
-        if ((sleevePos[j3] < 0) !== (bx < 0)) continue;
-        const dx = sleevePos[j3] - bx;
-        const dy = sleevePos[j3 + 1] - by;
-        const dz = sleevePos[j3 + 2] - bz;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestJ = j;
-        }
-      }
-      if (bestJ < 0 || bestD2 > 0.055 * 0.055) continue;
-
-      const j3 = bestJ * 3;
-      const out = (bx - sleevePos[j3]) * sleeveNorm[j3]
-        + (by - sleevePos[j3 + 1]) * sleeveNorm[j3 + 1]
-        + (bz - sleevePos[j3 + 2]) * sleeveNorm[j3 + 2];
-
-      if (out > -targetClearance && p.r > 0.018) {
-        const edgeFade = p.s <= sleeveMaxS
-          ? 1
-          : Math.max(0, Math.min(1, (sleeveMaxS + 0.016 - p.s) / 0.016));
-        const maxSafe = Math.max(0, p.r - 0.018);
-        const push = Math.min(0.024, maxSafe, (out + targetClearance) * edgeFade);
-        if (push > 1e-5) {
-          pos.setXYZ(idx, bx - p.rx * push, by - p.ry * push, bz - p.rz * push);
-          modified = true;
-          result.recessedVertices++;
-        }
-      }
-    }
-    if (modified) {
-      pos.needsUpdate = true;
-      geo.computeBoundingSphere();
-    }
-  }
-
+  result.extendedShoulderLoops += extendProximalShoulderEnds(mainBare, project);
   return result;
 }

@@ -175,22 +175,31 @@ test('fixAgentArmSleeveClipping eliminates bare-arm sleeve clipping on all 10 ag
     });
 
     if (!sleeveMeshes.length) {
-      // Sleeveless agents (ct-ricksaw, t-miami, t-silent-darryl) must stay 100% visible & untouched
-      assert.equal(report.mode, 'none', `${id} should be untouched`);
+      // Sleeveless agents (ct-ricksaw, t-miami, t-silent-darryl): bare-arm volume stays
+      // untouched, and both proximal shoulder ends (L/R) are extended to prevent stump exposure.
+      assert.equal(report.mode, 'none', `${id} should keep mode none`);
+      assert.equal(report.culledTriangles, 0, `${id} must not cull triangles`);
+      assert.equal(report.recessedVertices, 0, `${id} must not compress bare arm vertices`);
+      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R shoulder loops`);
       assert.ok(bareMeshes.every((m) => m.visible), `${id} bare arm must stay visible`);
       continue;
     }
 
     if (['ct-sas', 'ct-ava', 'ct-syfers', 'ct-operator', 't-number-k'].includes(id)) {
       assert.equal(report.mode, 'full-sleeve-hide', `${id} should hide covered bare arm`);
+      assert.equal(report.culledTriangles, 0, `${id} must not cull triangles`);
+      assert.equal(report.recessedVertices, 0, `${id} must not compress vertices`);
+      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R sleeve shoulder loops`);
       assert.ok(bareMeshes.every((m) => !m.visible), `${id} bare arm must be hidden under full sleeve`);
       assert.ok(sleeveMeshes.every((m) => m.visible), `${id} sleeve must remain visible`);
     } else {
-      // Short-sleeve agents (t-phoenix, t-enforcer): keep ALL main bare-arm triangles intact
-      // (zero hollow gaps on wide knife heavy swings), recess intersecting verts inside sleeve!
-      assert.equal(report.mode, 'short-sleeve-fit', `${id} should radially fit short sleeve without culling`);
+      // Short-sleeve agents (t-phoenix, t-enforcer): keep 100% of main bare-arm vertices &
+      // triangles untouched (zero hollow gaps AND zero elbow/muscle compression), expand ONLY
+      // the rolled sleeve radially outward, and extend both proximal shoulder loops.
+      assert.equal(report.mode, 'short-sleeve-fit', `${id} should radially fit short sleeve`);
       assert.equal(report.culledTriangles, 0, `${id} must not delete main bare-arm triangles`);
-      assert.ok(report.recessedVertices > 0, `${id} should recess overlapping vertices inside sleeve`);
+      assert.equal(report.recessedVertices, 0, `${id} must not recess/compress bare-arm muscles`);
+      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R bare-arm shoulder loops`);
       const visibleBare = bareMeshes.filter((m) => m.visible);
       assert.equal(visibleBare.length, 1, `${id} should keep exactly 1 visible continuous bare arm mesh`);
       // Verify zero remaining bare_arm vertices poke outside the outer sleeve cloth
@@ -230,4 +239,12 @@ test('fixAgentArmSleeveClipping eliminates bare-arm sleeve clipping on all 10 ag
       assert.equal(pokes, 0, `${id} still has ${pokes} bare-arm vertices poking outside outer sleeve`);
     }
   }
+});
+
+// 4. Viewmodel vertical FOV uses CS2 4:3->vertical conversion (prevents exposing cut-off shoulder stumps)
+test('viewmodel camera uses cs2FovToVertical(68) instead of raw 68 deg vertical FOV', () => {
+  const vmSrc = fs.readFileSync(path.resolve('client/viewmodel.js'), 'utf8');
+  assert.match(vmSrc, /cs2FovToVertical\(68\)/, 'client/viewmodel.js must convert CS2 viewmodel_fov 68 via cs2FovToVertical');
+  assert.doesNotMatch(vmSrc, /camera\.fov\s*=\s*68\b/, 'client/viewmodel.js must not assign raw vertical fov 68');
+  assert.doesNotMatch(vmSrc, /lerp\(\s*68\b/, 'client/viewmodel.js must not lerp from raw vertical fov 68');
 });

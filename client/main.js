@@ -214,7 +214,7 @@ renderer.setPixelRatio(1);renderer.setSize(innerWidth,innerHeight);renderer.shad
 const scene=new THREE.Scene();
 const camera=new THREE.PerspectiveCamera(cs2FovToVertical(CS2_BASE_FOV),innerWidth/innerHeight,.14,320);camera.rotation.order='YXZ';
 const gunScene=new THREE.Scene();
-const gunCamera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,.025,10);gunCamera.rotation.order='YXZ';gunScene.add(gunCamera);
+const gunCamera=new THREE.PerspectiveCamera(cs2FovToVertical(68),innerWidth/innerHeight,.025,10);gunCamera.rotation.order='YXZ';gunScene.add(gunCamera);
 const weaponLighting=createWeaponLighting(renderer,gunScene);
 function rebuildWeaponEnvironment(){weaponLighting.rebuild();}
 const hud=new HUD();
