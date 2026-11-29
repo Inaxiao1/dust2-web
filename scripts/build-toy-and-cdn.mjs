@@ -17,6 +17,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { SKINS } from '../shared/skins.js';
+import { TOY_FOLLOW_SKIN_IDS, TOY_TRIPLE_SKIN_IDS } from '../shared/progression.js';
 import { UTILITY_ASSETS } from '../shared/utility-assets.js';
 import { AGENT_ASSETS } from '../shared/agent-assets.js';
 import { AGENT_ARM_ASSETS } from '../shared/agent-arm-assets.js';
@@ -303,61 +304,129 @@ for (const agentId of HOT_AGENT_IDS) {
 }
 breakdown.hotAgentsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 5c: Fill remaining headroom (< toyLimitBytes) with starter knives, top production-traffic guns/skins, then remaining starters (.glb.gz)!
+// Layer 5c: Fill remaining headroom (< toyLimitBytes - 100 KB for runtime-config.js) strictly by
+// live production CDN traffic ROI:
+//  1) All 15 bot-bought & core match vanilla weapons (zero bot weapon CDN egress!)
+//  2) All 20 Bilibili Toy Follow + Triple reward skins & knife animations (imported directly from progression.js)
+//  3) Earliest milestone / highest-hit skins from production CDN logs
+//  4) Remaining stock vanilla weapons if headroom permits
 layerStart = toyBytes;
-const HOT_SKIN_IDS = [
+const skinBudgetReserve = 100_000;
+const CORE_BOT_AND_MATCH_VANILLAS = [
   'default-ct-vanilla',
   'default-t-vanilla',
-  // Top production-traffic stock guns & popular skins (ranked by live HK CDN GB/day)
-  'sg553-vanilla',
-  'scar20-vanilla',
-  'm4a1-printstream',
-  'elite-vanilla',
-  'pistol-fade',
-  'ssg08-vanilla',
-  'mp7-vanilla',
+  'ak47-vanilla',
+  'm4a1-vanilla',
+  'm4a4-vanilla',
+  'awp-vanilla',
+  'usp-vanilla',
+  'pistol-vanilla',
+  'deagle-vanilla',
+  'fiveseven-vanilla',
+  'galilar-vanilla',
+  'mp9-vanilla',
+  'mac10-vanilla',
+  'p250-vanilla',
   'tec9-vanilla',
-  'bizon-vanilla',
-  'ak47-ice-coaled',
-  'usp-printstream',
-  'karambit',
-  'm4a1-decimator',
-  'butterfly',
-  'awp-asiimov',
-  'nova-vanilla',
-  'karambit-sapphire',
-  'usp-kill-confirmed',
-  'usp-cortex',
-  'm4a4-temukau',
-  'mag7-vanilla',
-  'deagle-printstream',
-  'negev-vanilla',
-  'ssg08-dragonfire',
-  'xm1014-vanilla',
+];
+const EARLY_UNLOCK_HOT_SKINS = [
+  'navaja-vanilla',
+  'ak47-slate-1035',
+  'deagle-conspiracy',
+  'gut-vanilla',
+  'sawedoff-vanilla',
+  'aug-vanilla',
+  'p90-vanilla',
+  'famas-vanilla',
+  'awp-duality-1222',
+  'ak47-nightwish-1141',
+];
+const HOT_SKIN_IDS = [
+  ...CORE_BOT_AND_MATCH_VANILLAS,
+  ...TOY_TRIPLE_SKIN_IDS,
+  ...TOY_FOLLOW_SKIN_IDS,
+  ...EARLY_UNLOCK_HOT_SKINS,
 ];
 const PRIORITY_WEAPONS = [
   'knife', 'pistol', 'usp', 'ak47', 'm4a1', 'm4a4', 'awp', 'deagle',
-  'p250', 'mp9', 'mac10', 'galilar', 'famas', 'ssg08', 'fiveseven', 'tec9', 'ump45', 'p90', 'xm1014',
-  'sg553', 'aug', 'scar20', 'g3sg1', 'elite', 'mp7', 'bizon', 'nova', 'mag7', 'negev', 'm249', 'revolver',
+  'fiveseven', 'galilar', 'mp9', 'mac10', 'p250', 'tec9',
+  'sawedoff', 'aug', 'p90', 'famas', 'ssg08', 'ump45', 'xm1014',
+  'cz75a', 'hkp2000', 'sg553', 'g3sg1', 'scar20', 'elite', 'mp7', 'mp5sd', 'bizon', 'nova', 'mag7', 'revolver', 'negev', 'm249',
 ];
 const candidateSkins = [];
 const addedIds = new Set();
+const skinById = new Map(SKINS.map((s) => [s.id, s]));
 const pushSkin = (s) => { if (s && !addedIds.has(s.id)) { addedIds.add(s.id); candidateSkins.push(s); } };
 for (const id of HOT_SKIN_IDS) {
-  pushSkin(SKINS.find((s) => s.id === id));
+  const found = skinById.get(id);
+  if (!found) throw new Error(`Unknown skin ID in HOT_SKIN_IDS: ${id}`);
+  pushSkin(found);
 }
 for (const w of PRIORITY_WEAPONS) {
   if (w === 'knife') continue;
   pushSkin(SKINS.find((s) => s.weapon === w && s.condition === 'Vanilla'));
 }
-for (const w of PRIORITY_WEAPONS) {
-  pushSkin(SKINS.find((s) => s.weapon === w && s.isDefault));
-}
 let packedStarterWeapons = 0;
+const packedSkinIds = [];
+function tryPackSkinBundle(skin) {
+  if (!skin?.model) return false;
+  const rels = [skin.model, skin.animation?.model].filter((r) => typeof r === 'string' && !addedPublicAssets.has(r.replace(/^\/+/, '')));
+  if (!rels.length) return true;
+  // Atomic budget check so a knife model is never packed without its companion animation
+  const staged = [];
+  let sum = 0;
+  for (const relPath of rels) {
+    const clean = relPath.replace(/^\/+/, '');
+    const full = path.join(PUBLIC, clean);
+    if (!fs.existsSync(full)) return false;
+    const rawSize = fs.statSync(full).size;
+    const useGz = clean.endsWith('.glb') && rawSize > 80_000;
+    const gzPath = path.join(DIST, clean + '.gz');
+    const buf = useGz
+      ? (fs.existsSync(gzPath) ? fs.readFileSync(gzPath) : zlib.gzipSync(fs.readFileSync(full), { level: 9 }))
+      : fs.readFileSync(full);
+    staged.push({ clean, useGz, buf });
+    sum += buf.length;
+  }
+  if (toyBytes + sum + skinBudgetReserve > toyLimitBytes) return false;
+  for (const item of staged) {
+    addedPublicAssets.add(item.clean);
+    if (item.useGz) {
+      writeToyBuffer(item.clean + '.gz', item.buf);
+      bundledGzAssets.push(item.clean);
+    } else {
+      writeToyBuffer(item.clean, item.buf);
+      bundledAssets.push(item.clean);
+    }
+  }
+  return true;
+}
 for (const skin of candidateSkins) {
-  if (skin.model && addPublicAssetToToy(skin.model, { allowGz: true, checkBudget: true })) {
+  if (tryPackSkinBundle(skin)) {
     packedStarterWeapons++;
-    if (skin.animation?.model) addPublicAssetToToy(skin.animation.model, { allowGz: true, checkBudget: true });
+    packedSkinIds.push(skin.id);
+  }
+}
+// Layer 5d: Soak up final sub-1 MB headroom with tiny high-hit optional weapon viewmodel animations (~0.10-0.16 MB each)
+const HOT_OPTIONAL_VIEWMODELS = [
+  'assets/viewmodel/optional/aug.glb',
+  'assets/viewmodel/optional/p90.glb',
+  'assets/viewmodel/optional/famas.glb',
+  'assets/viewmodel/optional/g3sg1.glb',
+  'assets/viewmodel/optional/cz75a.glb',
+  'assets/viewmodel/optional/revolver.glb',
+  'assets/viewmodel/optional/hkp2000.glb',
+  'assets/viewmodel/optional/ump45.glb',
+  'assets/viewmodel/optional/mp5sd.glb',
+];
+let packedOptionalViewmodels = 0;
+for (const rel of HOT_OPTIONAL_VIEWMODELS) {
+  const full = path.join(PUBLIC, rel);
+  if (!fs.existsSync(full)) continue;
+  const gzPath = path.join(DIST, rel + '.gz');
+  const buf = fs.existsSync(gzPath) ? fs.readFileSync(gzPath) : zlib.gzipSync(fs.readFileSync(full), { level: 9 });
+  if (toyBytes + buf.length + skinBudgetReserve <= toyLimitBytes) {
+    if (addPublicAssetToToy(rel, { allowGz: true, checkBudget: true })) packedOptionalViewmodels++;
   }
 }
 breakdown.starterWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
@@ -479,6 +548,8 @@ console.log(JSON.stringify({
     bundledMapsCount: bundledMaps.length,
     bundledMaps,
     packedStarterWeapons,
+    packedOptionalViewmodels,
+    packedSkinIds,
     bundledAssetsCount: bundledAssets.length,
     bundledGzAssetsCount: bundledGzAssets.length,
     breakdownMB: breakdown,
