@@ -251,7 +251,6 @@ html, body { background: #080b10; color: #f3f6fb; }
 #menu.home-menu .game-room-directory { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--home-border); }
 #menu.home-menu .game-room-directory .directory-heading h2 { font-size: 16px; margin: 0; }
 #menu.home-menu .game-room-directory .directory-room { padding: 10px; gap: 8px; }
-#menu.home-menu .game-room-directory .directory-details h3 { font-size: 13px; }
 #menu.home-menu .public-lobby .eyebrow { display: none; }
 #menu.home-menu .public-lobby h3 { margin: 0; font-size: 13px; font-weight: 500; color: #b9c4cb; }
 #menu.home-menu .public-lobby button { border: 1px solid #ffffff16; border-radius: 6px; background: #1c2635; color: #aabecb; padding: 7px 9px; font-size: 11px; }

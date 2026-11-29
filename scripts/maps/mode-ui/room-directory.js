@@ -14,7 +14,7 @@ function availableRooms(rooms) {
     && Object.hasOwn(modeLabels, room.mode) && room.phase !== 'matchEnded'
     && Number.isInteger(room.capacity) && room.capacity > 0
     && Number.isInteger(room.humans) && room.humans > 0 && room.humans <= room.capacity
-    && Number.isInteger(room.bots) && room.bots >= 0 && Array.isArray(room.players));
+    && Number.isInteger(room.bots) && room.bots >= 0);
 }
 
 export function directoryJoinPath(room, graphics) {
@@ -74,21 +74,34 @@ export function mountRoomDirectory(section, {
   function row(room, graphicsMode, last) {
     const locked = room.locked === true;
     const card = node('article', 'directory-room' + (locked ? ' is-locked' : ''), '');
-    const details = node('div', 'directory-details', '');
     const name = room.mapNameZh || room.mapName || room.mapId;
-    const title = node('h3', '', name + ' · ' + modeLabels[room.mode]);
+    const header = node('header', 'directory-card-header', '');
+    const heading = node('div', 'directory-match', '');
+    const mode = node('div', 'directory-mode', '');
+    mode.append(node('span', '', modeLabels[room.mode]));
     if (locked) {
       const lockBadge = document.createElement('span');
       lockBadge.className = 'room-lock-badge';
       lockBadge.innerHTML = '<svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2.25" y="5.25" width="7.5" height="5.25" rx="0.8" stroke="currentColor" stroke-width="1.2"/><path d="M4 5.25V3.75a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.2"/></svg><span>加密</span>';
-      title.append(lockBadge);
+      mode.append(lockBadge);
     }
-    details.append(title);
+    heading.append(node('h3', '', name), mode);
+    const code = node('div', 'directory-code', '');
+    code.append(node('span', '', '房间号'), node('strong', '', room.code));
+    header.append(heading, code);
+
+    const stats = node('dl', 'directory-stats', '');
+    for (const [label, value] of [['玩家', `${room.humans} / ${room.capacity}`], ['人机', room.bots]]) {
+      const stat = node('div', 'directory-stat', '');
+      stat.append(node('dt', '', label), node('dd', '', String(value)));
+      stats.append(stat);
+    }
+
+    const footer = node('footer', 'directory-card-footer', '');
+    const region = node('div', 'directory-region', '');
+    const nodeLabel = typeof room.nodeLabel === 'string' ? room.nodeLabel.trim() : '';
+    region.append(node('span', '', '服务器区域'), node('strong', '', nodeLabel || '未标注'));
     const seats = room.capacity - room.humans;
-    const nodePrefix = room.nodeLabel ? room.nodeLabel + ' · ' : '';
-    details.append(node('div', 'directory-meta', nodePrefix + '房间 ' + room.code + ' · ' + room.humans + ' 名玩家 · '
-      + room.bots + ' 名人机 · 可加入 ' + (room.joinable ? seats : 0) + ' 人'));
-    details.append(node('div', 'directory-players', '在线玩家　' + room.players.join('、')));
     const joinable = room.joinable && seats > 0;
     const fallback = graphicsMode === 'quality' && !room.qualityAvailable;
     const rejoin = last?.room === room.code && (last.mapId ?? 'de_dust2') === room.mapId;
@@ -106,14 +119,16 @@ export function mountRoomDirectory(section, {
         if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !disposed) onJoin?.(event, room);
       };
     }
-    card.append(details, action);
+    footer.append(region, action);
+    card.append(header, stats, footer);
     return card;
   }
 
   function render() {
     if (rooms === null || disposed) return;
     const graphicsMode = graphics(), last = lastSession?.();
-    const state = JSON.stringify([rooms, graphicsMode, last?.room, last?.mapId, partial]);
+    const state = JSON.stringify([rooms, graphicsMode, last?.room, last?.mapId, partial],
+      (key, value) => key === 'players' ? undefined : value);
     if (signature === state) return;
     signature = state;
     const focusedRoom = document.activeElement?.dataset?.room;
