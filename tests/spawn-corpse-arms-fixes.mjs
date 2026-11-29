@@ -248,3 +248,16 @@ test('viewmodel camera uses cs2FovToVertical(68) instead of raw 68 deg vertical 
   assert.doesNotMatch(vmSrc, /camera\.fov\s*=\s*68\b/, 'client/viewmodel.js must not assign raw vertical fov 68');
   assert.doesNotMatch(vmSrc, /lerp\(\s*68\b/, 'client/viewmodel.js must not lerp from raw vertical fov 68');
 });
+
+// 5. Room / team modal stacks above pause & settings overlays and lockPointer closes sub-modals
+test('room-menu z-index sits above pause/settings overlays and lockPointer closes roomMenu', () => {
+  const roomCss = fs.readFileSync(path.resolve('client/room-menu.css'), 'utf8');
+  const ifaceCss = fs.readFileSync(path.resolve('client/interface.css'), 'utf8');
+  const mainJs = fs.readFileSync(path.resolve('client/main.js'), 'utf8');
+  const roomZ = Number(roomCss.match(/#room-menu\s*\{[^}]*z-index\s*:\s*(\d+)/)?.[1]);
+  const overlayZ = Number(ifaceCss.match(/\.overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)?.[1]);
+  const settingsZ = Number(ifaceCss.match(/\.settings-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)?.[1]);
+  assert.ok(roomZ > overlayZ, `#room-menu z-index (${roomZ}) must exceed .overlay (${overlayZ})`);
+  assert.ok(roomZ > settingsZ, `#room-menu z-index (${roomZ}) must exceed .settings-overlay (${settingsZ})`);
+  assert.match(mainJs, /async function lockPointer\(\)[\s\S]*?roomMenu\.element\.hidden\s*=\s*true/, 'lockPointer must close roomMenu so pointerGuard cannot deadlock returning to game');
+});
