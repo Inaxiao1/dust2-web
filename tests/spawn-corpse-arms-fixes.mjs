@@ -7,7 +7,7 @@ import { normalizePrivateSpawnYaw, normalizePrivateSpawns, refinePrivateSpawnsWi
 import { initPhysics, createPlayerState, stepCorpse, resolveCorpseFallSupport, floorHeight, raycastWorld } from '../shared/physics.js';
 import { loadPrivatePhysicsShared, readFileOrCompressed } from '../scripts/maps/load-private-physics.mjs';
 import { AGENT_ARM_ASSETS } from '../shared/agent-arm-assets.js';
-import { fixAgentArmSleeveClipping } from '../client/arm-clipping-fix.js';
+import { fixAgentArmSleeveClipping, buildSlopedArmAxes } from '../client/arm-clipping-fix.js';
 
 function parseGlbToThreeScene(filePath) {
   const buf = fs.readFileSync(filePath);
@@ -186,30 +186,30 @@ test('fixAgentArmSleeveClipping eliminates bare-arm sleeve clipping on all 10 ag
       assert.ok(bareMeshes.every((m) => !m.visible), `${id} bare arm must be hidden under full sleeve`);
       assert.ok(sleeveMeshes.every((m) => m.visible), `${id} sleeve must remain visible`);
     } else {
-      // Short-sleeve agents (t-phoenix, t-enforcer): bare forearm stays visible, zero verts poke out of sleeve!
-      assert.equal(report.mode, 'short-sleeve-trim', `${id} should trim/recess short sleeve`);
-      assert.ok(report.culledTriangles > 0, `${id} should cull upper-arm triangles covered by sleeve`);
+      // Short-sleeve agents (t-phoenix, t-enforcer): keep ALL main bare-arm triangles intact
+      // (zero hollow gaps on wide knife heavy swings), recess intersecting verts inside sleeve!
+      assert.equal(report.mode, 'short-sleeve-fit', `${id} should radially fit short sleeve without culling`);
+      assert.equal(report.culledTriangles, 0, `${id} must not delete main bare-arm triangles`);
+      assert.ok(report.recessedVertices > 0, `${id} should recess overlapping vertices inside sleeve`);
       const visibleBare = bareMeshes.filter((m) => m.visible);
-      assert.equal(visibleBare.length, 1, `${id} should keep exactly 1 visible forearm bare mesh`);
-      // Verify zero remaining bare_arm vertices poke outside the outer sleeve cloth!
+      assert.equal(visibleBare.length, 1, `${id} should keep exactly 1 visible continuous bare arm mesh`);
+      // Verify zero remaining bare_arm vertices poke outside the outer sleeve cloth
+      // (excluding axial cuff-opening rim normals parallel to the arm axis).
       const sPos = sleeveMeshes[0].geometry.attributes.position;
       const sNorm = sleeveMeshes[0].geometry.attributes.normal;
-      const axis = { L: { y: 0, z: 0, n: 0 }, R: { y: 0, z: 0, n: 0 } };
-      for (let j = 0; j < sPos.count; j++) {
-        const side = sPos.getX(j) < 0 ? axis.L : axis.R;
-        side.y += sPos.getY(j); side.z += sPos.getZ(j); side.n++;
-      }
-      axis.L.y /= axis.L.n; axis.L.z /= axis.L.n; axis.R.y /= axis.R.n; axis.R.z /= axis.R.n;
-      const outerSleeve = [];
-      for (let j = 0; j < sPos.count; j++) {
-        const sx = sPos.getX(j), sy = sPos.getY(j), sz = sPos.getZ(j);
-        const c = sx < 0 ? axis.L : axis.R;
-        const ry = sy - c.y, rz = sz - c.z, rLen = Math.hypot(ry, rz) || 1;
-        if ((ry * sNorm.getY(j) + rz * sNorm.getZ(j)) / rLen >= 0.15) outerSleeve.push(j);
-      }
       const bGeo = visibleBare[0].geometry;
       const bPos = bGeo.attributes.position;
       const used = new Set(bGeo.index.array);
+      const project = buildSlopedArmAxes(visibleBare[0]);
+      const outerSleeve = [];
+      for (let j = 0; j < sPos.count; j++) {
+        const sx = sPos.getX(j), sy = sPos.getY(j), sz = sPos.getZ(j);
+        const snx = sNorm.getX(j), sny = sNorm.getY(j), snz = sNorm.getZ(j);
+        const p = project(sx, sy, sz);
+        const axialDot = Math.abs(snx * p.d[0] + sny * p.d[1] + snz * p.d[2]);
+        const radialDot = snx * p.rx + sny * p.ry + snz * p.rz;
+        if (axialDot <= 0.72 && radialDot >= 0.15) outerSleeve.push(j);
+      }
       let pokes = 0;
       for (const v of used) {
         const bx = bPos.getX(v), by = bPos.getY(v), bz = bPos.getZ(v);

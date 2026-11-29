@@ -4,18 +4,22 @@
  *
  * Background:
  * Exported CS2 agent first-person GLBs include both the full bare-arm bodygroup
- * (`bare_arm_*`, |X| in [0.219, 0.556]) and the agent's sleeve primitive.
+ * (`bare_arm_*`) and the agent's sleeve primitive.
  * - Full-sleeve agents (`ct-sas`, `ct-ava`, `ct-syfers`, `ct-operator`,
- *   `t-number-k`): the sleeve extends past |X|=0.56 directly into the glove cuff
- *   (|X|>=0.488), so the overlapping bare arm underneath is hidden completely.
+ *   `t-number-k`): the sleeve extends past the glove cuff, completely enclosing
+ *   the forearm and wrist, so the overlapping inner `bare_arm` mesh is hidden
+ *   and sleeve cloth uses DoubleSide so wide swings never expose backface holes.
  * - Short/rolled-sleeve agents (`t-phoenix`, `t-enforcer`): the rolled sleeve
- *   ends around |X|=0.409 leaving exposed forearm skin up to the glove cuff; we
- *   cull bare-arm triangles tucked deep inside the sleeve and radially recess
- *   cuff-overlap bare-arm vertices smoothly inside the outer sleeve cloth so
- *   skin never clips through fabric while keeping the cuff opening solid and
- *   the exposed forearm completely natural.
+ *   only wraps a short band on the upper arm while the forearm, elbow, and upper
+ *   bicep can all appear during wide animations like knife heavy swings. We NEVER
+ *   delete triangles from the main bare-arm cylinder (guaranteeing zero hollow
+ *   arm gaps). Instead we hide redundant inner bare patches (t-phoenix prim[1]),
+ *   enable DoubleSide + subtle outward cloth clearance (+4.5 mm) along true
+ *   perpendicular arm-cylinder normals, and recess covered bare-arm vertices
+ *   radially inward around the arm's true 3D sloped bone axis.
  * - Sleeveless agents (`ct-ricksaw`, `t-miami`, `t-silent-darryl`): untouched.
  */
+import * as THREE from 'three';
 
 const BARE_ARM_RE = /bare_arm/i;
 const GLOVE_RE = /glove|hedge\s*maze/i;
@@ -24,6 +28,15 @@ const WATCH_RE = /watch/i;
 function meshMaterialName(mesh) {
   const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
   return String(mat?.name || '');
+}
+
+function setMaterialDoubleSide(mesh) {
+  for (const mat of [].concat(mesh.material || [])) {
+    if (mat && mat.side !== THREE.DoubleSide) {
+      mat.side = THREE.DoubleSide;
+      mat.needsUpdate = true;
+    }
+  }
 }
 
 function collectReferencedIndices(geometry) {
@@ -73,6 +86,53 @@ function unitNormal(normAttr, idx) {
   return [nx / len, ny / len, nz / len];
 }
 
+/**
+ * Fit a 3D sloped arm axis `(origin, dir)` per side (L/R) from the bare-arm
+ * shoulder and wrist rings so radial directions are truly perpendicular to the
+ * A-pose cylinder and open cuff-cap normals (parallel to `dir`) are excluded.
+ */
+export function buildSlopedArmAxes(bareMesh) {
+  const pos = bareMesh.geometry.attributes.position;
+  const verts = collectReferencedIndices(bareMesh.geometry);
+  const buildSide = (isLeft) => {
+    const pts = [];
+    for (let i = 0; i < verts.length; i++) {
+      const idx = verts[i];
+      const x = pos.getX(idx);
+      if ((x < 0) !== isLeft) continue;
+      pts.push([x, pos.getY(idx), pos.getZ(idx), Math.abs(x)]);
+    }
+    if (!pts.length) return { o: [0, 1.35, -0.1], d: [isLeft ? -1 : 1, 0, 0] };
+    pts.sort((a, b) => a[3] - b[3]);
+    const k = Math.max(6, Math.floor(pts.length * 0.12));
+    const avg = (slice) => {
+      let x = 0, y = 0, z = 0;
+      for (const p of slice) { x += p[0]; y += p[1]; z += p[2]; }
+      return [x / slice.length, y / slice.length, z / slice.length];
+    };
+    const shoulder = avg(pts.slice(0, k));
+    const wrist = avg(pts.slice(-k));
+    const dx = wrist[0] - shoulder[0], dy = wrist[1] - shoulder[1], dz = wrist[2] - shoulder[2];
+    const len = Math.hypot(dx, dy, dz) || 1;
+    return { o: shoulder, d: [dx / len, dy / len, dz / len] };
+  };
+  const L = buildSide(true);
+  const R = buildSide(false);
+
+  return function project(x, y, z) {
+    const ax = x < 0 ? L : R;
+    const vx = x - ax.o[0], vy = y - ax.o[1], vz = z - ax.o[2];
+    const s = vx * ax.d[0] + vy * ax.d[1] + vz * ax.d[2];
+    const px = ax.o[0] + ax.d[0] * s;
+    const py = ax.o[1] + ax.d[1] * s;
+    const pz = ax.o[2] + ax.d[2] * s;
+    const rx = x - px, ry = y - py, rz = z - pz;
+    const r = Math.hypot(rx, ry, rz);
+    const inv = r > 1e-6 ? 1 / r : 0;
+    return { s, r, rx: rx * inv, ry: ry * inv, rz: rz * inv, d: ax.d };
+  };
+}
+
 export function fixAgentArmSleeveClipping(scene) {
   const result = {
     mode: 'none',
@@ -107,6 +167,10 @@ export function fixAgentArmSleeveClipping(scene) {
 
   const gloveCuffAbsX = Number.isFinite(gloveRange.min) ? gloveRange.min : 0.488;
 
+  for (const sleeve of sleeveMeshes) {
+    setMaterialDoubleSide(sleeve);
+  }
+
   // Full-sleeve agents: sleeve runs past the glove cuff, completely covering the bare arm.
   if (sleeveRange.max >= gloveCuffAbsX + 0.02) {
     result.mode = 'full-sleeve-hide';
@@ -117,58 +181,68 @@ export function fixAgentArmSleeveClipping(scene) {
     return result;
   }
 
-  // Short/rolled-sleeve agents: keep exposed forearm, remove/recess covered upper-arm skin.
-  result.mode = 'short-sleeve-trim';
+  // Short/rolled-sleeve agents (t-phoenix, t-enforcer):
+  // Never cull main bare-arm triangles so wide swings (knife heavy) stay 100% solid.
+  result.mode = 'short-sleeve-fit';
 
-  // Estimate left/right arm axis centerline (Y, Z) in the cuff region from sleeve geometry.
-  const axis = {
-    L: { y: 0, z: 0, n: 0 },
-    R: { y: 0, z: 0, n: 0 },
-  };
-  for (const sleeve of sleeveMeshes) {
-    const pos = sleeve.geometry.attributes.position;
-    const verts = collectReferencedIndices(sleeve.geometry);
-    for (let i = 0; i < verts.length; i++) {
-      const idx = verts[i];
-      const side = pos.getX(idx) < 0 ? axis.L : axis.R;
-      side.y += pos.getY(idx);
-      side.z += pos.getZ(idx);
-      side.n++;
-    }
-  }
-  for (const side of [axis.L, axis.R]) {
-    if (side.n > 0) { side.y /= side.n; side.z /= side.n; }
-  }
+  const mainBare = bareMeshes.reduce((best, m) => {
+    const r = absXRange([m]);
+    const bestR = best ? absXRange([best]) : { max: -Infinity };
+    return r.max > bestR.max ? m : best;
+  }, null);
+  const project = buildSlopedArmAxes(mainBare);
 
-  // Collect only outer-surface sleeve vertices (exclude inner folded cuff back-caps).
+  // 1. Expand outer-cloth sleeve vertices (+5.5 mm) so coplanar bicep cloth
+  //    wraps cleanly outside bare arm skin; exclude axial cuff-rim edges.
+  const sleeveOutwardBias = 0.0055;
   const sleevePos = [];
   const sleeveNorm = [];
+  let sleeveMinS = Infinity;
+  let sleeveMaxS = -Infinity;
+
   for (const sleeve of sleeveMeshes) {
-    const pos = sleeve.geometry.attributes.position;
-    const norm = sleeve.geometry.attributes.normal;
-    const verts = collectReferencedIndices(sleeve.geometry);
+    const oldGeo = sleeve.geometry;
+    const geo = oldGeo.clone();
+    oldGeo.dispose();
+    sleeve.geometry = geo;
+
+    const pos = geo.attributes.position;
+    const norm = geo.attributes.normal;
+    const verts = collectReferencedIndices(geo);
+    let sleeveModified = false;
+
     for (let i = 0; i < verts.length; i++) {
       const idx = verts[i];
-      const sx = pos.getX(idx), sy = pos.getY(idx), sz = pos.getZ(idx);
+      let sx = pos.getX(idx), sy = pos.getY(idx), sz = pos.getZ(idx);
       const [snx, sny, snz] = unitNormal(norm, idx);
-      const c = sx < 0 ? axis.L : axis.R;
-      const ry = sy - c.y, rz = sz - c.z;
-      const rLen = Math.hypot(ry, rz) || 1;
-      const radialAlign = (ry * sny + rz * snz) / rLen;
-      if (radialAlign < 0.15) continue;
+      const p = project(sx, sy, sz);
+      const axialDot = Math.abs(snx * p.d[0] + sny * p.d[1] + snz * p.d[2]);
+      const radialDot = snx * p.rx + sny * p.ry + snz * p.rz;
+      if (axialDot > 0.72 || radialDot < 0.15) continue;
+      if (p.s < sleeveMinS) sleeveMinS = p.s;
+      if (p.s > sleeveMaxS) sleeveMaxS = p.s;
+      sx += snx * sleeveOutwardBias;
+      sy += sny * sleeveOutwardBias;
+      sz += snz * sleeveOutwardBias;
+      pos.setXYZ(idx, sx, sy, sz);
+      sleeveModified = true;
       sleevePos.push(sx, sy, sz);
       sleeveNorm.push(snx, sny, snz);
     }
+    if (sleeveModified) {
+      pos.needsUpdate = true;
+      geo.computeBoundingSphere();
+    }
   }
-  const sleeveVertCount = sleevePos.length / 3;
-  const cuffInset = sleeveRange.max - 0.020;
-  const fullInsideLimit = sleeveRange.max + 0.002;
-  const blendOuter = sleeveRange.max + 0.020;
-  const targetClearance = 0.006;
 
+  const sleeveVertCount = sleevePos.length / 3;
+  const targetClearance = 0.011;
+
+  // 2. Recess bare-arm vertices covered by the short sleeve band radially inward
+  //    around the true sloped 3D arm axis (preserving forearm & shoulder volume).
   for (const bare of bareMeshes) {
     const bareRange = absXRange([bare]);
-    if (bareRange.max <= sleeveRange.max + 0.008) {
+    if (bare !== mainBare && bareRange.max <= sleeveRange.max + 0.008) {
       bare.visible = false;
       result.hiddenMeshes++;
       continue;
@@ -180,40 +254,14 @@ export function fixAgentArmSleeveClipping(scene) {
     bare.geometry = geo;
 
     const pos = geo.attributes.position;
-
-    // 1. Drop triangles fully covered deep inside the upper-arm sleeve.
-    if (geo.index) {
-      const src = geo.index.array;
-      const kept = [];
-      for (let i = 0; i < src.length; i += 3) {
-        const a = src[i], b = src[i + 1], c = src[i + 2];
-        const maxTriAbsX = Math.max(
-          Math.abs(pos.getX(a)),
-          Math.abs(pos.getX(b)),
-          Math.abs(pos.getX(c)),
-        );
-        if (maxTriAbsX <= cuffInset) {
-          result.culledTriangles++;
-          continue;
-        }
-        kept.push(a, b, c);
-      }
-      if (kept.length !== src.length) {
-        geo.setIndex(kept);
-      }
-    }
-
-    // 2. Radially recess remaining bare-arm vertices inside the cuff overlap band
-    //    toward the arm centerline so skin never pokes out of the rolled cuff.
-    const remainingVerts = collectReferencedIndices(geo);
+    const verts = collectReferencedIndices(geo);
     let modified = false;
-    for (let vi = 0; vi < remainingVerts.length; vi++) {
-      const idx = remainingVerts[vi];
-      const bx = pos.getX(idx);
-      const ax = Math.abs(bx);
-      if (ax > blendOuter) continue;
-      const by = pos.getY(idx);
-      const bz = pos.getZ(idx);
+
+    for (let vi = 0; vi < verts.length; vi++) {
+      const idx = verts[vi];
+      const bx = pos.getX(idx), by = pos.getY(idx), bz = pos.getZ(idx);
+      const p = project(bx, by, bz);
+      if (p.s < sleeveMinS - 0.025 || p.s > sleeveMaxS + 0.016) continue;
 
       let bestD2 = Infinity;
       let bestJ = -1;
@@ -229,28 +277,23 @@ export function fixAgentArmSleeveClipping(scene) {
           bestJ = j;
         }
       }
-      if (bestJ < 0 || bestD2 > 0.032 * 0.032) continue;
+      if (bestJ < 0 || bestD2 > 0.055 * 0.055) continue;
 
       const j3 = bestJ * 3;
       const out = (bx - sleevePos[j3]) * sleeveNorm[j3]
         + (by - sleevePos[j3 + 1]) * sleeveNorm[j3 + 1]
         + (bz - sleevePos[j3 + 2]) * sleeveNorm[j3 + 2];
 
-      if (out > -targetClearance) {
-        const t = ax <= fullInsideLimit
+      if (out > -targetClearance && p.r > 0.018) {
+        const edgeFade = p.s <= sleeveMaxS
           ? 1
-          : Math.max(0, Math.min(1, (blendOuter - ax) / (blendOuter - fullInsideLimit)));
-        const c = bx < 0 ? axis.L : axis.R;
-        const ry = by - c.y, rz = bz - c.z;
-        const r = Math.hypot(ry, rz);
-        if (r > 0.015) {
-          const maxSafe = Math.max(0, r - 0.015);
-          const push = Math.min(0.018, maxSafe, (out + targetClearance) * t);
-          if (push > 1e-5) {
-            pos.setXYZ(idx, bx, by - (ry / r) * push, bz - (rz / r) * push);
-            modified = true;
-            result.recessedVertices++;
-          }
+          : Math.max(0, Math.min(1, (sleeveMaxS + 0.016 - p.s) / 0.016));
+        const maxSafe = Math.max(0, p.r - 0.018);
+        const push = Math.min(0.024, maxSafe, (out + targetClearance) * edgeFade);
+        if (push > 1e-5) {
+          pos.setXYZ(idx, bx - p.rx * push, by - p.ry * push, bz - p.rz * push);
+          modified = true;
+          result.recessedVertices++;
         }
       }
     }
