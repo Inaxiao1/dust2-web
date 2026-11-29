@@ -33,7 +33,7 @@ function randomHex(byteLength) {
 import { MAP } from '../shared/map-data.js';
 import {bombSiteAt,plantedBombPosition} from '../shared/bomb-zones.js';
 import {c4Damage} from './c4-blast.js';
-import { createPlayerState, stepPlayer, raycastWorld, raycastWorldContact, raycastGrenadeWorld, raycastWorldHit, floorHeight, STAND_HEIGHT, CROUCH_HEIGHT } from '../shared/physics.js';
+import { createPlayerState, stepPlayer, stepCorpse, resolveCorpseFallSupport, raycastWorld, raycastWorldContact, raycastGrenadeWorld, raycastWorldHit, floorHeight, STAND_HEIGHT, CROUCH_HEIGHT } from '../shared/physics.js';
 import { WEAPONS, PRIMARY_WEAPONS, getWeapon, normalizeWeapon, canTeamUseWeapon, defaultPrimaryForTeam, weaponSpeedScale } from '../shared/weapons.js';
 import { DEFAULT_SKINS, getSkin, normalizeSkinLoadout } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
@@ -368,7 +368,7 @@ export class GameRoom {
     player.loadoutPrimary=PRIMARY_WEAPONS.includes(primary)&&canTeamUseWeapon(team,primary)?primary:defaultPrimaryForTeam(team);
     if (this.mode === 'deathmatch') this.giveWeapon(player,player.loadoutPrimary);
     this.selectSlot(player, player.slot);
-    player.input.yaw = player.yaw || 0;
+    player.input.yaw = Number.isFinite(player.yaw) ? player.yaw : 0;
     return player;
   }
 
@@ -640,10 +640,10 @@ export class GameRoom {
     if (newRound && !p.alive) { p.inventory = {}; p.armor = 0;p.helmet=false;p.defuseKit=false; this.giveWeapon(p, startingPistolForTeam(p.weaponLoadout,p.team)); this.giveWeapon(p, 'knife'); }
     resetContributions(p);
     const consumedJump=p.input.jumpId||0, consumedReload=p.input.reloadId||0;
-    Object.assign(p, createPlayerState(spawn), { lifeId:(p.lifeId||0)+1,objectiveLocked:false,fireQueue:[],burst:null,lastJumpId:consumedJump,lastReloadId:consumedReload,alive: true, health: 100, hasBomb: false, respawnAt: 0, flashBlindUntil:0, reloadEndsAt: 0, triggerWasDown: false, pendingFire: false,pendingInteract:false,grenadeState:null,grenadeRequireRelease:true,
+    Object.assign(p, createPlayerState(spawn), { lifeId:(p.lifeId||0)+1,objectiveLocked:false,corpseSettled:false,corpseFallSeconds:0,fireQueue:[],burst:null,lastJumpId:consumedJump,lastReloadId:consumedReload,alive: true, health: 100, hasBomb: false, respawnAt: 0, flashBlindUntil:0, reloadEndsAt: 0, triggerWasDown: false, pendingFire: false,pendingInteract:false,grenadeState:null,grenadeRequireRelease:true,
       protectionUntil: this.mode === 'deathmatch' ? this.clock() + this.rules.protectionSeconds * 1000 : 0,
       nextShotAt: this.clock() + 350,equipReadyAt:this.clock()+350,shotRejected:null, input: neutralInput(), inputAt: 0,zoomLevel:0 });
-    p.input.yaw = p.yaw || spawn.yaw || 0;
+    p.input.yaw = Number.isFinite(p.yaw) ? p.yaw : (Number.isFinite(spawn.yaw) ? spawn.yaw : 0);
     p.movementStream?.reset(p.lifeId);
     p.movementAt=this.clock();
     if (this.mode === 'deathmatch') {p.armor = 100;p.helmet=true;if(!Object.keys(p.inventory).some(id=>getWeapon(id).slot===1))this.giveWeapon(p,p.loadoutPrimary||defaultPrimaryForTeam(p.team));if(!Object.keys(p.inventory).some(id=>getWeapon(id).slot===2))this.giveWeapon(p,startingPistolForTeam(p.weaponLoadout,p.team));}
@@ -696,6 +696,22 @@ export class GameRoom {
     if(victim.defuseKit){this.defuseKits.push({id:`kit_${++this.kitSerial}`,...copyPoint(victim)});if(this.defuseKits.length>20)this.defuseKits.shift();victim.defuseKit=false;}
     victim.objectiveLocked=false;
     victim.alive = false; victim.health = 0; victim.deaths++; victim.reloadEndsAt = 0;
+    victim.ladderId = 0; victim.ladderCooldown = 0; victim.ladderExit = 0; victim.crouch = false;
+    victim.corpseSettled = false; victim.corpseFallSeconds = 0;
+    victim.vx = (victim.vx || 0) * 0.35;
+    victim.vz = (victim.vz || 0) * 0.35;
+    victim.vy = Math.min(victim.vy || 0, 2.0);
+    if (victim.grounded) {
+      const support = resolveCorpseFallSupport(victim);
+      if (support.action === 'rotate') {
+        victim.yaw = support.yaw;
+      } else if (support.action === 'slide') {
+        victim.vx = support.dx * 2.8;
+        victim.vz = support.dz * 2.8;
+        victim.corpseSliding = true;
+        victim.grounded = false;
+      }
+    }
     this.resetRevolverTrigger(victim,'death');
     this.cancelGrenade(victim,'death');
     victim.respawnAt = this.mode === 'deathmatch' ? this.clock() + this.rules.respawnSeconds * 1000 : 0;
@@ -1196,7 +1212,11 @@ export class GameRoom {
     const canAct = combatPhase(this.round.phase), canMove=canAct;
     for (const p of this.players.values()) {
       if(this.match.status==='ended')break;
-      if (!p.alive) { if (p.respawnAt && now >= p.respawnAt) this.respawn(p); continue; }
+      if (!p.alive) {
+        if (p.respawnAt && now >= p.respawnAt) { this.respawn(p); continue; }
+        if (!p.corpseSettled) stepCorpse(p, dt);
+        continue;
+      }
       const automatic=p.bot&&!p.controllerId;
       const input = automatic ? this.botInput(p, dt) : now - p.inputAt < 300 ? { ...p.input } : { ...neutralInput(), yaw: p.yaw || 0, pitch: p.pitch || 0 };
       if(automatic){this.captureGrenadeInput(p,input);p.input={...input};p.inputAt=now;}

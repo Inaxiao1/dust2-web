@@ -3,6 +3,8 @@ import { MeshBVH, CENTER } from 'three-mesh-bvh';
 import {HullContact} from './hull-collision.js';
 import {patchMapCollision} from './map-collision-patch.js';
 import {laddersForMap,stepLadder} from './ladder-movement.js';
+import {MAP} from './map-data.js';
+import {refinePrivateSpawnsWithPhysics} from './private-map-context.js';
 
 export const PLAYER_RADIUS = 0.30;
 export const STAND_HEIGHT = 1.80;
@@ -183,12 +185,14 @@ export function initPhysics(positions, surfaceMaterials = null, {mapPatches=true
     world.surfaceMaterials=surfaceMaterials;
     bulletWorld=new MapCollision(geometry,triangleEnabled?i=>triangleEnabled(2,i):null,{bvh:sharedBvh,channelMask:sharedChannelMask,channelBit:2});
     grenadeWorld=new MapCollision(geometry,triangleEnabled?i=>triangleEnabled(4,i):null,{bvh:sharedBvh,channelMask:sharedChannelMask,channelBit:4});
+    if(MAP.private&&(!map||map.id===MAP.id))refinePrivateSpawnsWithPhysics(MAP,{raycast:raycastWorld,floor:floorHeight});
     return world;
   }
   world = new MapCollision(geometry,triangleEnabled?i=>triangleEnabled(1,i):null);
   world.surfaceMaterials = surfaceMaterials;
   const channel=(source,id)=>{if(!source||source===positions)return world;const g=new BufferGeometry();g.setAttribute('position',attribute(source));return new MapCollision(g,triangleEnabled?i=>triangleEnabled(id,i):null);};
   bulletWorld=channel(bulletPositions,2);grenadeWorld=grenadePositions===bulletPositions?bulletWorld:channel(grenadePositions,4);
+  if(MAP.private&&(!map||map.id===MAP.id))refinePrivateSpawnsWithPhysics(MAP,{raycast:raycastWorld,floor:floorHeight});
   return world;
 }
 
@@ -420,5 +424,137 @@ export function stepPlayer(p,input={},dt=1/60) {
   }
   p.stepDistance=(p.stepDistance||0)+Math.hypot(p.x-beforeX,p.z-beforeZ);
   p.outOfWorld=p.y<worldBounds.min.y-12 || p.x<worldBounds.min.x-20 || p.x>worldBounds.max.x+20 || p.z<worldBounds.min.z-20 || p.z>worldBounds.max.z+20;
+  return p;
+}
+
+const CORPSE_HEIGHT = 0.45;
+const CORPSE_FALL_BACK_DIST = 1.05;
+const CORPSE_MID_BACK_DIST = 0.60;
+const CORPSE_YAW_OFFSETS = [
+  Math.PI / 4, -Math.PI / 4,
+  Math.PI / 2, -Math.PI / 2,
+  (3 * Math.PI) / 4, -(3 * Math.PI) / 4,
+  Math.PI,
+];
+
+function isCorpseDirectionSupported(x, baseY, z, yaw) {
+  const bx = Math.sin(yaw), bz = Math.cos(yaw);
+  const yMid = floorHeight(x + bx * CORPSE_MID_BACK_DIST, z + bz * CORPSE_MID_BACK_DIST, baseY + 0.65, 2.5);
+  const yTorso = floorHeight(x + bx * CORPSE_FALL_BACK_DIST, z + bz * CORPSE_FALL_BACK_DIST, baseY + 0.65, 2.5);
+  if (yMid === null || yTorso === null) return false;
+  if (baseY - yMid > 0.55 || baseY - yTorso > 0.65 || yTorso - baseY > 0.45) return false;
+  const wallDist = raycastChannel(world, { x, y: baseY + 0.55, z }, { x: bx, y: 0, z: bz }, 1.25);
+  return wallDist === null || wallDist >= 0.85;
+}
+
+/**
+ * Inspect whether a grounded corpse's backward fall (1.05 m along +sin/+cos yaw)
+ * overhangs a sheer drop (box/crate/railing edge). Returns 'keep' on normal
+ * ground/ramps, 'rotate' to collapse onto adjacent supported floor, or 'slide'
+ * when perched on a narrow rail/post with no supported fall direction.
+ */
+export function resolveCorpseFallSupport(p) {
+  if (!world || !p || !p.grounded) return { action: 'keep' };
+  const baseY = floorHeight(p.x, p.z, p.y + 0.55, 1.5);
+  if (baseY === null) return { action: 'keep' };
+  const yaw = Number.isFinite(p.yaw) ? p.yaw : 0;
+  const bx = Math.sin(yaw), bz = Math.cos(yaw);
+  const yTorso = floorHeight(p.x + bx * CORPSE_FALL_BACK_DIST, p.z + bz * CORPSE_FALL_BACK_DIST, baseY + 0.65, 2.5);
+  // Keep original death yaw whenever the ground behind is continuous (flat or ramp/stairs).
+  if (yTorso !== null && baseY - yTorso <= 0.65) return { action: 'keep' };
+  for (const delta of CORPSE_YAW_OFFSETS) {
+    const candidate = Math.atan2(Math.sin(yaw + delta), Math.cos(yaw + delta));
+    if (isCorpseDirectionSupported(p.x, baseY, p.z, candidate)) {
+      return { action: 'rotate', yaw: candidate };
+    }
+  }
+  // Perched on a narrow railing/box with drops all around: nudge off an unobstructed side so gravity settles it.
+  for (const delta of [0, ...CORPSE_YAW_OFFSETS]) {
+    const candidate = yaw + delta;
+    const dx = Math.sin(candidate), dz = Math.cos(candidate);
+    const wallDist = raycastChannel(world, { x: p.x, y: baseY + 0.55, z: p.z }, { x: dx, y: 0, z: dz }, 1.0);
+    if (wallDist === null || wallDist >= 0.75) {
+      return { action: 'slide', dx, dz };
+    }
+  }
+  return { action: 'keep' };
+}
+
+/**
+ * Settle a dead player onto real map collision under gravity so mid-air, jump,
+ * ladder, and ledge deaths never freeze floating in thin air.
+ */
+export function stepCorpse(p, dt = 1 / 60) {
+  if (!world || !p || p.corpseSettled) return p;
+  dt = Math.min(0.05, Math.max(0.001, dt));
+  p.vx = Number.isFinite(p.vx) ? p.vx : 0;
+  p.vy = Number.isFinite(p.vy) ? p.vy : 0;
+  p.vz = Number.isFinite(p.vz) ? p.vz : 0;
+  p.ladderId = 0;
+  p.crouch = false;
+  p.height = CORPSE_HEIGHT;
+  p.corpseFallSeconds = (p.corpseFallSeconds || 0) + dt;
+
+  const c = stepHull;
+  c.min.set(p.x - PLAYER_RADIUS, p.y, p.z - PLAYER_RADIUS);
+  c.max.set(p.x + PLAYER_RADIUS, p.y + CORPSE_HEIGHT, p.z + PLAYER_RADIUS);
+  if (p.vy <= 0 && Math.hypot(p.vx, p.vz) < 0.08) {
+    const drop = world.sweepDown(c, 0.05);
+    if (drop !== null) {
+      p.y -= Math.max(0, drop - 0.0001);
+      p.vx = 0; p.vy = 0; p.vz = 0;
+      p.grounded = true;
+      p.corpseSettled = true;
+      return p;
+    }
+  }
+
+  const substeps = Math.max(3, Math.ceil(dt * 180)), h = dt / substeps;
+  for (let i = 0; i < substeps; i++) {
+    const drag = p.grounded ? (p.corpseSliding ? 1.8 : 9) : 1.5;
+    const damp = Math.exp(-drag * h);
+    p.vx *= damp;
+    p.vz *= damp;
+    p.vy = Math.max(-24, p.vy - GRAVITY * h * 0.5);
+    c.min.set(p.x - PLAYER_RADIUS, p.y, p.z - PLAYER_RADIUS);
+    c.max.set(p.x + PLAYER_RADIUS, p.y + CORPSE_HEIGHT, p.z + PLAYER_RADIUS);
+    motion.set(p.vx, p.vy, p.vz).multiplyScalar(h);
+    c.translate(motion);
+    const hit = world.hullIntersect(c);
+    let ground = false;
+    if (hit) ground = collide(c, p, hit);
+    if (!ground && p.vy <= 0) {
+      const support = sweepDown(c, 0.04);
+      if (support) { c.copy(support); ground = true; }
+    }
+    p.x = (c.min.x + c.max.x) / 2;
+    p.y = c.min.y;
+    p.z = (c.min.z + c.max.z) / 2;
+    p.grounded = ground;
+    if (ground) {
+      p.vy = 0;
+    } else {
+      p.corpseSliding = false;
+      p.vy = Math.max(-24, p.vy - GRAVITY * h * 0.5);
+    }
+  }
+
+  const out = !Number.isFinite(p.x + p.y + p.z)
+    || p.y < worldBounds.min.y - 12
+    || p.x < worldBounds.min.x - 20 || p.x > worldBounds.max.x + 20
+    || p.z < worldBounds.min.z - 20 || p.z > worldBounds.max.z + 20;
+  if (out) {
+    p.vx = 0; p.vy = 0; p.vz = 0;
+    p.corpseSettled = true;
+    return p;
+  }
+  if ((p.grounded && Math.hypot(p.vx, p.vz) < 0.06) || p.corpseFallSeconds >= 4.0) {
+    p.vx = 0; p.vy = 0; p.vz = 0;
+    if (p.grounded) {
+      const support = resolveCorpseFallSupport(p);
+      if (support.action === 'rotate') p.yaw = support.yaw;
+    }
+    p.corpseSettled = true;
+  }
   return p;
 }

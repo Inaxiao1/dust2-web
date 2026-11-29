@@ -1,6 +1,7 @@
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {AGENT_ARM_ASSETS} from '../shared/agent-arm-assets.js';
 import {fetchCachedAsset} from './loading.js';
+import {fixAgentArmSleeveClipping} from './arm-clipping-fix.js';
 
 const models=new Map(),pending=new Map(),references=new Map(),retry=new Map();
 export function loadedAgentArms(id){const model=models.get(id);if(model){models.delete(id);models.set(id,model);}return model;}
@@ -18,7 +19,7 @@ function trim(){
 export async function loadAgentArms(id,{onProgress,signal}={}){
  if(models.has(id))return loadedAgentArms(id);if(pending.has(id))return pending.get(id);
  const asset=AGENT_ARM_ASSETS[id];if(!asset)throw Error('未找到探员第一人称模型');
- const task=(async()=>{const url=new URL(asset.model,document.baseURI);const response=await fetchCachedAsset(url.href,{bytes:asset.bytes,sha256:asset.sha256,onProgress,signal});if(!response.ok)throw Error('探员手臂下载失败');const source=await new GLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',url).href);models.set(id,source);trim();return source;})();
+ const task=(async()=>{const url=new URL(asset.model,document.baseURI);const response=await fetchCachedAsset(url.href,{bytes:asset.bytes,sha256:asset.sha256,onProgress,signal});if(!response.ok)throw Error('探员手臂下载失败');const source=await new GLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',url).href);fixAgentArmSleeveClipping(source.scene);models.set(id,source);trim();return source;})();
  pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
 export function requestAgentArms(id){if(!AGENT_ARM_ASSETS[id]||models.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgentArms(id).catch(()=>{});}

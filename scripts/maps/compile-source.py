@@ -263,7 +263,7 @@ def compile_map(report):
     for e in ents:
         team = {'info_player_counterterrorist':'CT','info_player_terrorist':'T'}.get(e['classname'])
         if team and e.get('enabled',True) not in (False,0,'0'):
-            spawns[team].append({**named(point(e['origin'])), 'yaw':-math.radians(e.get('angles',[0,0,0])[1])-math.pi/2,
+            spawns[team].append({**named(point(e['origin'])), 'yaw':math.radians(e.get('angles',[0,0,0])[1])-math.pi/2,
                                  'priority':e.get('priority',0), 'sourceEntity':e.get('hammeruniqueid')})
     bombs = [e for e in ents if e['classname']=='func_bomb_target']
     targets = [v for v in volumes if v['class']=='func_bomb_target']
@@ -283,7 +283,7 @@ def compile_map(report):
              'visualParityValidated':False,'walkingValidated':False,'utilityValidated':False,'playable':False}
     metadata = {'schemaVersion':1,'id':report['id'],'name':report['name'],'nameZh':report['nameZh'],
                 'sourceBuild':report['sourceBuild'],'sourceSha256':report['sourceSha256'], 'public':False,
-                'units':'metres','sourceToGame':'(x, z, -y) * 0.0254', 'renderRotationY':math.pi/2,
+                'units':'metres','sourceToGame':'(x, z, -y) * 0.0254', 'renderRotationY':math.pi/2, 'spawnYawConvention':'three',
                 'bounds':{'min':named(positions.min(0)), 'max':named(positions.max(0))},
                 'spawns':spawns,'sites':sites,'navHulls':dict(Counter(a['hull'] for a in areas)),
                 'physics':{'triangles':cursor,'maskBits':{'player':1,'bullet':2,'grenade':4},'groups':len(groups)},

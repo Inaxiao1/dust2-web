@@ -11,6 +11,7 @@ import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
 import { registerDefaultSkin, loadedSkin, requestSkin, retainSkin, releaseSkin } from './skin-assets.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
+import { floorHeight } from '../shared/physics.js';
 export { ViewWeapon } from './viewmodel.js';
 
 const loader=new GLTFLoader();
@@ -158,8 +159,44 @@ export class PlayerModel{
     dt=this.animationElapsed;this.animationElapsed=0;
     if(this.aimRestQuaternion&&this.nativeAimBone){this.nativeAimBone.quaternion.copy(this.aimRestQuaternion);this.aimRestQuaternion=null;}
     this.dead=!p.alive;const moving=Math.hypot(p.vx,p.vz)>.7;let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');if(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0))animation='lower/'+animation;this.animate(animation);this.updateGrenadePose(p,dt);if(this.mixer)this.mixer.update(dt);
+    this.updateCorpseGroundFit(p,dt);
     if(!this.nativeAgent)this.model.scale.y=THREE.MathUtils.lerp(this.model.scale.y,p.crouch?.66:1,Math.min(1,dt*16));
     this.ring.visible=p.alive;this.updateWeapon(p);
+  }
+  updateCorpseGroundFit(p,dt){
+    if(!this.nativeAgent)return;
+    if(p.alive){
+      if(this.deathElapsed||this.corpsePitch||this.corpseYOffset){
+        this.deathElapsed=0;this.corpsePitch=0;this.corpseYOffset=0;this.corpseSampleKey='';
+        this.model.rotation.x=0;this.model.position.y=0;
+      }
+      return;
+    }
+    this.deathElapsed=Math.min(2.5,(this.deathElapsed||0)+dt);
+    if(p.grounded!==false){
+      const key=`${Math.round(p.x*10)},${Math.round(p.y*10)},${Math.round(p.z*10)},${Math.round((p.yaw||0)*10)}`;
+      if(this.corpseSampleKey!==key){
+        this.corpseSampleKey=key;
+        const yFeet=floorHeight(p.x,p.z,p.y+.55,1.5);
+        if(yFeet!==null){
+          const drop=p.y-yFeet;
+          this.corpseYOffset=drop>.015&&drop<.45?-drop:0;
+          const yaw=Number.isFinite(p.yaw)?p.yaw:0;
+          const yBack=floorHeight(p.x+Math.sin(yaw)*1.05,p.z+Math.cos(yaw)*1.05,p.y+.85,2.2);
+          if(yBack!==null){
+            const dy=yBack-yFeet;
+            this.corpsePitch=Math.abs(dy)<=.80?THREE.MathUtils.clamp(-Math.atan2(dy,1.05),-.60,.60):0;
+          }else this.corpsePitch=0;
+        }else{this.corpseYOffset=0;this.corpsePitch=0;}
+      }
+    }else{
+      this.corpseSampleKey='';
+      this.corpseYOffset=0;
+      this.corpsePitch=0;
+    }
+    const blend=THREE.MathUtils.smoothstep(this.deathElapsed,.45,1.75);
+    this.model.rotation.x=this.corpsePitch*blend;
+    this.model.position.y=this.corpseYOffset*blend;
   }
   dispose(){
     if(this.disposed)return;this.disposed=true;this.group.removeFromParent();
