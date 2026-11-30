@@ -35,11 +35,12 @@ flowchart TB
         CFCDN["Cloudflare 橙云 CDN<br/>溢流地图（Cache/Train）+ 高阶皮肤/探员/音乐"]
     end
 
-    subgraph Cluster["5 节点热配置分流集群（总容量 325 人，免重启热加载）"]
-        SY["华中二区 shiyan<br/>16C/15G · 上限80 · 权重2.0"]
-        XY["华中主区 xiangyang<br/>16C/16G · 上限80 · 权重2.0"]
-        NB["华东一区 ningbo<br/>8C/16G/20M · 上限65 · 权重1.3"]
-        N2["高速二区 node2<br/>主域入口 + CDN源站 + 境外热备 · 上限80 · 权重1.0"]
+    subgraph Cluster["6 节点热配置分流集群（总容量 445 人，免重启热加载）"]
+        XY32["华中旗舰 xiangyang32<br/>32C/32G/50M · 纯IP直连 · 上限120 · 权重2.8"]
+        SY["华中二区 shiyan<br/>16C/15G · 上限80 · 权重1.6"]
+        XY["华中主区 xiangyang<br/>16C/16G · 上限80 · 权重1.6"]
+        NB["华东一区 ningbo<br/>8C/16G/20M · 上限65 · 权重1.1"]
+        N2["高速二区 node2<br/>主域入口 + CDN源站 + 境外热备 · 上限80 · 权重0.8"]
         KM["昆明三区 kunming<br/>国内纯IP证书转发枢纽 + 轻载补充 · 上限20 · 权重0.5"]
     end
 
@@ -49,7 +50,8 @@ flowchart TB
     Match --> ToyLocal
     Match --> CFCDN
     Failover -->|"HTTPS JSON / WSS（按权重与负载路由）"| Cluster
-    N2 <-->|"2.5s 互相心跳 & 房间目录联邦"| KM
+    N2 <-->|"2.5s 互相心跳 & 房间目录联邦"| XY32
+    N2 <--> KM
     KM <--> SY
     KM <--> XY
     KM <--> NB

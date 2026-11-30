@@ -78,7 +78,7 @@
 
 ### 4.1 服务端现网已配置邮件（`/opt/cs2-web/mail-announcements.json`）
 
-当前 5 台生产节点（`shiyan`、`xiangyang`、`ningbo`、`server-156`、`kunming`）均同步运行以下邮件配置（热更新周期 2.5 秒，完整格式模板见 [ops/mail-announcements.example.json](../../ops/mail-announcements.example.json)）：
+当前 6 台生产节点（`xiangyang-109`、`shiyan`、`xiangyang`、`ningbo`、`server-156`、`kunming`）均同步运行以下邮件配置（热更新周期 2.5 秒，完整格式模板见 [ops/mail-announcements.example.json](../../ops/mail-announcements.example.json)）：
 
 | 邮件 ID | 分类 | 置顶 | 受众范围 | 标题 | 附件奖励明细 |
 |---|---|---|---|---|---|
