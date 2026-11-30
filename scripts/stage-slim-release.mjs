@@ -1,6 +1,6 @@
 /**
  * Stages a slim, production-ready deployment tree at artifacts/deploy/slim-release/
- * suitable for fast rsync to a remote test server (e.g. kunming:/opt/cs2-web/).
+ * suitable for fast rsync to a remote game node (e.g. shiyan:/opt/cs2-web/).
  *
  * Slimming rules (zero loss of gameplay, maps, weapons, skins, agents, or audio):
  *  - Excludes offline source map artifacts: physics.f32 (311M), map.bin (85M), map.gltf, raw nav.json/navigation-audit.json

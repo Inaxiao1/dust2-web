@@ -46,16 +46,16 @@
       "weight": 1.0
     },
     {
-      "id": "kunming",
-      "label": "昆明三区",
-      "origin": "https://ws-southwest.example.com:3245",
-      "publicWsOrigin": "https://ws-southwest.example.com:3245",
+      "id": "shiyan",
+      "label": "华中二区",
+      "origin": "https://ws-relay.example.com:3246",
+      "publicWsOrigin": "https://ws-relay.example.com:3246",
       "enabled": true,
       "acceptNewRooms": true,
-      "maxHumans": 35,
-      "hardMaxHumans": 38,
-      "maxLoadPerCpu": 0.95,
-      "weight": 0.7
+      "maxHumans": 80,
+      "hardMaxHumans": 85,
+      "maxLoadPerCpu": 0.9,
+      "weight": 2.0
     }
   ]
 }
