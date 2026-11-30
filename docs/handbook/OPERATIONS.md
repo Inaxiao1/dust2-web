@@ -6,16 +6,16 @@
 
 ---
 
-## 一、生产 4 节点分流集群拓扑（总容量 `295` 人）
+## 一、生产 4 节点分流集群拓扑（总容量 `270` 人）
 
 所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**互探 `/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦和自动负载路由。
 
 | 节点 ID | SSH 别名 | 展示名称 | 硬件规格 | 软/硬上限 | 权重 | 角色与入口特性 |
 |---|---|---|---|---:|---:|---|
-| `xiangyang` | `xiangyang` | **华中主区** | 32C / 32G / 50M | `100 / 105` | **2.0** | **核心主力对局节点**，直签 Let's Encrypt 短期 IP 证书，走独立高端口直连 50M 全速（零中转）；最大 16 Worker |
-| `node2` | `server-156` | 高速二区 | 高配海外/BGP | `100 / 105` | 1.3 | 承接主域名入口 `https://cs2-ws.apikeygame.top`（灰云直连）与静态素材源站 `https://cs2-cdn.apikeygame.top`（橙云 CF 缓存）；最大 12 Worker |
-| `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `60 / 65` | 1.0 | 兼任直连 Web `/perf/` 服务与华东主力分流，通过高端口反代出口提供有效 HTTPS/WSS；最大 12 Worker |
-| `kunming` | `kunming` | 昆明三区 | 4C / 4G | `35 / 38` | 0.7 | 西南补充节点（直签 IP 证书高端口）+ 宁波出口反代；最大 3 Worker |
+| `xiangyang` | `xiangyang` | **华中主区** | 16C / 16G / 116G | `80 / 85` | **2.0** | **核心主力对局节点**，直连 `https://cs2-xy.apikeygame.top:3245`（玩家零中转；因机房禁海外，海外主站目录探活经 `kunming:3243`）；最大 12 Worker |
+| `node2` | `server-156` | 高速二区 | 8C / 16G | `100 / 105` | 1.0 | 承接主域名入口 `https://cs2-ws.apikeygame.top`（灰云直连）与静态素材源站 `https://cs2-cdn.apikeygame.top`（橙云 CF 缓存）；最大 12 Worker |
+| `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `65 / 70` | 1.3 | 兼任直连 Web `/perf/` 服务与华东主力分流，通过高端口反代出口提供有效 HTTPS/WSS；最大 12 Worker |
+| `kunming` | `kunming` | 昆明三区 | 4C / 3.9G | `25 / 30` | 0.6 | 西南补充节点（直签 IP 证书高端口）+ 宁波/襄阳目录及证书同步桥接；最大 3 Worker |
 
 ### 关键分流与限流公式
 - 新房选点函数 `rankClusterNodesForNewRoom()` 过滤条件：`enabled && acceptNewRooms && healthy && ready && !draining && !overloaded && !full && !hardFull`。
@@ -126,7 +126,7 @@ ssh kunming    'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/r
 ## 四、TLS 证书、CDN 与同机共存红线
 
 1. **TLS 自动续期**
-   - `xiangyang`：Let's Encrypt 短期（6 天）IP 证书，由 `cs2-ip-cert-renew.timer` 每 6 小时自动检查续期并重载 nginx。
+   - `xiangyang`：域名 `cs2-xy.apikeygame.top` Let's Encrypt 90 天证书，由 `kunming` 通过 Cloudflare DNS-01 自动续期（`certbot.timer`）并经受限 SSH 键同步至 `xiangyang` 重载 nginx。
    - `server-156`：`cs2-apikeygame` 域名证书（`cs2-ws.apikeygame.top` / `cs2-cdn.apikeygame.top`）由 `cs2-certificate.timer` 自动续期；IP 证书由 `freeship26-ip-certificate.timer` 维护。
    - `kunming`：复用机上自动续期 IP 证书服务高端口。
 2. **Nginx 关键约束**
