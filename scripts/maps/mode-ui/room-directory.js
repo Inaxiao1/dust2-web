@@ -39,10 +39,14 @@ export function consumeDirectoryJoin(url, replace) {
   const isStaticPlay = /(?:^|\/)play\.html$/i.test(url.pathname) && mapId.test(url.searchParams.get('map') || '');
   if ((!isPerfPath && !isStaticPlay) || url.searchParams.get('join') !== '1') return null;
   const code = url.searchParams.get('room'), mode = url.searchParams.get('matchMode');
+  const quickJoin = url.searchParams.get('quickJoin') === '1';
   url.searchParams.delete('join');
   url.searchParams.delete('matchMode');
+  url.searchParams.delete('quickJoin');
   replace(url);
-  return roomCode.test(code || '') && Object.hasOwn(modeLabels, mode) ? {code, mode} : null;
+  return roomCode.test(code || '') && Object.hasOwn(modeLabels, mode)
+    ? {code, mode, ...(quickJoin ? {quickJoin: true} : {})}
+    : null;
 }
 
 function node(tag, className, text) {

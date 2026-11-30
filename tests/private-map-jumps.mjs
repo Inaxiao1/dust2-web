@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {BoxGeometry} from 'three';
-import {initPhysics,createPlayerState,stepPlayer,JUMP_SPEED,GRAVITY,isHullClear} from '../shared/physics.js';
+import {initPhysics,createPlayerState,stepPlayer,JUMP_SPEED,GRAVITY,AIR_MAX_SPEED_FACTOR,isHullClear} from '../shared/physics.js';
 import {MovementPrediction} from '../client/movement-prediction.js';
 import {MovementStream,movementState,sanitizeMoves} from '../shared/movement-commands.js';
 import {loadPrivatePhysics} from '../scripts/maps/load-private-physics.mjs';
@@ -29,6 +29,28 @@ test('air strafe builds a gradual arc and does not instantly rotate velocity wit
  stepPlayer(p,{jump:true,right:-1,yaw:0},1/60);assert.ok(p.vx<0&&p.vx>-.8);assert.equal(p.vz,-6);
  const firstX=p.vx;for(let i=1;i<18;i++)stepPlayer(p,{right:-1,yaw:i/60*2,crouch:i>=6},1/60);
  assert.ok(p.vx<firstX-1);assert.ok(p.vz<0);assert.ok(Math.hypot(p.vx,p.vz)<8);
+});
+
+test('repeated bunny-hop air-strafing is hard-capped at 1.20x weapon run speed and never accelerates infinitely',()=>{
+ const S=5000;
+ const hugeFloor=new Float32Array([-S,0,-S, S,0,-S, S,0,S, -S,0,-S, S,0,S, -S,0,S]);
+ initPhysics(hugeFloor,null,{mapPatches:false,airMovement:'source'});
+ for(const speedScale of [1, 0.85]){
+  const p=createPlayerState({x:0,y:.01,z:0,yaw:0});
+  for(let i=0;i<60;i++)stepPlayer(p,{forward:1,yaw:0,speedScale},1/60);
+  let jumpId=0,peak=0;
+  for(let f=0;f<60*12;f++){
+   const velAngle=Math.atan2(-p.vx,-p.vz);
+   const side=(Math.floor(f/30)%2===0)?1:-1;
+   const wantJump=p.grounded||p.vy<-2;
+   if(wantJump)jumpId++;
+   stepPlayer(p,{forward:0,right:side,yaw:velAngle,jump:wantJump,jumpId,speedScale},1/60);
+   peak=Math.max(peak,Math.hypot(p.vx,p.vz));
+  }
+  const cap=6.0*speedScale*AIR_MAX_SPEED_FACTOR;
+  assert.ok(peak<=cap+1e-6,`expected peak ${peak} <= cap ${cap}`);
+  assert.ok(peak>6.0*speedScale*1.05,`expected air-strafe still works below cap (peak=${peak})`);
+ }
 });
 
 test('private source-air commands predict and reconcile identically on the shared network chain',()=>{

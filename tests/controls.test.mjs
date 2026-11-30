@@ -108,3 +108,37 @@ test('bad persistence is safe, unavailable storage does not prevent play, and di
 test('adding chat bindings preserves a previously customized Y key instead of resetting controls',()=>{
  const bindings=structuredClone(DEFAULT_BINDINGS);delete bindings.chatAll;delete bindings.chatTeam;bindings.jump=['KeyY'];const saved=storage(JSON.stringify({version:1,bindings}));const {controls}=setup({storage:saved});assert.deepEqual(controls.getBindings().jump,['KeyY']);assert.deepEqual(controls.getBindings().chatAll,[]);assert.deepEqual(controls.getBindings().chatTeam,['KeyU']);controls.destroy();
 });
+
+test('crouch defaults to web-safe KeyC plus ControlLeft, migrates legacy Ctrl-only defaults, and handles Ctrl+W cleanly', () => {
+  assert.deepEqual(DEFAULT_BINDINGS.crouch, ['KeyC', 'ControlLeft']);
+  const { controls, press, release } = setup();
+  assert.equal(press('KeyC').defaultPrevented, true);
+  assert.equal(controls.down('crouch'), true);
+  release('KeyC');
+  assert.equal(controls.down('crouch'), false);
+
+  // Holding ControlLeft + pressing KeyW (when keyboard lock delivers it) keeps both crouch and forward active.
+  assert.equal(press('ControlLeft', { ctrlKey: true }).defaultPrevented, true);
+  assert.equal(press('KeyW', { ctrlKey: true }).defaultPrevented, true);
+  assert.equal(controls.down('crouch'), true);
+  assert.equal(controls.down('forward'), true);
+  release('KeyW');
+  release('ControlLeft');
+  controls.destroy();
+
+  // Legacy untouched default ['ControlLeft', 'ControlRight'] auto-migrates to ['KeyC', 'ControlLeft'] when KeyC is free.
+  const legacy = structuredClone(DEFAULT_BINDINGS);
+  legacy.crouch = ['ControlLeft', 'ControlRight'];
+  const migrated = setup({ storage: storage(JSON.stringify({ version: 1, bindings: legacy })) });
+  assert.deepEqual(migrated.controls.getBindings().crouch, ['KeyC', 'ControlLeft']);
+  migrated.controls.destroy();
+
+  // If the user explicitly bound KeyC to another action, preserve their custom configuration.
+  const custom = structuredClone(DEFAULT_BINDINGS);
+  custom.crouch = ['ControlLeft', 'ControlRight'];
+  custom.jump = ['Space', 'KeyC'];
+  const preserved = setup({ storage: storage(JSON.stringify({ version: 1, bindings: custom })) });
+  assert.deepEqual(preserved.controls.getBindings().crouch, ['ControlLeft', 'ControlRight']);
+  assert.deepEqual(preserved.controls.getBindings().jump, ['Space', 'KeyC']);
+  preserved.controls.destroy();
+});

@@ -104,7 +104,7 @@ ssh kunming       'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/interna
 | `xiangyang` | `:3240` | `:3241` | `/etc/nginx/conf.d/cs2-node-tls.conf`（`upstream cs2_xy_local`） |
 | `server-156` | `:3240` | `:3241` | `/etc/nginx/snippets/cs2-perf.conf` + `/etc/nginx/conf.d/cs2-node-relays.conf` |
 | `ningbo` | `:3240` | `:3242` | `/etc/nginx/conf.d/cs2-internal-tls-3241.conf`（`upstream cs2_local_3240`） |
-| `kunming` | `:3246` | `:3247` | `/etc/nginx/conf.d/cs2-node3-3245.conf`（当前指向 Green `:3247`）+ `:3243`/`:3244`/`:3246` 转发 |
+| `kunming` | `:3248` | `:3247` | `/etc/nginx/conf.d/cs2-node3-3245.conf`（与 `:3246` 十堰转发无端口冲突）+ `:3243`/`:3244`/`:3246` 转发 |
 
 ### 标准切换步骤（逐节点执行，严禁跳过第 1 步！）
 1. **核查双槽位在线人数**：

@@ -139,14 +139,14 @@ export const ready=bootstrap().then(module=>{
  if(directoryRoute){
   const target=consumeDirectoryJoin(new URL(location.href),url=>history.replaceState(null,'',url));
   if(target){
-   module.joinDirectoryRoom(target,true);
+   module.joinDirectoryRoom({...target,autoSwitch:true},true);
   }else{
    const currentUrl=new URL(location.href);
    const rawRoom=(currentUrl.searchParams.get('room')||'').replace(/[^A-Za-z0-9]/g,'').slice(0,12);
    const isAutostartCreate=currentUrl.searchParams.get('autostart')==='1'||isOfflineMode;
    if(rawRoom&&!isAutostartCreate){
     const requestedMode=currentUrl.searchParams.get('matchMode')==='deathmatch'?'deathmatch':'defuse';
-    module.joinDirectoryRoom({code:rawRoom,mode:requestedMode},true);
+    module.joinDirectoryRoom({code:rawRoom,mode:requestedMode,autoSwitch:false},true);
    }else{
     const requestedMode=currentUrl.searchParams.get('matchMode')||'defuse';
     const requestedBots=currentUrl.searchParams.get('bots');

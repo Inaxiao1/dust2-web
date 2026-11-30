@@ -21,6 +21,7 @@ import {validateDownloadConfig} from '../shared/download-config.js';
 import {buildOfflineMapManifests} from './offline-map-manifests.js';
 import {createMailStore} from './mail-store.js';
 import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
+import {rankQuickJoinCandidates, parseExcludeRooms} from '../shared/quick-join-rank.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root=path.resolve(process.env.PERF_MAP_ROOT || path.join(repo,'artifacts/performance-maps/maps-v1'));
@@ -865,26 +866,39 @@ async function performanceRooms({localOnly=false}={}){
   return {rooms, totalRooms: rooms.length, totalHumans, joinableRooms, ...(cluster ? {cluster} : {}), ...(unavailable ? {partial:true} : {})};
 }
 
-async function quickJoinRecommendation(modeParam, preferredMap) {
+async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
   const wantedMode = modeParam === 'defuse' || modeParam === 'deathmatch' ? modeParam : 'any';
+  const sameMap = options?.sameMap === true;
+  const excludeSet = parseExcludeRooms(options?.exclude);
   if (controlPlaneUrl) {
-    const q = new URLSearchParams({ mode: wantedMode, ...(preferredMap ? { preferredMap } : {}) });
+    const q = new URLSearchParams({
+      mode: wantedMode,
+      ...(preferredMap ? { preferredMap } : {}),
+      ...(sameMap ? { sameMap: '1' } : {}),
+      ...(excludeSet.size ? { exclude: [...excludeSet].join(',') } : {}),
+    });
     const { ok, data } = await fetchControlPlane('/api/v1/quick-join?' + q);
     if (ok && data.action) {
       if (data.action === 'join' && data.room) {
         const room = decorateClusterRoom(data.room);
-        const params = new URLSearchParams({ room: room.code, join: '1', matchMode: room.mode });
-        return {
-          action: 'join',
-          room,
-          joinUrl: '/perf/play/' + room.mapId + '/?' + params,
-          totalRooms: data.totalRooms || 0,
-          totalHumans: data.totalHumans || 0,
-          joinableRooms: data.joinableRooms || 0,
-          controlPlane: true,
-        };
+        const isExcluded = excludeSet.has(room.code.toUpperCase()) || excludeSet.has(room.id.toUpperCase());
+        const wrongMap = sameMap && preferredMap && room.mapId !== preferredMap;
+        if (!isExcluded && !wrongMap) {
+          const params = new URLSearchParams({ room: room.code, join: '1', matchMode: room.mode, quickJoin: '1' });
+          return {
+            action: 'join',
+            room,
+            joinUrl: '/perf/play/' + room.mapId + '/?' + params,
+            totalRooms: data.totalRooms || 0,
+            totalHumans: data.totalHumans || 0,
+            joinableRooms: data.joinableRooms || 0,
+            controlPlane: true,
+          };
+        }
       }
-      const fallbackMap = maps.has(data.mapId) ? data.mapId : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]);
+      const fallbackMap = maps.has(preferredMap) && sameMap
+        ? preferredMap
+        : (maps.has(data.mapId) ? data.mapId : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]));
       const fallbackMode = data.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
       const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
       const timeLimitSeconds = roomTimeLimitSeconds(fallbackMode, winTarget);
@@ -904,23 +918,35 @@ async function quickJoinRecommendation(modeParam, preferredMap) {
     }
   }
   const directory = await performanceRooms().catch(() => ({ rooms: [], totalRooms: 0, totalHumans: 0, joinableRooms: 0 }));
-  const candidates = directory.rooms.filter(r => r.joinable && !r.locked && r.humans < r.capacity);
-  candidates.sort((a, b) => {
-    const modeDiff = Number(wantedMode !== 'any' && b.mode === wantedMode) - Number(wantedMode !== 'any' && a.mode === wantedMode);
-    if (modeDiff) return modeDiff;
-    const humanDiff = b.humans - a.humans;
-    if (humanDiff) return humanDiff;
-    const prefDiff = Number(b.mapId === preferredMap) - Number(a.mapId === preferredMap);
-    if (prefDiff) return prefDiff;
-    return a.id.localeCompare(b.id);
+  const candidates = rankQuickJoinCandidates(directory.rooms, {
+    mode: wantedMode,
+    preferredMap: maps.has(preferredMap) ? preferredMap : '',
+    sameMap,
+    exclude: excludeSet,
   });
   if (candidates.length) {
     const room = candidates[0];
-    const params = new URLSearchParams({ room: room.code, join: '1', matchMode: room.mode, ...(room.nodeId ? { node: room.nodeId } : {}) });
+    const params = new URLSearchParams({
+      room: room.code,
+      join: '1',
+      matchMode: room.mode,
+      quickJoin: '1',
+      ...(room.nodeId ? { node: room.nodeId } : {}),
+    });
     return {
       action: 'join',
       room,
+      candidates: candidates.slice(0, 6).map(r => ({
+        code: r.code,
+        mapId: r.mapId,
+        mode: r.mode,
+        humans: r.humans,
+        capacity: r.capacity,
+        ...(r.nodeId ? { nodeId: r.nodeId, nodeLabel: r.nodeLabel } : {}),
+        ...(r.wsOrigin ? { wsOrigin: r.wsOrigin } : {}),
+      })),
       ...(room.nodeId ? { nodeId: room.nodeId, nodeLabel: room.nodeLabel } : {}),
+      ...(room.wsOrigin ? { wsOrigin: room.wsOrigin } : {}),
       joinUrl: '/perf/play/' + room.mapId + '/?' + params,
       totalRooms: directory.totalRooms,
       totalHumans: directory.totalHumans,
@@ -944,6 +970,10 @@ async function quickJoinRecommendation(modeParam, preferredMap) {
     };
   }
   const bestNode = rankedNodes[0];
+  const createWsOrigins = [];
+  for (const n of rankedNodes) {
+    if (n.publicWsOrigin && !createWsOrigins.includes(n.publicWsOrigin)) createWsOrigins.push(n.publicWsOrigin);
+  }
   const fallbackMap = maps.has(preferredMap) ? preferredMap : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]);
   const fallbackMode = wantedMode === 'deathmatch' ? 'deathmatch' : 'defuse';
   const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
@@ -956,6 +986,8 @@ async function quickJoinRecommendation(modeParam, preferredMap) {
     winTarget,
     timeLimitSeconds,
     ...(clusterPeers.length ? { nodeId: bestNode.id, nodeLabel: bestNode.label } : {}),
+    ...(bestNode.publicWsOrigin ? { wsOrigin: bestNode.publicWsOrigin } : {}),
+    ...(createWsOrigins.length ? { wsOrigins: createWsOrigins.slice(0, 4) } : {}),
     joinUrl: '/perf/play/' + fallbackMap + '/?' + params,
     totalRooms: directory.totalRooms,
     totalHumans: directory.totalHumans,
@@ -1143,7 +1175,7 @@ const server=http.createServer(async(req,res)=>{
       const mode=data.mode==='deathmatch'?'deathmatch':'defuse';
       const createTarget=QUICK_JOIN_WIN_TARGETS[mode];
       const params=data.action==='join'
-        ? new URLSearchParams({room:data.roomCode,join:'1',matchMode:mode})
+        ? new URLSearchParams({room:data.roomCode,join:'1',matchMode:mode,quickJoin:'1'})
         : new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode,winTarget:String(createTarget)});
       json(res,status,{
         ...data,
@@ -1201,7 +1233,7 @@ const server=http.createServer(async(req,res)=>{
     const uid=url.searchParams.get('uid')||'';
     json(res,200,{ok:true,version:mailStore.meta().version,mails:mailStore.listForUser(uid)});return;
   }
-  if(p==='/perf/quick-join.json'){json(res,200,await quickJoinRecommendation(url.searchParams.get('mode'),url.searchParams.get('preferredMap')));return;}
+  if(p==='/perf/quick-join.json'){json(res,200,await quickJoinRecommendation(url.searchParams.get('mode'),url.searchParams.get('preferredMap'),{exclude:url.searchParams.get('exclude')||'',sameMap:url.searchParams.get('sameMap')==='1'}));return;}
   if(p==='/perf/find-room.json'){json(res,200,await findRoomByCode(url.searchParams.get('code')));return;}
   if(p==='/perf/graphics.json'){
     json(res,200,{maps:PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>({

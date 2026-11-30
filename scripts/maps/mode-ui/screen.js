@@ -703,7 +703,7 @@ function renderQuickJoinUI(rec) {
       : '';
     const nodeTag = r.nodeLabel ? `${r.nodeLabel} · ` : '';
     title.textContent = `快速加入 · ${mapLabel}`;
-    hint.textContent = `${nodeTag}${modeLabel}${targetTag} · ${r.humans}/${r.capacity} 真人在线 · 点击直连`;
+    hint.textContent = `${nodeTag}${modeLabel}${targetTag} · ${r.humans}/${r.capacity} 真人 · 满员自动换房`;
   } else {
     const mapObj = maps.find(m => m.id === rec.mapId) || selected;
     const mapLabel = mapObj?.nameZh || '炙热沙城 II';

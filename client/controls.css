@@ -64,6 +64,15 @@
 .controls-capture small { color: #e3bd6b; display: block; margin: 6px 0; }
 .controls-capture-actions { display: flex; gap: 8px; margin-top: 10px; }
 .controls-warning { padding: 9px 12px; background: rgba(227, 189, 107, 0.14); color: #f5dfac; border: 1px solid rgba(227, 189, 107, 0.45); font-size: 12px; }
+.controls-guard-note {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  background: rgba(133, 191, 217, 0.1);
+  border-left: 3px solid #85bfd9;
+  color: #cfe4ed;
+  font-size: 12px;
+  line-height: 1.55;
+}
 @media (max-width: 620px) {
   .controls-row { align-items: flex-start; flex-direction: column; gap: 6px; padding: 10px 0; }
   .controls-bindings { justify-content: flex-start; }

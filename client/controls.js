@@ -13,7 +13,7 @@ export const CONTROL_ACTIONS = Object.freeze([
 const ACTIONS = new Map(CONTROL_ACTIONS.map(action => [action.id, action]));
 export const DEFAULT_BINDINGS = Object.freeze(Object.fromEntries(Object.entries({
   forward: ['KeyW'], back: ['KeyS'], left: ['KeyA'], right: ['KeyD'], jump: ['Space'],
-  walk: ['ShiftLeft', 'ShiftRight'], crouch: ['ControlLeft', 'ControlRight'],
+  walk: ['ShiftLeft', 'ShiftRight'], crouch: ['KeyC', 'ControlLeft'],
   fire: ['Mouse0'], altFire: ['Mouse2'], reload: ['KeyR'], primary: ['Digit1'], secondary: ['Digit2'], knife: ['Digit3'], utility: ['Digit4'], bomb:['Digit5'],
   lastWeapon: ['KeyQ'], previousWeapon: ['WheelUp'], nextWeapon: ['WheelDown'], drop: ['KeyG'], buy: ['KeyB'], inspect: ['KeyF'], interact: ['KeyE'], scoreboard: ['Tab'], menu: ['Escape'], chatAll:['KeyY'], chatTeam:['KeyU'],
 }).map(([action, tokens]) => [action, Object.freeze(tokens)])));
@@ -61,6 +61,18 @@ export class GameControls {
         if (!Array.isArray(tokens) || tokens.length > MAX_BINDINGS) return;
         next[id] = [];
         for (const token of tokens) { if (!validToken(token) || used.has(token)) return; used.add(token); next[id].push(token); }
+      }
+      // Auto-upgrade legacy default crouch ['ControlLeft', 'ControlRight'] to ['KeyC', 'ControlLeft']
+      // when KeyC is unused, preventing Ctrl+W browser tab close on desktop while keeping custom binds intact.
+      if (
+        next.crouch.length === 2 &&
+        next.crouch[0] === 'ControlLeft' &&
+        next.crouch[1] === 'ControlRight' &&
+        !used.has('KeyC')
+      ) {
+        used.delete('ControlRight');
+        used.add('KeyC');
+        next.crouch = ['KeyC', 'ControlLeft'];
       }
       this.bindings = next;
     } catch { /* Missing/blocked storage or old malformed settings use CS defaults. */ }
@@ -171,6 +183,7 @@ export class GameControls {
       const fragment = document.createDocumentFragment();
       const header = node('div', 'controls-heading'); header.append(node('div', '', '按键绑定'), button('恢复 CS 默认', () => { this.resetDefaults(); })); fragment.append(header);
       fragment.append(node('p', 'controls-help', '点击按键后重新绑定。每个动作最多 3 个按键；可保留空格并添加滚轮跳。Esc 取消录入。'));
+      fragment.append(node('p', 'controls-guard-note', '防误关提示：网页端窗口模式下 Ctrl+W 会触发浏览器关闭页签，默认蹲下已优先设为 C（保留左 Ctrl 备用）。对局中开启「全屏锁定快捷键」可在 Chrome / Edge 中直接锁定 Ctrl+W，且对局中会自动启用关闭页签二次确认。'));
       if (this.persistenceError) fragment.append(node('p', 'controls-warning', this.persistenceError));
       if (this.capture) {
         const capture = this.capture, card = node('div', 'controls-capture'); card.setAttribute('role', 'status');

@@ -744,6 +744,59 @@
 #settings-menu #music-status { margin-top: 10px; color: #dfc68e; }
 
 /* Pause menu sensitivity row & visual status */
+.pause-fullscreen-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.pause-fullscreen-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid rgba(133, 191, 217, 0.42);
+  background: rgba(25, 42, 50, 0.88);
+  color: #d9eef7;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.pause-fullscreen-btn:hover {
+  background: rgba(34, 58, 69, 0.96);
+  border-color: #85bfd9;
+  color: #ffffff;
+}
+.pause-fullscreen-btn.is-locked {
+  border-color: rgba(138, 214, 152, 0.55);
+  background: rgba(26, 52, 38, 0.88);
+  color: #ccf2d3;
+}
+.pause-fullscreen-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: #a9bcc4;
+  cursor: pointer;
+  user-select: none;
+}
+.pause-fullscreen-auto input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #e3bd6b;
+}
+#loading-error #auto-switch-load {
+  border-color: rgba(227, 189, 107, 0.7);
+  background: rgba(227, 189, 107, 0.2);
+  color: #f7e4b4;
+  font-weight: 700;
+}
+#loading-error #auto-switch-load:hover {
+  background: rgba(227, 189, 107, 0.32);
+}
 .pause-sens-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px; align-items: center; gap: 10px; margin-top: 6px; }
 .pause-sens-row input[type="range"] { width: 100%; margin: 0; }
 .pause-card .settings .pause-sens-row input[type="number"] { width: 76px; height: 32px; padding: 0 6px; text-align: center; border: 1px solid rgba(255, 255, 255, 0.18); background: #19262d; color: #eff2ed; }

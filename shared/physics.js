@@ -20,6 +20,9 @@ export const JUMP_BUFFER_TIME = .05;
 export const CROUCH_JUMP_LIFT = 18 * .0254;
 export const AIR_WISH_SPEED = 30 * .0254;
 export const AIR_ACCELERATION = 12;
+// Cap airborne horizontal speed to 1.20x weapon max run speed (7.2 m/s ≈ 283 u/s
+// with knife) to preserve normal air-strafe jumps while preventing uncapped bhop.
+export const AIR_MAX_SPEED_FACTOR = 1.2;
 let world = null;
 let ladders=[];
 const ladderIO={radius:PLAYER_RADIUS,landings:new Map(),floor:floorHeight,clear:isHullClear,
@@ -363,13 +366,17 @@ export function stepPlayer(p,input={},dt=1/60) {
     // Source-style air acceleration adds only the missing velocity projected
     // onto the requested direction. Ducking, releasing W or turning the view
     // must not apply ground friction to an already airborne player's momentum.
-    // The cap is a wish-direction cap, not a total-speed cap or a jump boost.
+    // Total horizontal speed is hard-capped to prevent uncapped bunny-hop acceleration.
+    const speedScale=input.speedScale||1;
     const magnitude=Math.hypot(mx,mz);
     if(magnitude>0){
-      const dx=mx/magnitude,dz=mz/magnitude,wishSpeed=6.0*(input.speedScale||1)*magnitude;
+      const dx=mx/magnitude,dz=mz/magnitude,wishSpeed=6.0*speedScale*magnitude;
       const add=Math.min(wishSpeed,AIR_WISH_SPEED)-(p.vx*dx+p.vz*dz);
       if(add>0){const amount=Math.min(add,AIR_ACCELERATION*wishSpeed*dt);p.vx+=dx*amount;p.vz+=dz*amount;}
     }
+    const maxAirSpeed=6.0*speedScale*AIR_MAX_SPEED_FACTOR;
+    const airSpeed=Math.hypot(p.vx,p.vz);
+    if(airSpeed>maxAirSpeed&&airSpeed>0){const scale=maxAirSpeed/airSpeed;p.vx*=scale;p.vz*=scale;}
   }else{
     const t=Math.min(1,2.2*dt);
     p.vx+=(mx*speed-p.vx)*t;p.vz+=(mz*speed-p.vz)*t;

@@ -54,7 +54,11 @@ export function queryRoomAppearance(url,room,{signal, Socket=WebSocket}={}) {
       }
       // Older online servers only know the regular join protocol.
       if (msg.type === 'error' && msg.code === 'NOT_JOINED') return finish(null,readRoomAppearance({}));
-      if (msg.type === 'error') finish(new Error(msg.message || '无法获取房间外观清单'));
+      if (msg.type === 'error') {
+        const err = new Error(msg.message || '无法获取房间外观清单');
+        if (typeof msg.code === 'string') err.code = msg.code;
+        finish(err);
+      }
     });
     socket.addEventListener('error',() => finish(new Error('无法连接房间外观服务')));
     socket.addEventListener('close',() => finish(new Error('房间外观连接中断')));
