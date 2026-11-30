@@ -2,10 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DesktopShortcutGuard, LOCKED_GAME_KEYS } from '../client/shortcut-guard.js';
 
-function createMockEnv({ fullscreenEnabled = true, keyboardLockSucceeds = true, inIframe = false } = {}) {
+function createMockEnv({ fullscreenEnabled = true, keyboardLockSucceeds = true } = {}) {
   const win = new EventTarget();
-  win.self = win;
-  win.top = inIframe ? {} : win;
 
   const doc = new EventTarget();
   doc.fullscreenEnabled = fullscreenEnabled;
@@ -54,34 +52,11 @@ function dispatch(target, type, props = {}) {
   return ev;
 }
 
-test('DesktopShortcutGuard blocks accidental beforeunload only during active matches and supports intentional exit bypass', async () => {
+test('DesktopShortcutGuard never installs beforeunload exit traps', () => {
   const env = createMockEnv();
-  let matchActive = false;
-  let closeIntercepted = 0;
-  const guard = new DesktopShortcutGuard({
-    ...env,
-    isMatchActive: () => matchActive,
-    onCloseIntercepted: () => { closeIntercepted++; },
-  });
-
-  // Inactive (lobby / ended match): never blocks unload.
-  const idleUnload = dispatch(env.win, 'beforeunload', { returnValue: undefined });
-  assert.equal(idleUnload.defaultPrevented, false);
-
-  // Active match: triggers confirmation dialog & schedules recovery toast.
-  matchActive = true;
-  const activeUnload = dispatch(env.win, 'beforeunload', { returnValue: undefined });
-  assert.equal(activeUnload.defaultPrevented, true);
-  assert.equal(activeUnload.returnValue, '');
-
-  await new Promise(r => setTimeout(r, 180));
-  assert.equal(closeIntercepted, 1);
-
-  // Intentional leave button bypasses guard cleanly.
-  guard.allowNextUnload(2000);
-  const intentionalUnload = dispatch(env.win, 'beforeunload', { returnValue: undefined });
-  assert.equal(intentionalUnload.defaultPrevented, false);
-
+  const guard = new DesktopShortcutGuard({ ...env, isMatchActive: () => true });
+  const unload = dispatch(env.win, 'beforeunload', { returnValue: undefined });
+  assert.equal(unload.defaultPrevented, false);
   guard.destroy();
 });
 
@@ -132,14 +107,13 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   guard.destroy();
 });
 
-test('DesktopShortcutGuard handles iframe keyboard-lock rejection gracefully', async () => {
-  const env = createMockEnv({ fullscreenEnabled: true, keyboardLockSucceeds: false, inIframe: true });
+test('DesktopShortcutGuard handles keyboard-lock rejection in restricted contexts without touching window.top', async () => {
+  const env = createMockEnv({ fullscreenEnabled: true, keyboardLockSucceeds: false });
   const guard = new DesktopShortcutGuard({ ...env, isMatchActive: () => true });
-  assert.equal(guard.isInIframe(), true);
-  assert.equal(guard.isKeyboardLockSupported(), false);
   const res = await guard.enterFullscreenLock();
   assert.equal(res.ok, true);
   assert.equal(res.fullscreen, true);
   assert.equal(res.keyboardLocked, false);
+  assert.equal(guard.getState().keyboardLockSupported, false);
   guard.destroy();
 });

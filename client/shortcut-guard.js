@@ -1,7 +1,7 @@
 const STORAGE_KEY = 'dust2.desktop-guard.v1';
 
 // Keys locked via W3C Keyboard Lock API while in desktop fullscreen.
-// Locking these captures Ctrl+W/R/T/N/A/S/D and Tab at the browser level on Chromium
+// Captures Ctrl+W/R/T/N/A/S/D and Tab at the browser level on Chromium
 // while keeping Escape normal so players can always open menus / exit fullscreen cleanly.
 export const LOCKED_GAME_KEYS = Object.freeze([
   'KeyW',
@@ -42,20 +42,11 @@ function isEditableEvent(event) {
   );
 }
 
-function detectIframe(win) {
-  try {
-    return Boolean(win && win.self !== win.top);
-  } catch {
-    return true;
-  }
-}
-
 /**
- * Multi-layer desktop browser shortcut protection:
- * 1. Fullscreen + Chromium Keyboard Lock API (`navigator.keyboard.lock`) to truly intercept Ctrl+W/R/T/N.
- * 2. Capture-phase `keydown` prevention for Ctrl/Meta combinations during active matches.
- * 3. Active-match `beforeunload` confirmation guard so windowed/Firefox/Safari/iframe Ctrl+W never silently kills the tab.
- * 4. Clean `allowNextUnload()` bypass for intentional in-game exit / lobby navigation buttons.
+ * Toy-safe desktop browser shortcut guard (no beforeunload traps or window.top access):
+ * 1. Fullscreen + Chromium Keyboard Lock API (`navigator.keyboard.lock`) to intercept Ctrl+W/R/T/N.
+ * 2. Capture-phase `keydown` preventDefault for Ctrl/Meta combinations during active matches.
+ * 3. Gentle in-match reminder to use `C` to crouch or enter Fullscreen Lock when pressing Ctrl in windowed mode.
  */
 export class DesktopShortcutGuard {
   constructor({
@@ -66,7 +57,6 @@ export class DesktopShortcutGuard {
     isMatchActive = () => false,
     isTouchDevice = () => false,
     onWindowedCtrlHint = () => {},
-    onCloseIntercepted = () => {},
   } = {}) {
     this.win = win || null;
     this.doc = doc || null;
@@ -75,12 +65,9 @@ export class DesktopShortcutGuard {
     this.isMatchActive = isMatchActive;
     this.isTouchDevice = isTouchDevice;
     this.onWindowedCtrlHint = onWindowedCtrlHint;
-    this.onCloseIntercepted = onCloseIntercepted;
 
     this.keyboardLocked = false;
-    this.bypassUnload = false;
-    this.bypassTimer = null;
-    this.closeNoticeTimer = null;
+    this.keyboardLockDenied = false;
     this.lastCtrlHintAt = 0;
     this.ctrlHintShownForMatch = false;
     this.listeners = new Set();
@@ -115,24 +102,8 @@ export class DesktopShortcutGuard {
       }
     };
 
-    this._onBeforeUnload = (event) => {
-      if (this.bypassUnload || !this.isMatchActive()) return;
-      event.preventDefault?.();
-      try {
-        event.returnValue = '';
-      } catch {}
-      if (this.closeNoticeTimer) clearTimeout(this.closeNoticeTimer);
-      this.closeNoticeTimer = setTimeout(() => {
-        this.closeNoticeTimer = null;
-        if (!this.bypassUnload && this.isMatchActive()) {
-          this.onCloseIntercepted(this.getState());
-        }
-      }, 150);
-    };
-
     this.doc?.addEventListener?.('fullscreenchange', this._onFullscreenChange);
     this.win?.addEventListener?.('keydown', this._onKeyDown, { capture: true });
-    this.win?.addEventListener?.('beforeunload', this._onBeforeUnload);
   }
 
   _loadAutoFullscreen() {
@@ -159,17 +130,13 @@ export class DesktopShortcutGuard {
     this.lastCtrlHintAt = 0;
   }
 
-  isInIframe() {
-    return detectIframe(this.win);
-  }
-
   isFullscreenSupported() {
     const el = this.doc?.documentElement;
     return Boolean(el && typeof el.requestFullscreen === 'function' && this.doc?.fullscreenEnabled !== false);
   }
 
   isKeyboardLockSupported() {
-    return Boolean(this.nav?.keyboard && typeof this.nav.keyboard.lock === 'function' && !this.isInIframe());
+    return Boolean(!this.keyboardLockDenied && this.nav?.keyboard && typeof this.nav.keyboard.lock === 'function');
   }
 
   isFullscreen() {
@@ -182,7 +149,6 @@ export class DesktopShortcutGuard {
       fullscreenSupported: this.isFullscreenSupported(),
       keyboardLocked: this.keyboardLocked,
       keyboardLockSupported: this.isKeyboardLockSupported(),
-      inIframe: this.isInIframe(),
       autoFullscreen: this.autoFullscreen,
     };
   }
@@ -208,8 +174,10 @@ export class DesktopShortcutGuard {
     try {
       await this.nav.keyboard.lock([...LOCKED_GAME_KEYS]);
       this.keyboardLocked = true;
+      this.keyboardLockDenied = false;
     } catch {
       this.keyboardLocked = false;
+      this.keyboardLockDenied = true;
     }
     this._notify();
     return this.keyboardLocked;
@@ -255,27 +223,10 @@ export class DesktopShortcutGuard {
     return this.getState();
   }
 
-  allowNextUnload(durationMs = 4000) {
-    this.bypassUnload = true;
-    if (this.bypassTimer) clearTimeout(this.bypassTimer);
-    if (this.closeNoticeTimer) {
-      clearTimeout(this.closeNoticeTimer);
-      this.closeNoticeTimer = null;
-    }
-    this.bypassTimer = setTimeout(() => {
-      this.bypassUnload = false;
-      this.bypassTimer = null;
-    }, Math.max(500, Number(durationMs) || 4000));
-    this.bypassTimer?.unref?.();
-  }
-
   destroy() {
     this.unlockKeyboard();
-    if (this.bypassTimer) clearTimeout(this.bypassTimer);
-    if (this.closeNoticeTimer) clearTimeout(this.closeNoticeTimer);
     this.doc?.removeEventListener?.('fullscreenchange', this._onFullscreenChange);
     this.win?.removeEventListener?.('keydown', this._onKeyDown, { capture: true });
-    this.win?.removeEventListener?.('beforeunload', this._onBeforeUnload);
     this.listeners.clear();
   }
 }
