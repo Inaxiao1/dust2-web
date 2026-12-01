@@ -143,6 +143,7 @@ function makePeerState({id,label,origin,publicWsOrigin='',enabled=true,acceptNew
     rooms:keepLive?prev.rooms:[],
     failCount:keepLive?prev.failCount:0,
     updatedAt:keepLive?prev.updatedAt:0,
+    pollInFlightAt:0,
   };
 }
 const envClusterPeers=(()=>{
@@ -467,63 +468,85 @@ function resolveWsOriginsForRequest(mapId,requestedNodeId='',requestedRoomCode='
   }
   return {wsOrigins:preferredWsOrigins,node:localNodeSnapshot(),clusterFull:true};
 }
-let clusterPollRunning=false;
-async function pollClusterPeers(){
-  const activePeers=clusterPeers.filter(p=>p.cfgEnabled!==false);
-  if(!activePeers.length||clusterPollRunning)return;
-  clusterPollRunning=true;
-  try{
-    await Promise.allSettled(activePeers.map(async(peer)=>{
-      try{
-        const [hRes,rRes]=await Promise.all([
-          fetch(peer.origin+'/perf/health?local=1',{cache:'no-store',signal:AbortSignal.timeout(2500)}),
-          fetch(peer.origin+'/perf/rooms.json?local=1',{cache:'no-store',signal:AbortSignal.timeout(2500)}),
-        ]);
-        if(!hRes.ok||!rRes.ok)throw Error('peer-status');
-        const [health,dir]=await Promise.all([hRes.json(),rRes.json()]);
-        const node=health.node||{};
-        peer.healthy=true;
-        peer.failCount=0;
-        peer.remoteEnabled=node.enabled!==false;
-        peer.remoteAcceptNewRooms=node.acceptNewRooms!==false;
-        peer.ready=health.ready===true&&health.draining!==true&&peer.remoteEnabled;
-        peer.draining=health.draining===true;
-        peer.humans=Number.isFinite(node.humans)?node.humans:(Number(health.network?.humans)||0);
-        peer.maxHumans=Number.isFinite(node.maxHumans)?node.maxHumans:0;
-        peer.hardMaxHumans=Number.isFinite(node.hardMaxHumans)?node.hardMaxHumans:peer.maxHumans;
-        peer.full=Boolean(node.full||(peer.maxHumans>0&&peer.humans>=peer.maxHumans));
-        peer.hardFull=Boolean(node.hardFull||(peer.hardMaxHumans>0&&peer.humans>=peer.hardMaxHumans));
-        peer.overloaded=Boolean(node.overloaded);
-        peer.load1m=Number.isFinite(node.load1m)?node.load1m:0;
-        peer.cpus=Number.isFinite(node.cpus)&&node.cpus>0?node.cpus:1;
-        if(typeof node.publicWsOrigin==='string'&&node.publicWsOrigin)peer.publicWsOrigin=node.publicWsOrigin;
-        peer.rooms=Array.isArray(dir.rooms)?dir.rooms:[];
-        peer.updatedAt=Date.now();
-        const remoteDigest=typeof health.acBans?.digest==='string'?health.acBans.digest:'';
-        if(remoteDigest&&remoteDigest!==peer.lastBanDigest&&remoteDigest!==banStore.meta().digest){
-          peer.lastBanDigest=remoteDigest;
-          void fetch(peer.origin+'/perf/cluster-bans.json',{
-            cache:'no-store',
-            headers:{'X-CS2-Ban-Sync':banStore.syncToken},
-            signal:AbortSignal.timeout(2500),
-          }).then(r=>r.ok?r.json():null).then(snap=>{
-            if(snap&&typeof snap==='object')banStore.mergeSnapshot(snap);
-          }).catch(()=>{peer.lastBanDigest='';});
-        }
-      }catch{
-        peer.failCount++;
-        if(peer.failCount>=2){peer.healthy=false;peer.rooms=[];}
-      }
-    }));
-    clusterRoomToPeer.clear();
-    for(const peer of clusterPeers){
-      if(!peer.cfgEnabled||!peer.healthy)continue;
-      for(const row of peer.rooms){
-        if(row?.mapId&&row?.code)clusterRoomToPeer.set(row.mapId+':'+row.code,peer);
-      }
+function fetchJsonWithHardTimeout(url,options={},timeoutMs=2500){
+  const ctrl=new AbortController();
+  let timer=null;
+  const hardTimeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>{
+      try{ctrl.abort();}catch{}
+      reject(new Error('peer-hard-timeout'));
+    },timeoutMs);
+    timer.unref?.();
+  });
+  const req=fetch(url,{...options,cache:'no-store',signal:ctrl.signal}).then(async(res)=>{
+    if(!res.ok)throw new Error('peer-status-'+res.status);
+    return await res.json();
+  });
+  // Attach noop catch on req so if hardTimeout wins first, late rejection never triggers unhandledRejection.
+  req.catch(()=>{});
+  return Promise.race([req,hardTimeout]).finally(()=>{
+    if(timer)clearTimeout(timer);
+  });
+}
+function rebuildClusterRoomIndex(){
+  clusterRoomToPeer.clear();
+  for(const peer of clusterPeers){
+    if(!peer.cfgEnabled||!peer.healthy)continue;
+    for(const row of peer.rooms){
+      if(row?.mapId&&row?.code)clusterRoomToPeer.set(row.mapId+':'+row.code,peer);
     }
+  }
+}
+async function pollSinglePeer(peer){
+  const startedAt=Date.now();
+  // Independent per-peer lock with a 6s stale-lock breaker: a hung/expired peer can NEVER block other peers.
+  if(peer.pollInFlightAt&&(startedAt-peer.pollInFlightAt)<6000)return;
+  peer.pollInFlightAt=startedAt;
+  try{
+    const [health,dir]=await Promise.all([
+      fetchJsonWithHardTimeout(peer.origin+'/perf/health?local=1',{},2500),
+      fetchJsonWithHardTimeout(peer.origin+'/perf/rooms.json?local=1',{},2500),
+    ]);
+    const node=health?.node||{};
+    peer.healthy=true;
+    peer.failCount=0;
+    peer.remoteEnabled=node.enabled!==false;
+    peer.remoteAcceptNewRooms=node.acceptNewRooms!==false;
+    peer.ready=health?.ready===true&&health?.draining!==true&&peer.remoteEnabled;
+    peer.draining=health?.draining===true;
+    peer.humans=Number.isFinite(node.humans)?node.humans:(Number(health?.network?.humans)||0);
+    peer.maxHumans=Number.isFinite(node.maxHumans)?node.maxHumans:0;
+    peer.hardMaxHumans=Number.isFinite(node.hardMaxHumans)?node.hardMaxHumans:peer.maxHumans;
+    peer.full=Boolean(node.full||(peer.maxHumans>0&&peer.humans>=peer.maxHumans));
+    peer.hardFull=Boolean(node.hardFull||(peer.hardMaxHumans>0&&peer.humans>=peer.hardMaxHumans));
+    peer.overloaded=Boolean(node.overloaded);
+    peer.load1m=Number.isFinite(node.load1m)?node.load1m:0;
+    peer.cpus=Number.isFinite(node.cpus)&&node.cpus>0?node.cpus:1;
+    if(typeof node.publicWsOrigin==='string'&&node.publicWsOrigin)peer.publicWsOrigin=node.publicWsOrigin;
+    peer.rooms=Array.isArray(dir?.rooms)?dir.rooms:[];
+    peer.updatedAt=Date.now();
+    const remoteDigest=typeof health?.acBans?.digest==='string'?health.acBans.digest:'';
+    if(remoteDigest&&remoteDigest!==peer.lastBanDigest&&remoteDigest!==banStore.meta().digest){
+      peer.lastBanDigest=remoteDigest;
+      void fetchJsonWithHardTimeout(peer.origin+'/perf/cluster-bans.json',{
+        headers:{'X-CS2-Ban-Sync':banStore.syncToken},
+      },2500).then(snap=>{
+        if(snap&&typeof snap==='object')banStore.mergeSnapshot(snap);
+      }).catch(()=>{peer.lastBanDigest='';});
+    }
+  }catch{
+    peer.failCount++;
+    if(peer.failCount>=2){peer.healthy=false;peer.humans=0;peer.rooms=[];}
   }finally{
-    clusterPollRunning=false;
+    if(peer.pollInFlightAt===startedAt)peer.pollInFlightAt=0;
+    rebuildClusterRoomIndex();
+  }
+}
+function pollClusterPeers(){
+  const activePeers=clusterPeers.filter(p=>p.cfgEnabled!==false);
+  if(!activePeers.length)return;
+  for(const peer of activePeers){
+    void pollSinglePeer(peer);
   }
 }
 if(clusterConfigPath)loadClusterConfig(true);

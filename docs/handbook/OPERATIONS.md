@@ -2,21 +2,22 @@
 
 > 本手册覆盖生产集群拓扑、**免重启热配置与热发邮件**、**零踢人蓝绿热更新 SOP**、TLS 证书与 CDN 维护、同机共存服务边界，以及故障应急处理。
 >
-> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`shiyan`、`ningbo`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
+> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`ningbo`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
 
 ---
 
-## 一、生产 5 节点分流集群拓扑（总容量 `365` 人）
+## 一、生产 4 节点分流集群拓扑（总容量 `285` 人，`cluster-config.json` v14）
 
-所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**互探 `/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦、自动负载路由和反作弊 7 天封禁表同步。
+所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**独立单节点互探（单节点 2.5s 硬超时 + 6s 锁自愈，单点宕机不拖死其余节点）`/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦、自动负载路由和反作弊 7 天封禁表同步。
 
 | 节点 ID | SSH 别名 | 展示名称 | 硬件规格 | 软/硬上限 | 权重 | 角色与入口特性 |
 |---|---|---|---|---:|---:|---|
-| `xiangyang32` | `xiangyang-109` | **华中旗舰** | 32C / 32G / 50M | `120 / 130` | **2.8** | **核心纯 IP 直连主力**：海外 `:80` 放通，`lego` 自动续期 Let's Encrypt 短期 IP 证书（`:3245` / `:443` 零中转直连）；最大 16 Worker |
-| `shiyan` | `shiyan` | 华中二区 | 16C / 15G / 116G | `80 / 85` | **1.6** | 湖北十堰 BGP 主力节点（`:80/:443` 受备案阻断，Nginx `:3245` 配十年内网 IP 证书；经 `kunming:3246` 国内纯 IP 转发，`server-156:3246` 热备）；最大 12 Worker |
-| `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `65 / 70` | 1.1 | 华东主力分流（Nginx `:3241` 白名单放行 `kunming` / `server-156` / `shiyan`，经 `kunming:3244` 国内纯 IP 转发）；最大 12 Worker |
-| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`，并保留 `:3244`/`:3246` 作应急热备中转；最大 12 Worker |
-| `kunming` | `kunming` | 昆明三区 | 4C / 3.9G | `20 / 25` | 0.5 | **国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3244`/`:3245`/`:3246`）+ 轻载西南补充节点（最大 3 Worker，预留算力给同机共存业务与转发） |
+| `xiangyang32` | `xiangyang-109` | **华中旗舰** | 32C / 32G / 50M / 流量无限 | `120 / 130` | **2.8** | **长期维护核心纯 IP 直连主力**：海外 `:80` 放通，`lego` 自动续期 Let's Encrypt 短期 IP 证书（`:3245` / `:443` 零中转直连）；最大 16 Worker |
+| `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `65 / 70` | 1.1 | 华东主力分流（Nginx `:3241` 白名单放行 `kunming` / `server-156`，经 `kunming:3244` 国内纯 IP 转发）；最大 12 Worker |
+| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`，并保留 `:3244` 作应急热备中转；最大 12 Worker |
+| `kunming` | `kunming` | 昆明三区 | 4C / 4G / 500M / 1,200G | `20 / 25` | 0.5 | **长期维护国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3244`/`:3245`；原 `:3243`/`:3246` 已随 `xiangyang`/`shiyan` 到期停用）+ 轻载西南补充节点（最大 3 Worker） |
+
+> 历史下线节点：`xiangyang`（`111.170.156.78`）与 `shiyan`（`211.154.19.71`）均已于 2026-12-01 到期下线并从全服 `cluster-config.json` 移除。
 
 ### 关键分流与限流公式
 - 新房选点函数 `rankClusterNodesForNewRoom()` 过滤条件：`enabled && acceptNewRooms && healthy && ready && !draining && !overloaded && !full && !hardFull`。
@@ -39,13 +40,11 @@
 
 同步并立刻触发热重载（无需等 2.5s 轮询）：
 ```bash
-for h in xiangyang-109 shiyan xiangyang ningbo server-156 kunming; do
+for h in xiangyang-109 ningbo server-156 kunming; do
   scp -o BatchMode=yes /tmp/cluster-config.json "$h:/opt/cs2-web/cluster-config.json"
 done
 # 按各节点当前活跃本地端口触发立即重载（示例端口以各节点 nginx upstream 为准）
 ssh xiangyang-109 'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-ssh shiyan        'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-ssh xiangyang     'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
 ssh ningbo        'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
 ssh server-156    'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
 ssh kunming       'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
@@ -99,11 +98,9 @@ ssh kunming       'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/interna
 | 节点 | Blue 端口 | Green 端口 | Nginx 指向配置文件 |
 |---|---:|---:|---|
 | `xiangyang-109` | `:3240` | `:3241` | `/etc/nginx/conf.d/cs2-node-tls.conf`（`upstream cs2_xy_local`） |
-| `shiyan` | `:3240` | `:3241` | `/etc/nginx/conf.d/cs2-internal-tls-3245.conf`（`upstream cs2_sy_local`） |
-| `xiangyang` | `:3240` | `:3241` | `/etc/nginx/conf.d/cs2-node-tls.conf`（`upstream cs2_xy_local`） |
 | `server-156` | `:3240` | `:3241` | `/etc/nginx/snippets/cs2-perf.conf` + `/etc/nginx/conf.d/cs2-node-relays.conf` |
 | `ningbo` | `:3240` | `:3242` | `/etc/nginx/conf.d/cs2-internal-tls-3241.conf`（`upstream cs2_local_3240`） |
-| `kunming` | `:3248` | `:3247` | `/etc/nginx/conf.d/cs2-node3-3245.conf`（与 `:3246` 十堰转发无端口冲突）+ `:3243`/`:3244`/`:3246` 转发 |
+| `kunming` | `:3248` | `:3247` | `/etc/nginx/conf.d/cs2-node3-3245.conf` + `:3244` 宁波转发（原 `:3243`/`:3246` 已停用） |
 
 ### 标准切换步骤（逐节点执行，严禁跳过第 1 步！）
 1. **核查双槽位在线人数**：
