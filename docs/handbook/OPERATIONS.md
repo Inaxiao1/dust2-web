@@ -2,22 +2,21 @@
 
 > 本手册覆盖生产集群拓扑、**免重启热配置与热发邮件**、**零踢人蓝绿热更新 SOP**、TLS 证书与 CDN 维护、同机共存服务边界，以及故障应急处理。
 >
-> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`shiyan`、`xiangyang`、`ningbo`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
+> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`shiyan`、`ningbo`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
 
 ---
 
-## 一、生产 6 节点分流集群拓扑（总容量 `445` 人）
+## 一、生产 5 节点分流集群拓扑（总容量 `365` 人）
 
-所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**互探 `/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦和自动负载路由。
+所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**互探 `/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦、自动负载路由和反作弊 7 天封禁表同步。
 
 | 节点 ID | SSH 别名 | 展示名称 | 硬件规格 | 软/硬上限 | 权重 | 角色与入口特性 |
 |---|---|---|---|---:|---:|---|
 | `xiangyang32` | `xiangyang-109` | **华中旗舰** | 32C / 32G / 50M | `120 / 130` | **2.8** | **核心纯 IP 直连主力**：海外 `:80` 放通，`lego` 自动续期 Let's Encrypt 短期 IP 证书（`:3245` / `:443` 零中转直连）；最大 16 Worker |
 | `shiyan` | `shiyan` | 华中二区 | 16C / 15G / 116G | `80 / 85` | **1.6** | 湖北十堰 BGP 主力节点（`:80/:443` 受备案阻断，Nginx `:3245` 配十年内网 IP 证书；经 `kunming:3246` 国内纯 IP 转发，`server-156:3246` 热备）；最大 12 Worker |
-| `xiangyang` | `xiangyang` | 华中主区 | 16C / 16G / 116G | `80 / 85` | **1.6** | 湖北高防主力节点（全封海外，经 `kunming:3243` 国内纯 IP 无 SNI 转发至高防 `:3245`；`server-156:3243 -> shiyan:3243` 热备）；最大 12 Worker |
 | `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `65 / 70` | 1.1 | 华东主力分流（Nginx `:3241` 白名单放行 `kunming` / `server-156` / `shiyan`，经 `kunming:3244` 国内纯 IP 转发）；最大 12 Worker |
-| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`，并保留 `:3243`/`:3244`/`:3246` 作应急热备中转；最大 12 Worker |
-| `kunming` | `kunming` | 昆明三区 | 4C / 3.9G | `20 / 25` | 0.5 | **国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3243`/`:3244`/`:3245`/`:3246`）+ 轻载西南补充节点（最大 3 Worker，预留算力给同机共存业务与转发） |
+| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`，并保留 `:3244`/`:3246` 作应急热备中转；最大 12 Worker |
+| `kunming` | `kunming` | 昆明三区 | 4C / 3.9G | `20 / 25` | 0.5 | **国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3244`/`:3245`/`:3246`）+ 轻载西南补充节点（最大 3 Worker，预留算力给同机共存业务与转发） |
 
 ### 关键分流与限流公式
 - 新房选点函数 `rankClusterNodesForNewRoom()` 过滤条件：`enabled && acceptNewRooms && healthy && ready && !draining && !overloaded && !full && !hardFull`。
