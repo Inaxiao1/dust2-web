@@ -8,6 +8,25 @@
  * `readyState`, plus `transportMode: 'UDP' | 'WS'`) so client game code needs zero protocol changes.
  */
 
+const NATIVE_WS_SEND = typeof WebSocket !== 'undefined' ? WebSocket.prototype.send : null;
+const NATIVE_RTC_SEND = typeof RTCDataChannel !== 'undefined' ? RTCDataChannel.prototype.send : null;
+
+function safeWsSend(ws, data) {
+  if (NATIVE_WS_SEND && typeof WebSocket !== 'undefined' && ws instanceof WebSocket) {
+    NATIVE_WS_SEND.call(ws, data);
+    return;
+  }
+  ws.send(data);
+}
+
+function safeRtcSend(channel, data) {
+  if (NATIVE_RTC_SEND && typeof RTCDataChannel !== 'undefined' && channel instanceof RTCDataChannel) {
+    NATIVE_RTC_SEND.call(channel, data);
+    return;
+  }
+  channel.send(data);
+}
+
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 const WS_CLOSING = 2;
@@ -217,17 +236,17 @@ export function createGameSocket(wsUrl, {
     removeEventListener(type, listener, options) { target.removeEventListener(type, listener, options); },
     send(data) {
       if (activeWs) {
-        activeWs.send(data);
+        safeWsSend(activeWs, data);
         return;
       }
       if (dc && dc.readyState === 'open') {
-        dc.send(data);
+        safeRtcSend(dc, data);
       }
     },
     sendUnreliable(data) {
       if (!activeWs && dcUnreliable && dcUnreliable.readyState === 'open') {
         try {
-          dcUnreliable.send(data);
+          safeRtcSend(dcUnreliable, data);
           return;
         } catch {}
       }

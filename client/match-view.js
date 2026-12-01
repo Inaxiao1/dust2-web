@@ -17,7 +17,8 @@ export class MatchView {
     if (died || (player && !player.alive && this.wasAlive === null)) {
       this.diedAt = now;
       const event=[...(snapshot?.events||[])].reverse().find(e=>e.type==='kill'&&e.victimId===player.id);
-      const killer=snapshot?.players?.find(p=>p.id===event?.killerId&&p.id!==player.id);
+      const rawKiller=snapshot?.players?.find(p=>p.id===event?.killerId&&p.id!==player.id);
+      const killer=rawKiller&&rawKiller.visible!==false?rawKiller:(event?.killerOrigin&&Number.isFinite(event.killerOrigin.x)?event.killerOrigin:null);
       const dx=killer?killer.x-player.x:0,dz=killer?killer.z-player.z:0;
       const yaw=killer?Math.atan2(-dx,-dz):player.yaw;
       this.deathPose={x:player.x,y:player.y,z:player.z,startYaw:player.yaw,startPitch:player.pitch,yaw,pitch:killer?Math.atan2(killer.y+1.35-(player.y+.65),Math.max(.1,Math.hypot(dx,dz))):.12};

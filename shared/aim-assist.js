@@ -11,7 +11,7 @@ export class AimAssist{
   const scale=Math.min(1,Math.tan(fov*RAD/2)),acquire=2.5*RAD*scale,release=3.5*RAD*scale;
   const candidates=[];
   for(const p of players){
-   if(!p.alive||p.id===self.id||p.team===self.team||p.spawnProtectionRemaining>0)continue;
+   if(!p.alive||p.visible===false||p.id===self.id||p.team===self.team||p.spawnProtectionRemaining>0)continue;
    const height=p.crouch?1.1:1.8;
    for(const h of [height*.67,height*.43]){
     const point={x:p.x,y:p.y+h,z:p.z},dx=point.x-origin.x,dy=point.y-origin.y,dz=point.z-origin.z,distance=Math.hypot(dx,dy,dz);

@@ -60,11 +60,13 @@ test('agent cosmetics synchronize through real sockets without changing authorit
     player.inventory.ak47={ammo:13,reserve:61};player.health=77;player.armor=42;player.money=1234;
     const inventory=structuredClone(player.inventory),before={health:player.health,armor:player.armor,money:player.money,kills:player.kills,deaths:player.deaths,team:player.team};
     const hit=()=>rayHitPlayer({x:player.x,y:player.y+1,z:player.z+5},directionFromAngles(0,0),player);
-    const beforeHit=hit(),mark=observer.mark();
+    const beforeHit=hit(),ownerMark=owner.mark(),mark=observer.mark();
     const ack=await equip(owner,'t-phoenix',{health:999,armor:999,money:999,team:'CT',playerId:other.id,model:'https://invalid.example/agent.glb'});
     assert.equal(ack.type,'agentEquipped');assert.equal(ack.agent,'t-phoenix');assert.equal(ack.team,'T');
-    const snapshot=await waitPlayer(observer,player.id,p=>p.agentId==='t-phoenix',mark),p=playerIn(snapshot,player.id);
-    assert.deepEqual({health:p.health,armor:p.armor,money:p.money,kills:p.kills,deaths:p.deaths,team:p.team},before);
+    const ownerSnap=await waitPlayer(owner,player.id,p=>p.agentId==='t-phoenix',ownerMark),ownP=playerIn(ownerSnap,player.id);
+    const obsSnap=await waitPlayer(observer,player.id,p=>p.agentId==='t-phoenix',mark),obsP=playerIn(obsSnap,player.id);
+    assert.deepEqual({health:ownP.health,armor:ownP.armor,money:ownP.money,kills:ownP.kills,deaths:ownP.deaths,team:ownP.team},before);
+    assert.equal(obsP.agentId,'t-phoenix');
     assert.deepEqual(player.inventory,inventory);assert.deepEqual(hit(),beforeHit);assert.equal(other.agentId,'ct-ava');
   });
 

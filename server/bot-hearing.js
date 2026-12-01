@@ -47,11 +47,22 @@ export function hearEvent(room,type,fields){
  * and crouch are silent; spawning, teleports and stale inputs cannot make steps. */
 export function movementNoise(room,p,input){
  const now=room.clock(),previous=p.acousticState;
- p.acousticState={life:p.lifeId,x:p.x,y:p.y,z:p.z,grounded:p.grounded,distance:previous?.distance||0,nextAt:previous?.nextAt||0};
+ const airTicks=p.grounded?0:Math.min(60,(previous?.airTicks||0)+1);
+ const minVy=p.grounded?0:Math.min(previous?.minVy||0,p.vy||0);
+ p.acousticState={life:p.lifeId,x:p.x,y:p.y,z:p.z,grounded:p.grounded,airTicks,minVy,distance:previous?.distance||0,nextAt:previous?.nextAt||0};
  if(!previous||previous.life!==p.lifeId||!p.alive||!['live','ended'].includes(room.round.phase))return;
  const moved=Math.hypot(p.x-previous.x,p.z-previous.z);if(moved>1.5){p.acousticState.distance=0;return;}
- if(p.grounded&&!previous.grounded&&now>=previous.nextAt){hearNoise(room,p,'landing');p.acousticState.nextAt=now+260;p.acousticState.distance=0;return;}
- if(!p.grounded||input.walk||p.crouch||Math.hypot(p.vx||0,p.vz||0)<3.1){p.acousticState.distance=0;return;}
+ const origin={x:Math.round(p.x*2)/2,y:Math.round(p.y*2)/2,z:Math.round(p.z*2)/2};
+ if(p.grounded&&!previous.grounded&&((previous.airTicks||0)>=4||(previous.minVy||0)<-2.2)&&now>=previous.nextAt){
+  hearNoise(room,p,'landing');
+  room.emit?.('footstep',{playerId:p.id,team:p.team,kind:'landing',origin});
+  p.acousticState.nextAt=now+260;p.acousticState.distance=0;return;
+ }
+ if(!p.grounded||input.walk||p.crouch||Math.hypot(p.vx||0,p.vz||0)<2.7){p.acousticState.distance=0;return;}
  p.acousticState.distance+=moved;
- if(p.acousticState.distance>=1.65&&now>=previous.nextAt){hearNoise(room,p,'footstep');p.acousticState.distance%=1.65;p.acousticState.nextAt=now+220;}
+ if(p.acousticState.distance>=1.65&&now>=previous.nextAt){
+  hearNoise(room,p,'footstep');
+  room.emit?.('footstep',{playerId:p.id,team:p.team,kind:'footstep',origin});
+  p.acousticState.distance%=1.65;p.acousticState.nextAt=now+220;
+ }
 }

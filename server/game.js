@@ -47,7 +47,7 @@ import {recoverNavigation,navigationEdge} from './bot-navigation.js';
 import { DroppedWeapons } from './dropped-weapons.js';
 import { traceBullet as defaultTraceBullet } from './bullet-penetration.js';
 import {eyePosition,accuracyForShot,sampleShotDirection} from '../shared/aim.js';
-import {PlayerTimeline,MAX_REWIND_MS} from '../shared/player-timeline.js';
+import {PlayerTimeline,MAX_REWIND_MS,INTERPOLATION_DELAY_MS} from '../shared/player-timeline.js';
 import {MovementStream,sanitizeMoves,movementState} from '../shared/movement-commands.js';
 import {reloadProfile} from '../shared/reload-profiles.js';
 import {traceKnife,knifeDamage,knifeInterval} from '../shared/melee.js';
@@ -133,9 +133,9 @@ export function applyArmorDamage(rawDamage, player, { headshot=false, armorRatio
 }
 
 export class GameRoom {
-  constructor(code, { mode = 'defuse', bots = 6, botDifficulty = 'normal', visibility = 'public', password = '', winTarget = null, clock = () => Date.now(), rules = {}, traceBullet=defaultTraceBullet, privateMap=null } = {}) {
+  constructor(code, { mode = 'defuse', bots = 6, botDifficulty = 'normal', visibility = 'public', password = '', winTarget = null, clock = () => Date.now(), rules = {}, traceBullet=defaultTraceBullet, privateMap=null, antiCheat=null } = {}) {
     this.gridVision = rules.gridVision ?? (process.env.DUSTII_GRID_VISION === '1');
-    this.privateMap=privateMap; this.code = code; this.mode = mode==='deathmatch'?'deathmatch':'defuse'; this.desiredBots = botCount(bots);
+    this.privateMap=privateMap; this.antiCheat=antiCheat; this.code = code; this.mode = mode==='deathmatch'?'deathmatch':'defuse'; this.desiredBots = botCount(bots);
     this.visibility = visibility;
     this.password = typeof password === 'string' ? password : '';
     mode=this.mode;this.traceBullet=traceBullet;this.hostId=null;this.botDifficulty=normalizeBotDifficulty(botDifficulty);
@@ -453,28 +453,35 @@ export class GameRoom {
     if(attacking&&input.slot!==4&&((explicit&&input.shotId>(player.lastShotId||0))||(!staleSeq&&!player.shotCommands&&(!player.input.fire&&!player.input.fire2)))){
       const weaponId=input.shotWeapon||player.weapon;
       const weapon=getWeapon(weaponId),ammo=player.inventory[weaponId],now=this.clock();
+      const shotGuard=explicit&&this.antiCheat&&!player.bot?this.antiCheat.checkShotRateAndJump(player,input,now):null;
       const readyAt=Math.max(player.nextShotAt,ammo?.reloadReadyAt||0,player.reloadEndsAt&&weapon.reloadStyle!=='shell'?player.reloadEndsAt:0);
-      if(!ammo||weapon.slot>=4)this.rejectShot(player,input,'weapon_unavailable');
-      else if(readyAt>now+150)this.rejectShot(player,input,'not_ready');
-      else if(player.inventory[weaponId]&&weapon.slot<4){
-        player.fireQueue||=[];
-        if(player.fireQueue.length<4){
-          const revolverReadyAt=weaponId==='revolver'&&revolverFireMode(input)==='primary'?player.revolverTrigger?.fireAt:null;
-          if(weaponId==='revolver'&&(!this.revolverTriggerEnabled(player,input,now)||(revolverFireMode(input)==='primary'&&revolverReadyAt===null)))this.rejectShot(player,input,'not_prepared');
-          else {
-            player.fireQueue.push({input:{...input},weaponId,receivedAt:now,lifeId:player.lifeId,...(revolverReadyAt!==null?{revolverReadyAt}:{})});
-            if(weaponId==='revolver')player.revolverTrigger?.reset();
+      if(shotGuard&&!shotGuard.allow){
+        this.rejectShot(player,input,shotGuard.reason||'shot_rate');
+      }else{
+        if(!ammo||weapon.slot>=4)this.rejectShot(player,input,'weapon_unavailable');
+        else if(readyAt>now+150)this.rejectShot(player,input,'not_ready');
+        else if(player.inventory[weaponId]&&weapon.slot<4){
+          player.fireQueue||=[];
+          if(player.fireQueue.length<4){
+            const revolverReadyAt=weaponId==='revolver'&&revolverFireMode(input)==='primary'?player.revolverTrigger?.fireAt:null;
+            if(weaponId==='revolver'&&(!this.revolverTriggerEnabled(player,input,now)||(revolverFireMode(input)==='primary'&&revolverReadyAt===null)))this.rejectShot(player,input,'not_prepared');
+            else {
+              player.fireQueue.push({input:{...input},weaponId,receivedAt:now,lifeId:player.lifeId,...(revolverReadyAt!==null?{revolverReadyAt}:{})});
+              if(weaponId==='revolver')player.revolverTrigger?.reset();
+            }
           }
+          else this.rejectShot(player,input,'queue_full');
         }
-        else this.rejectShot(player,input,'queue_full');
+        player.lastShotId=Math.max(player.lastShotId||0,input.shotId);
       }
-      player.lastShotId=Math.max(player.lastShotId||0,input.shotId);
     }
     if(input.interact&&!player.input.interact)player.pendingInteract=true;
     if(!staleSeq || input.cancelGrenade) this.captureGrenadeInput(player,input);
     if(staleSeq) return true;
     input.jumpId=Math.max(player.input.jumpId||0,input.jumpId);input.reloadId=Math.max(player.input.reloadId||0,input.reloadId);
-    player.lastReceivedSeq = input.seq; player.input = input; player.inputAt = this.clock();
+    const inputClock=this.clock();
+    player.lastReceivedSeq = input.seq; player.input = input; player.inputAt = inputClock;
+    if(this.antiCheat&&!player.bot)this.antiCheat.onInput(player,input,message,inputClock);
     return true;
   }
 
@@ -525,9 +532,13 @@ export class GameRoom {
   rejectShot(player,input,reason){if(input.shotId)player.shotRejected={id:input.shotId,reason};this.onShotRejected?.(player.id,reason);}
 
   recordPoses(){this.poseHistory.push(this.clock(),[...this.players.values()].map(p=>({id:p.id,x:p.x,y:p.y,z:p.z,yaw:p.yaw,pitch:p.pitch,crouch:p.crouch,alive:p.alive,team:p.team,lifeId:p.lifeId,protectionUntil:p.protectionUntil})));}
-  shotTargets(viewTime,receivedAt){
+  shotTargets(viewTime,receivedAt,player=null){
     const current=[...this.players.values()];if(!Number.isFinite(viewTime))return {players:current,rewindMs:0};
-    const time=clamp(viewTime,receivedAt-MAX_REWIND_MS,receivedAt),past=new Map(this.poseHistory.sample(time).map(p=>[p.id,p]));
+    const maxRewindMs=this.antiCheat&&player&&!player.bot
+      ? this.antiCheat.maxAllowedRewindMsFor(player.id,player.serverRttMs,MAX_REWIND_MS,INTERPOLATION_DELAY_MS)
+      : MAX_REWIND_MS;
+    if(this.antiCheat&&player&&!player.bot)this.antiCheat.observeViewTime(player.id,{viewTime,receivedAt,maxAllowedRewindMs:maxRewindMs},receivedAt);
+    const time=clamp(viewTime,receivedAt-maxRewindMs,receivedAt),past=new Map(this.poseHistory.sample(time).map(p=>[p.id,p]));
     return {rewindMs:Math.round(receivedAt-time),players:current.map(p=>{const old=past.get(p.id);return old?.alive&&p.alive&&old.lifeId===p.lifeId&&old.team===p.team?{...p,x:old.x,y:old.y,z:old.z,crouch:old.crouch}:p;})};
   }
   selectSlot(player, slot, utilityId=null) {
@@ -758,7 +769,7 @@ export class GameRoom {
     const assist=credited?awardAssist(this,victim,killer):{};
     if (credited) { scorer.kills++;if(headshot)scorer.headshots=(scorer.headshots||0)+1;scorer.roundKills=(scorer.roundKills||0)+1;scorer.lifeKills=(scorer.lifeKills||0)+1;scorer.killCards||=[];if(scorer.killCards.length<5)scorer.killCards.push({weapon,headshot,backstab:metadata.backstab===true});killer.money = Math.min(16000, killer.money + (weapon === 'knife' ? 750 : 300)); if (this.mode === 'deathmatch') this.scores[killer.team]++; }
     const weaponSkin = weapon === 'knife' && killer ? this.heldSkin(killer, 'knife') : undefined;
-    this.emit('kill', { killerId: killer?.id || null, victimId: victim.id, killerName: scorer?.name || '环境',killerControllerId:killer?.controllerId||null, victimName: victim.name, weapon, ...(weaponSkin ? { weaponSkin } : {}), headshot,...metadata,...assist,credited,killerRoundKills:credited?scorer.roundKills:0,killerLifeKills:credited?scorer.lifeKills:0 });
+    this.emit('kill', { killerId: killer?.id || null, victimId: victim.id, killerName: scorer?.name || '环境',killerControllerId:killer?.controllerId||null, ...(killer ? { killerOrigin: { x: round2(killer.x), y: round2(killer.y), z: round2(killer.z) } } : {}), victimName: victim.name, weapon, ...(weaponSkin ? { weaponSkin } : {}), headshot,...metadata,...assist,credited,killerRoundKills:credited?scorer.roundKills:0,killerLifeKills:credited?scorer.lifeKills:0 });
     if(this.mode==='deathmatch'&&killer&&this.scores[killer.team]>=this.match.winTarget)this.endMatch(killer.teamId,`队伍率先完成 ${this.match.winTarget} 次击杀`);
   }
 
@@ -915,6 +926,10 @@ export class GameRoom {
     // A loaded shell can be fired to interrupt a shell-by-shell reload.
     if(p.reloadEndsAt){if(w.reloadStyle==='shell'&&ammo.ammo>0)p.reloadEndsAt=0;else return;}
     if(now<(ammo.reloadReadyAt||0)||w.magazine&&ammo.ammo<=0)return;
+    if(!burstIndex&&this.antiCheat&&!p.bot){
+      const acShot=this.antiCheat.evaluateShot(p,input,command,now);
+      if(acShot&&!acShot.allow){this.rejectShot(p,input,acShot.reason||'ac_rejected');return;}
+    }
     if(w.magazine){ammo.ammo--;if(p.purchases)delete p.purchases[w.id];}
     if(w.id==='revolver'&&!command)p.revolverTrigger?.reset();
     p.lastShotTime=now;p.protectionUntil=0;
@@ -927,7 +942,7 @@ export class GameRoom {
       }else p.nextShotAt=start+weaponFireInterval(w,fireMode)*1000;
     }
     const zoomLevel=clamp(command?input.zoomLevel:p.zoomLevel||0,0,w.zoomFovs.length-1),scoped=zoomLevel>0;
-    const accuracy=accuracyForShot(w,p,zoomLevel,ammo.burstMode,fireMode),targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now);
+    const accuracy=accuracyForShot(w,p,zoomLevel,ammo.burstMode,fireMode),targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now,p);
     const origin=eye(p),pellets=[],hits=new Map();
     for(let pellet=0;pellet<(w.pellets||1);pellet++){
       const dir=sampleShotDirection(input.yaw,input.pitch,accuracy);
@@ -982,7 +997,7 @@ export class GameRoom {
     this.privateMap?.activate?.(this);
     const now=this.clock(),heavy=input.fire2===true;
     if(!p.alive||(!input.fire&&!heavy)||now<p.nextShotAt||!p.inventory.knife||p.reloadEndsAt)return;
-    const targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now),origin=eye(p),direction=directionFromAngles(input.yaw,input.pitch);
+    const targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now,p),origin=eye(p),direction=directionFromAngles(input.yaw,input.pitch);
     const hit=traceKnife({origin,direction,shooter:p,players:targets.players,heavy,now,raycastWorld});
     if(this.mapBreakables&&!hit.hitId){const wall=raycastWorldHit(origin,direction,heavy?32*.0254:48*.0254);if(wall)this.damageMapBreakable(wall,heavy?65:40,p);}
     const first=now-(p.lastKnifeAt??-Infinity)>1000;

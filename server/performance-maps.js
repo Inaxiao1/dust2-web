@@ -1039,6 +1039,23 @@ const musicAssets=disableLocalAssets?[]:packagedMusicAssets();
 const availableMusic=new Set(disableLocalAssets?[]:packagedPaths(musicAssets));
 const localMusicKits=disableLocalAssets?[]:[...new Set(musicAssets.map(asset=>asset.id))]
   .filter(id=>musicAssets.every(asset=>asset.id!==id||availableMusic.has(asset.path)));
+const publicApiRateMap=new Map();
+function isPublicApiRateLimited(req){
+  const rawIp=String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'').split(',')[0].trim().replace(/^::ffff:/,'');
+  if(!rawIp||rawIp==='127.0.0.1'||rawIp==='::1')return false;
+  const now=Date.now();
+  let bucket=publicApiRateMap.get(rawIp);
+  if(!bucket||now-bucket.windowStart>=10000){
+    bucket={windowStart:now,count:1};
+    publicApiRateMap.set(rawIp,bucket);
+    if(publicApiRateMap.size>2048){
+      for(const [k,v] of publicApiRateMap)if(now-v.windowStart>=10000)publicApiRateMap.delete(k);
+    }
+    return false;
+  }
+  bucket.count++;
+  return bucket.count>60;
+}
 function applyCors(req,res){
   if(!allowedOrigins)return;
   if(allowedOrigins==='*')res.setHeader('Access-Control-Allow-Origin','*');
@@ -1228,13 +1245,22 @@ const server=http.createServer(async(req,res)=>{
     if(logicGatewayOnly){json(res,404,{ok:false,error:'UI_DISABLED_LOGIC_GATEWAY'});return;}
     file(req,res,path.join(reviewAssets,'mode-ui/index.html'));return;
   }
-  if(p==='/perf/rooms.json'){json(res,200,await performanceRooms({localOnly:url.searchParams.get('local')==='1'}));return;}
+  if(p==='/perf/rooms.json'){
+    if(isPublicApiRateLimited(req)){res.setHeader('Retry-After','5');json(res,429,{ok:false,error:'RATE_LIMITED'});return;}
+    json(res,200,await performanceRooms({localOnly:url.searchParams.get('local')==='1'}));return;
+  }
   if(p==='/perf/mail.json'){
     const uid=url.searchParams.get('uid')||'';
     json(res,200,{ok:true,version:mailStore.meta().version,mails:mailStore.listForUser(uid)});return;
   }
-  if(p==='/perf/quick-join.json'){json(res,200,await quickJoinRecommendation(url.searchParams.get('mode'),url.searchParams.get('preferredMap'),{exclude:url.searchParams.get('exclude')||'',sameMap:url.searchParams.get('sameMap')==='1'}));return;}
-  if(p==='/perf/find-room.json'){json(res,200,await findRoomByCode(url.searchParams.get('code')));return;}
+  if(p==='/perf/quick-join.json'){
+    if(isPublicApiRateLimited(req)){res.setHeader('Retry-After','5');json(res,429,{ok:false,error:'RATE_LIMITED'});return;}
+    json(res,200,await quickJoinRecommendation(url.searchParams.get('mode'),url.searchParams.get('preferredMap'),{exclude:url.searchParams.get('exclude')||'',sameMap:url.searchParams.get('sameMap')==='1'}));return;
+  }
+  if(p==='/perf/find-room.json'){
+    if(isPublicApiRateLimited(req)){res.setHeader('Retry-After','5');json(res,429,{ok:false,error:'RATE_LIMITED'});return;}
+    json(res,200,await findRoomByCode(url.searchParams.get('code')));return;
+  }
   if(p==='/perf/graphics.json'){
     json(res,200,{maps:PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>({
       id,performanceURL:'/perf/play/'+id+'/',qualityURL:qualityPacks.has(id)?'/perf/quality/play/'+id+'/':null,

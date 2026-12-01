@@ -50,6 +50,7 @@ export class TouchControls {
     onCancel:()=>this.onCancel(),
   });
   this.element.addEventListener('pointerdown',e=>{
+   if(e?.isTrusted===false)return;
    if(this.previewOnly||!this.active||!this.enabled||e.pointerType==='mouse'&&this.settings.mode!=='on')return;
    const target=e.target.closest('button,[data-touch-kind]');if(!target||target.disabled)return;
    e.preventDefault();e.stopPropagation();
@@ -64,7 +65,7 @@ export class TouchControls {
    try{this.element.setPointerCapture?.(e.pointerId);}catch{}
    target.classList.add('pressed');this.drawStick();
   });
-  this.element.addEventListener('pointermove',e=>{if(!this.input.pointers.has(e.pointerId))return;e.preventDefault();this.input.move(e.pointerId,e.clientX,e.clientY);this.drawStick();});
+  this.element.addEventListener('pointermove',e=>{if(e?.isTrusted===false||!this.input.pointers.has(e.pointerId))return;e.preventDefault();this.input.move(e.pointerId,e.clientX,e.clientY);this.drawStick();});
   this.element.addEventListener('pointerup',e=>{this.input.end(e.pointerId);this.drawHeld();this.drawStick();});
   for(const name of ['pointercancel','lostpointercapture'])this.element.addEventListener(name,e=>{this.input.end(e.pointerId,true);this.drawHeld();this.drawStick();});
   this.element.querySelector('[data-touch-command=fullscreen]').addEventListener('click',()=>{if(!this.previewOnly&&this.active&&this.enabled)onFullscreen();});

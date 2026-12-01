@@ -33,8 +33,8 @@ export function formatBinding(token) {
 
 /** Input only. The game owns pointer locking, movement, weapons and all actions. */
 export class GameControls {
-  constructor({ target = globalThis.window, storage = browserStorage(), enabled = () => true, onAction = () => {}, mouse = true } = {}) {
-    this.target = target; this.storage = storage; this.enabled = enabled; this.onAction = onAction; this.mouse = mouse;
+  constructor({ target = globalThis.window, storage = browserStorage(), enabled = () => true, onAction = () => {}, onUntrusted = null, requireTrusted = (typeof globalThis.window !== 'undefined' && typeof globalThis.document !== 'undefined'), mouse = true } = {}) {
+    this.target = target; this.storage = storage; this.enabled = enabled; this.onAction = onAction; this.onUntrusted = onUntrusted; this.requireTrusted = Boolean(requireTrusted); this.mouse = mouse;
     this.bindings = copy(DEFAULT_BINDINGS); this.held = new Set(); this.sources = new Map(); this.edges = new Map(); this.listeners = new Set(); this.capture = null; this.persistenceError = null;
     this._load(); this._index();
     this.handlers = {
@@ -111,6 +111,7 @@ export class GameControls {
     this.held.delete(action); this.onAction(action, { pressed: false, source: token, event });
   }
   _keyDown(event) {
+    if (this.requireTrusted && event?.isTrusted === false) { this.onUntrusted?.('keydown'); return; }
     if (this._captureEvent(event.code, event)) return;
     if (event.isComposing || (event.metaKey && !['MetaLeft', 'MetaRight'].includes(event.code))) return;
     // Holding Tab generates repeated keydown events. They still need their
@@ -121,8 +122,13 @@ export class GameControls {
     }
     this._press(event.code, event);
   }
-  _mouseDown(event) { if (this._captureEvent(`Mouse${event.button}`, event)) return; if (this.mouse) this._press(`Mouse${event.button}`, event); }
+  _mouseDown(event) {
+    if (this.requireTrusted && event?.isTrusted === false) { this.onUntrusted?.('mousedown'); return; }
+    if (this._captureEvent(`Mouse${event.button}`, event)) return;
+    if (this.mouse) this._press(`Mouse${event.button}`, event);
+  }
   _wheel(event) {
+    if (this.requireTrusted && event?.isTrusted === false) { this.onUntrusted?.('wheel'); return; }
     if (!event.deltaY) return;
     const token = event.deltaY < 0 ? 'WheelUp' : 'WheelDown';
     if (this._captureEvent(token, event)) return;

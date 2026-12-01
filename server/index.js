@@ -25,6 +25,9 @@ import { decodeInputBinary, encodeSnapshotBinary } from '../shared/binary-protoc
 import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { createPlayerTelemetry } from './player-telemetry.js';
 import { createTelemetryStore } from './telemetry-store.js';
+import { computeSideVisibleEnemies, maskHiddenEnemy } from './visibility-culling.js';
+import { createAntiCheat } from './anti-cheat.js';
+import { isInputEnvelope, decodeInputEnvelope } from '../shared/input-envelope.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TYPES = { '.webmanifest': 'application/manifest+json; charset=utf-8', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
@@ -211,20 +214,27 @@ export async function startGameServer({
   }
   const telemetryFlushTimer = telemetryUrl && telemetryToken ? setInterval(() => { void flushTelemetryOutbox(); }, 5000) : null;
   telemetryFlushTimer?.unref?.();
+  const hashIp = (ip) => (typeof ip === 'string' && /^[a-f0-9]{12}$/.test(ip) ? ip : (localTelemetryStore ? localTelemetryStore.hashIp(ip) : createHash('sha256').update(String(ip || '')).digest('hex').slice(0, 12)));
+  const emitTelemetryEvent = (ev) => {
+    if (localTelemetryStore) localTelemetryStore.record(ev);
+    else if (telemetryUrl && telemetryToken) {
+      if (telemetryOutbox.length < 512) telemetryOutbox.push(ev);
+      if (ev.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetryOutbox();
+      else if (ev.k === 'sess' && !telemetrySessFlush) {
+        telemetrySessFlush = setTimeout(() => { telemetrySessFlush = null; void flushTelemetryOutbox(); }, 400);
+        telemetrySessFlush.unref?.();
+      }
+    }
+  };
   const telemetry = createPlayerTelemetry({
     mapId: privateMap?.mapId || MAP.id || 'de_dust2',
-    hashIp: (ip) => (typeof ip === 'string' && /^[a-f0-9]{12}$/.test(ip) ? ip : (localTelemetryStore ? localTelemetryStore.hashIp(ip) : '')),
-    emitEvent: (ev) => {
-      if (localTelemetryStore) localTelemetryStore.record(ev);
-      else if (telemetryUrl && telemetryToken) {
-        if (telemetryOutbox.length < 512) telemetryOutbox.push(ev);
-        if (ev.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetryOutbox();
-        else if (ev.k === 'sess' && !telemetrySessFlush) {
-          telemetrySessFlush = setTimeout(() => { telemetrySessFlush = null; void flushTelemetryOutbox(); }, 400);
-          telemetrySessFlush.unref?.();
-        }
-      }
-    },
+    hashIp,
+    emitEvent: emitTelemetryEvent,
+  });
+  const visibilityCullingEnabled = process.env.PERF_VISIBILITY_CULL !== '0';
+  const antiCheat = createAntiCheat({
+    mapId: privateMap?.mapId || MAP.id || 'de_dust2',
+    emitEvent: emitTelemetryEvent,
   });
   const publicDir = path.join(ROOT, 'public');
   const downloadConfig=serverDownloadConfig();
@@ -289,7 +299,7 @@ export async function startGameServer({
     if (requestPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       const memory = process.memoryUsage();
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: true, ready: !draining, draining, logicOnly, serveMapFiles, service: privateMap?'dust2-private-game':'dust2-web',...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.config.physicsSha256}:{}), release: process.env.DUST2_RELEASE || 'local', protocol: 1, tickRate: TICK_RATE, uptime: Math.round((Date.now() - startedAt) / 1000), rooms: rooms.size, humans: [...rooms.values()].reduce((n, r) => n + r.humanCount, 0), players: [...rooms.values()].reduce((n, r) => n + r.players.size, 0), memory: { rssMiB: Math.round(memory.rss / 1048576), heapMiB: Math.round(memory.heapUsed / 1048576) },performance:performanceMetrics.snapshot() })); return;
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: true, ready: !draining, draining, logicOnly, serveMapFiles, service: privateMap?'dust2-private-game':'dust2-web',...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.config.physicsSha256}:{}), release: process.env.DUST2_RELEASE || 'local', protocol: 1, tickRate: TICK_RATE, uptime: Math.round((Date.now() - startedAt) / 1000), rooms: rooms.size, humans: [...rooms.values()].reduce((n, r) => n + r.humanCount, 0), players: [...rooms.values()].reduce((n, r) => n + r.players.size, 0), memory: { rssMiB: Math.round(memory.rss / 1048576), heapMiB: Math.round(memory.heapUsed / 1048576) },performance:performanceMetrics.snapshot(), antiCheat: antiCheat.summary() })); return;
     }
     if (requestPath === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -426,6 +436,7 @@ export async function startGameServer({
     socket.isAlive = true; socket.playerId = null; socket.roomCode = null; socket.binaryProtocol = 0; socket.lastBinaryPlayers = null;
     socket.snapshotDelta = 0; socket.lastDeltaSnap = null; socket.reconnectOptIn = false; socket.resumeToken = null;
     socket.ackDelta = 0; socket.nextSnapSid = 0; socket.clientAckSid = 0; socket.sentSnaps = null; socket.lastFullResyncAt = 0;
+    socket.snapSentAt = null; socket.measuredRtts = []; socket.inputKey = null;
     socket.gatewayBufferedBytes = 0; socket.lastSnapshotSentAt = 0; socket.pendingEvents = []; socket.lastClientRtt = 0; socket.legacySkipToggle = false;
     socket.transport = req?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws';
     socket.fromGateway = req?.headers?.['x-cs2-gateway'] === '1';
@@ -451,9 +462,14 @@ export async function startGameServer({
       let msg;
       try {
         if (binary) {
-          if (socket.binaryProtocol !== 2) throw new Error('binary');
-          msg = decodeInputBinary(data);
-          if (!msg) throw new Error('bad binary frame');
+          if (socket.inputKey && isInputEnvelope(data)) {
+            msg = decodeInputEnvelope(data, socket.inputKey);
+            if (!msg) throw new Error('bad input envelope');
+          } else {
+            if (socket.binaryProtocol !== 2) throw new Error('binary');
+            msg = decodeInputBinary(data);
+            if (!msg) throw new Error('bad binary frame');
+          }
         } else {
           msg = JSON.parse(data.toString());
           if (!msg || typeof msg !== 'object' || Array.isArray(msg)) throw new Error('object');
@@ -473,6 +489,24 @@ export async function startGameServer({
         }
         if (ackSid > socket.clientAckSid && socket.sentSnaps.has(ackSid)) {
           socket.clientAckSid = ackSid;
+          const sentAt = socket.snapSentAt?.get(ackSid);
+          if (Number.isFinite(sentAt)) {
+            const measured = now - sentAt;
+            if (measured >= 1 && measured <= 2000) {
+              socket.measuredRtts.push(measured);
+              if (socket.measuredRtts.length > 12) socket.measuredRtts.shift();
+              const sorted = [...socket.measuredRtts].sort((a, b) => a - b);
+              const stableRtt = sorted[Math.floor(sorted.length * 0.25)];
+              const r = socket.roomCode ? rooms.get(socket.roomCode) : null;
+              const pl = r && socket.playerId ? r.players.get(socket.playerId) : null;
+              if (pl) pl.serverRttMs = stableRtt;
+              if (socket.playerId) telemetry.recordServerRtt(socket.playerId, measured);
+            }
+            for (const oldSid of socket.snapSentAt.keys()) {
+              if (oldSid <= ackSid) socket.snapSentAt.delete(oldSid);
+              else break;
+            }
+          }
           for (const oldSid of socket.sentSnaps.keys()) {
             if (oldSid < ackSid) socket.sentSnaps.delete(oldSid);
             else break;
@@ -488,7 +522,16 @@ export async function startGameServer({
         applyClientAck(msg.ackSid);
         const reportedRtt = Number(msg.rtt);
         if (Number.isFinite(reportedRtt) && reportedRtt >= 1 && reportedRtt <= 5000) socket.lastClientRtt = reportedRtt;
-        if (socket.playerId) telemetry.recordClientPing(socket.playerId, { rtt: reportedRtt, fps: Number(msg.fps), tr: msg.tr });
+        if (socket.playerId) {
+          telemetry.recordClientPing(socket.playerId, { rtt: reportedRtt, fps: Number(msg.fps), tr: msg.tr });
+          if (msg.ac !== undefined || msg.ut !== undefined || msg.tm !== undefined) {
+            antiCheat.updateClientSignals(socket.playerId, {
+              acMask: msg.ac,
+              untrustedCount: msg.ut,
+              touchMode: msg.tm === undefined ? undefined : Boolean(msg.tm),
+            }, now);
+          }
+        }
         send(socket, { type: 'pong', time: typeof msg.time === 'number' ? msg.time : null, serverTime: now });
         return;
       }
@@ -552,6 +595,12 @@ export async function startGameServer({
           : msg;
         const settings = joinSettings(effectiveMsg);
         if (settings.error) { error(socket, 'BAD_JOIN', settings.error); return; }
+        const normalizedIpHash = hashIp(socket.ipHash);
+        const ban = antiCheat.checkBan({ uid: settings.playerUid, ipHash: normalizedIpHash, now });
+        if (ban.banned) {
+          error(socket, 'ANTICHEAT_BANNED', `检测到异常行为，暂时限制进入（剩余约 ${Math.max(1, Math.ceil(ban.remainingSec / 60))} 分钟）。`);
+          return;
+        }
         if (!settings.room) { do { settings.room = randomBytes(3).toString('hex').toUpperCase(); } while (rooms.has(settings.room)); }
         let room = rooms.get(settings.room), created = false;
         if(effectiveMsg.existing===true&&!room){error(socket,'ROOM_GONE','房间已经关闭，请在大厅选择有玩家的房间。');return;}
@@ -578,7 +627,7 @@ export async function startGameServer({
         }
         if (!room) {
           if (rooms.size >= maxRooms) { error(socket, 'SERVER_FULL', '服务器当前房间数量已达上限。'); return; }
-          room = new GameRoom(settings.room, { mode: settings.mode, bots: settings.bots, botDifficulty:settings.botDifficulty, visibility:settings.visibility, password:settings.password, winTarget:settings.winTarget, rules, privateMap });
+          room = new GameRoom(settings.room, { mode: settings.mode, bots: settings.bots, botDifficulty:settings.botDifficulty, visibility:settings.visibility, password:settings.password, winTarget:settings.winTarget, rules, privateMap, antiCheat });
           room.onShotRejected = (pid, reason) => telemetry.recordShotRejected(pid, reason);
           rooms.set(settings.room, room); created = true;
         }
@@ -590,6 +639,9 @@ export async function startGameServer({
           socket.nextSnapSid = 0;
           socket.clientAckSid = 0;
           socket.sentSnaps = socket.ackDelta ? new Map() : null;
+          socket.snapSentAt = socket.ackDelta ? new Map() : null;
+          socket.measuredRtts = [];
+          socket.inputKey = randomBytes(16);
           socket.lastFullResyncAt = 0;
           socket.reconnectOptIn = msg.reconnect === true;
           socket.resumeToken = player.resumeToken;
@@ -602,10 +654,24 @@ export async function startGameServer({
             mode: room.mode,
             transport: socket.transport,
           });
+          antiCheat.startSession({
+            playerId: player.id,
+            uid: player.playerUid,
+            ipHash: normalizedIpHash,
+            name: player.name,
+            room: room.code,
+            mode: room.mode,
+            touchMode: msg.touchMode === 1,
+            onKick: ({ message }) => {
+              error(socket, 'ANTICHEAT_KICK', message || '检测到异常操作行为，当前连接已断开。');
+              setTimeout(() => { try { socket.close(1008, 'Anti-cheat'); } catch {} }, 40);
+            },
+          });
           if (tokenClaims?.jti) usedJTIs.set(tokenClaims.jti, tokenClaims.exp);
           reporter?.reportNow();
-          send(socket, { type: 'welcome', ...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.config.physicsSha256}:{}),clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,id: player.id, room: room.code, locked: room.locked, mode: room.mode, team: player.team,teamId:player.teamId,hostId:room.hostId,desiredBots:room.desiredBots,botCount:room.botCount,botDifficulty:room.botDifficulty,match:room.matchSnapshot(), tickRate: TICK_RATE, snapshotRate: SNAPSHOT_RATE, serverTime: now, protocol: 1, binaryProtocol: socket.binaryProtocol, snapshotDelta: socket.snapshotDelta, resumeToken: player.resumeToken, resumed: player.resumed === true, reconnectGraceMs, movementProtocol:1,shotProtocol:1 });
-          const initialSnap = snapshotForSide(room.snapshot({ drainEvents: false }), player.team);
+          send(socket, { type: 'welcome', ...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.config.physicsSha256}:{}),clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,id: player.id, room: room.code, locked: room.locked, mode: room.mode, team: player.team,teamId:player.teamId,hostId:room.hostId,desiredBots:room.desiredBots,botCount:room.botCount,botDifficulty:room.botDifficulty,match:room.matchSnapshot(), tickRate: TICK_RATE, snapshotRate: SNAPSHOT_RATE, serverTime: now, protocol: 1, binaryProtocol: socket.binaryProtocol, snapshotDelta: socket.snapshotDelta, resumeToken: player.resumeToken, resumed: player.resumed === true, reconnectGraceMs, movementProtocol:1,shotProtocol:1, inputKey: socket.inputKey.toString('hex') });
+          const initVisible = visibilityCullingEnabled ? computeSideVisibleEnemies(room, player.team, now) : null;
+          const initialSnap = snapshotForSide(room.snapshot({ drainEvents: false }), player.team, { visibleEnemyIds: initVisible, maskEnemy: maskHiddenEnemy });
           if (socket.binaryProtocol === 2) {
             socket.lastBinaryPlayers = new Map(initialSnap.players.map(p => [p.id, { ...p }]));
             if (socket.readyState === WebSocket.OPEN) socket.send(encodeSnapshotBinary(initialSnap, null), { compress: false });
@@ -615,6 +681,7 @@ export async function startGameServer({
             socket.nextSnapSid = 1;
             socket.clientAckSid = 0;
             socket.sentSnaps.set(1, stateSnap);
+            socket.snapSentAt?.set(1, now);
             socket.lastFullResyncAt = now;
             send(socket, { ...playerSnap, sid: 1 });
           } else if (socket.snapshotDelta === 1) {
@@ -687,7 +754,10 @@ export async function startGameServer({
       } else error(socket, 'UNKNOWN_MESSAGE', '不支持的消息类型。');
     });
     socket.on('close', (code) => {
-      if (socket.playerId) telemetry.finishSession(socket.playerId, code === 1000 ? 'normal' : `code_${code}`);
+      if (socket.playerId) {
+        telemetry.finishSession(socket.playerId, code === 1000 ? 'normal' : `code_${code}`);
+        antiCheat.endSession(socket.playerId);
+      }
       const room = rooms.get(socket.roomCode); if (!room) return;
       const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
       const abnormalDrop = !matchEnded && socket.reconnectOptIn && code !== 1000 && reconnectGraceMs > 0;
@@ -729,12 +799,16 @@ export async function startGameServer({
         if (tickNumber % (TICK_RATE / SNAPSHOT_RATE) === 0) {
           const snapshot = room.snapshot(), sideSnaps = new Map(), jsonViews = new Map(), deltaViews = new Map();
           telemetry.observeRoomEvents(room, snapshot.events);
+          antiCheat.observeRoomEvents(room, snapshot.events, nowWall);
           for (const socket of room.clients.values()) {
             if (socket.readyState === WebSocket.OPEN) {
               const effectiveBuffered = Math.max(socket.bufferedAmount || 0, socket.gatewayBufferedBytes || 0);
               if (socket.bufferedAmount > 1024 * 1024) { workerMetrics.slowClientDrops++; socket.close(1008, 'Client too slow'); continue; }
               const side = room.players.get(socket.playerId)?.team;
-              if (!sideSnaps.has(side)) sideSnaps.set(side, snapshotForSide(snapshot, side));
+              if (!sideSnaps.has(side)) {
+                const visibleEnemyIds = visibilityCullingEnabled ? computeSideVisibleEnemies(room, side, nowWall) : null;
+                sideSnaps.set(side, snapshotForSide(snapshot, side, { visibleEnemyIds, maskEnemy: maskHiddenEnemy }));
+              }
               const sideSnap = sideSnaps.get(side);
               // Lossless backpressure coalescing:
               // 1) When client transport queue exceeds 24 KB, skip intermediate movement ticks while preserving events.
@@ -779,9 +853,17 @@ export async function startGameServer({
                   const delta = encodeDeltaSnapshot(stateSnap, baseSnap);
                   // Keep "type":"snapshotDelta","sid":... first so gateway routes it onto unreliable 'cs2-u'.
                   const { type: _t, ...rest } = delta;
+                  if (socket.snapSentAt) {
+                    socket.snapSentAt.set(sid, nowWall);
+                    if (socket.snapSentAt.size > 40) socket.snapSentAt.delete(socket.snapSentAt.keys().next().value);
+                  }
                   socket.send(JSON.stringify({ type: 'snapshotDelta', sid, baseSid: socket.clientAckSid, ...rest }));
                 } else if (nowWall - socket.lastFullResyncAt >= 400) {
                   socket.lastFullResyncAt = nowWall;
+                  if (socket.snapSentAt) {
+                    socket.snapSentAt.set(sid, nowWall);
+                    if (socket.snapSentAt.size > 40) socket.snapSentAt.delete(socket.snapSentAt.keys().next().value);
+                  }
                   socket.send(JSON.stringify({ ...stateSnap, sid }));
                 }
               } else if (socket.snapshotDelta === 1 && socket.lastDeltaSnap) {

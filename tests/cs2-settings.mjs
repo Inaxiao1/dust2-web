@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AWP_ZOOM_FOVS, AWP_ZOOM_TIME, CS2_BASE_FOV, DEFAULT_CROSSHAIR,
+import { AWP_ZOOM_FOVS, AWP_ZOOM_TIME, CS2_BASE_FOV, DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY,
   DONK_CROSSHAIR_SOURCE, cs2FovToVertical, cs2FovToHorizontal,
   mouseRadiansPerCount, decodeCrosshairCode, normalizeCrosshair, normalizeAimSettings,
 } from '../shared/cs2-settings.js';
@@ -66,8 +66,9 @@ test('persisted/UI settings preserve zero, reject markup and clamp nonfinite val
   assert.equal(s.red, 0); assert.equal(s.green, 255); assert.equal(s.blue, 0);
   assert.equal(s.outlineThickness, 0); assert.equal(s.__unexpected, undefined);
   assert.deepEqual(normalizeCrosshair(null), normalizeCrosshair(DEFAULT_CROSSHAIR));
+  assert.equal(DEFAULT_SENSITIVITY, 8);
   assert.deepEqual(normalizeAimSettings({ sensitivity: NaN, zoomSensitivity: -100, invertY: '0' }),
-    { sensitivity: 1, zoomSensitivity: 0.01, invertY: false });
+    { sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: 0.01, invertY: false });
 });
 
 test('style 4 never widens on movement; classic dynamic style and preview options work', () => {

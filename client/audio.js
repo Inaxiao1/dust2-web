@@ -61,14 +61,89 @@ export class GameAudio {
     const utilityCore=new Set(Object.values(UTILITY_AUDIO).flatMap(c=>[c.detonate,c.far]));
     const core=Object.keys(manifest.banks).filter(bank=>/^(ak47|glock|usp|knife|bomb|announce|hit|kill|headshot)/i.test(bank)||utilityCore.has(bank));
     await Promise.all(core.map(bank=>this.loadBank(bank)));
-    // Preserve the existing CC0 footstep samples; firing never falls back to synthesis.
-    this.buffers = (await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+    // Preserve the existing CC0 footstep samples and RMS-normalize so all 5 variants
+    // share consistent loudness (~10 dB below AK-47 gunfire, never silent or ear-splitting);
+    // synthesize RMS-matched concrete footsteps on browsers that cannot decode Ogg Vorbis (Safari / iOS).
+    const loadedSteps = (await Promise.all(Array.from({ length: 5 }, async (_, i) => {
       try {
         const response = await fetchCachedAsset(new URL(`assets/audio/footstep_concrete_00${i}.ogg`, document.baseURI));
-        return response.ok ? await this.ctx.decodeAudioData(await response.arrayBuffer()) : null;
+        if (!response.ok) return null;
+        const decoded = await this.ctx.decodeAudioData(await response.arrayBuffer());
+        return this.normalizeBufferRms(decoded, 0.095, 0.82);
       } catch { return null; }
     }))).filter(Boolean);
+    const fallbackSteps = this.createFallbackFootsteps();
+    this.buffers = loadedSteps.length ? loadedSteps : fallbackSteps.steps;
+    this.landingBuffers = fallbackSteps.landings;
+    this.banks.set('footstep', this.buffers);
+    this.banks.set('footstepLanding', this.landingBuffers);
     this.sampleCount = this.decoded.size;
+  }
+
+  normalizeBufferRms(buffer, targetRms = 0.095, maxPeak = 0.82) {
+    if (!buffer || typeof buffer.getChannelData !== 'function') return buffer;
+    let peak = 0;
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = 0; i < data.length; i++) {
+        const v = Math.abs(data[i]);
+        if (v > peak) peak = v;
+      }
+    }
+    if (peak <= 0.0005) return buffer;
+    const thresh = peak * 0.02;
+    let sumSq = 0, activeCount = 0;
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = 0; i < data.length; i++) {
+        const x = data[i];
+        if (Math.abs(x) >= thresh) { sumSq += x * x; activeCount++; }
+      }
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, activeCount));
+    if (rms <= 0.0002) return buffer;
+    const gain = Math.min(12.0, targetRms / rms, maxPeak / peak);
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = 0; i < data.length; i++) data[i] = clamp(data[i] * gain, -0.95, 0.95);
+    }
+    return buffer;
+  }
+
+  createFallbackFootsteps() {
+    if (!this.ctx || typeof this.ctx.createBuffer !== 'function') return { steps: [], landings: [] };
+    const sr = this.ctx.sampleRate || 44100;
+    const makeStep = (seed, isLanding) => {
+      const dur = isLanding ? 0.15 : 0.105;
+      const len = Math.max(1, Math.floor(sr * dur));
+      const buf = this.ctx.createBuffer(1, len, sr);
+      const out = buf.getChannelData(0);
+      let rng = (seed * 2654435761) >>> 0;
+      const nextRand = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return (rng / 4294967296) * 2 - 1; };
+      let lp = 0, hpPrev = 0, hpIn = 0;
+      const baseHz = isLanding ? 68 + (seed % 2) * 8 : 88 + (seed % 5) * 9;
+      const tapHz = isLanding ? 260 : 420 + (seed % 5) * 55;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const thumpEnv = Math.exp(-t * (isLanding ? 28 : 44));
+        const freq = baseHz * (0.55 + 0.45 * Math.exp(-t * 32));
+        const thump = Math.sin(2 * Math.PI * freq * t) * thumpEnv * (isLanding ? 0.72 : 0.52);
+        const tapEnv = Math.exp(-t * (isLanding ? 48 : 75));
+        const tap = Math.sin(2 * Math.PI * tapHz * t) * tapEnv * 0.22;
+        const n = nextRand();
+        lp += 0.26 * (n - lp);
+        const hp = lp - hpIn + 0.72 * hpPrev;
+        hpIn = lp; hpPrev = hp;
+        const gritEnv = Math.exp(-t * (isLanding ? 24 : 38)) * 0.42
+          + (t > 0.028 ? Math.exp(-(t - 0.028) * 52) * 0.20 : 0);
+        out[i] = clamp(thump + tap + hp * gritEnv * 1.6, -0.95, 0.95);
+      }
+      return this.normalizeBufferRms(buf, isLanding ? 0.115 : 0.095, 0.82);
+    };
+    return {
+      steps: Array.from({ length: 5 }, (_, i) => makeStep(i + 1, false)),
+      landings: Array.from({ length: 2 }, (_, i) => makeStep(i + 11, true)),
+    };
   }
 
   async loadBank(bank){
@@ -112,22 +187,25 @@ export class GameAudio {
     return ({ ak: 'ak47', 'ak-47': 'ak47', m4: 'm4a1', 'm4a1-s': 'm4a1', m4a1s: 'm4a1', glock18: 'glock', 'usp-s': 'usp' })[value] || value;
   }
 
-  play(bank, { level = 0.5, pan = 0, distance = 0, delay = 0, rate = 1, channel = 'effect', loop=false } = {}) {
+  play(bank, { level = 0.5, pan = 0, distance = 0, delay = 0, rate = 1, channel = 'effect', loop=false, lowpassHz = 0 } = {}) {
     if (!this.ready) return null;
     const samples = this.banks.get(bank);
     if (!samples?.length){
-      if(this.sampleManifest?.banks[bank]){const requested=performance.now(),epoch=this.playEpoch,channelEpoch=this.channelEpochs.get(channel)||0;this.loadBank(bank).then(ok=>{const elapsed=(performance.now()-requested)/1000;if(ok&&!loop&&epoch===this.playEpoch&&channelEpoch===(this.channelEpochs.get(channel)||0)&&elapsed<Math.max(.35,delay+.2))this.play(bank,{level,pan,distance,delay:Math.max(0,delay-elapsed),rate,channel,loop});}).catch(()=>{});}
+      if(this.sampleManifest?.banks[bank]){const requested=performance.now(),epoch=this.playEpoch,channelEpoch=this.channelEpochs.get(channel)||0;this.loadBank(bank).then(ok=>{const elapsed=(performance.now()-requested)/1000;if(ok&&!loop&&epoch===this.playEpoch&&channelEpoch===(this.channelEpochs.get(channel)||0)&&elapsed<Math.max(.35,delay+.2))this.play(bank,{level,pan,distance,delay:Math.max(0,delay-elapsed),rate,channel,loop,lowpassHz});}).catch(()=>{});}
       return null;
     }
+    if (channel === 'step-remote' && [...this.voices].filter(voice => voice.channel === channel).length >= 12) return null;
     if (['remote','utility'].includes(channel) && [...this.voices].filter(voice => voice.channel === channel).length >= 20) return null;
     if (this.voices.size >= 64) this.stopVoice(this.voices.values().next().value);
     const c = this.ctx, source = c.createBufferSource(), gain = c.createGain(), panner = c.createStereoPanner();
     source.loop=loop;source.buffer = samples[Math.floor(Math.random() * samples.length)]; source.playbackRate.value = clamp(rate, 0.75, 1.25);
     gain.gain.value = clamp(level, 0, 1.2); panner.pan.value = clamp(pan, -1, 1);
     const nodes = [source, gain, panner];
-    if (distance > 3) {
+    if (distance > 3 || lowpassHz > 0) {
       const filter = c.createBiquadFilter(); filter.type = 'lowpass';
-      filter.frequency.value = Math.max(1100, 14500 / (1 + distance * 0.025)); filter.Q.value = 0.5;
+      const distCutoff = Math.max(1100, 14500 / (1 + Math.max(0, distance) * 0.025));
+      filter.frequency.value = lowpassHz > 0 ? Math.min(lowpassHz, distCutoff) : distCutoff;
+      filter.Q.value = 0.5;
       source.connect(filter); filter.connect(gain); nodes.push(filter);
     } else source.connect(gain);
     gain.connect(panner); panner.connect(this.mix);
@@ -226,9 +304,46 @@ export class GameAudio {
   cancelReload() {this.cancelChannel('reload');this.cancelChannel('bolt');}
   stopAll() {this.burstVoices.clear();this.playEpoch++;for (const voice of [...this.voices]) this.stopVoice(voice); this.lastHitAt = this.lastKillAt = -Infinity; }
 
+  footstep({ distance = 0, pan = 0, kind = 'footstep', isSelf = true, isEnemy = false, occluded = false } = {}) {
+    if (!this.ready) return;
+    const landing = kind === 'landing';
+    const pool = landing && this.landingBuffers?.length ? this.landingBuffers : this.buffers;
+    if (!pool?.length) return;
+    const bank = landing && this.landingBuffers?.length ? 'footstepLanding' : 'footstep';
+    this.banks.set(bank, pool);
+    if (isSelf) {
+      // Calibrated against AK-47 gunfire (-20.2 dB RMS):
+      // self step ~ -30.9 dB (-10.7 dB below gunfire), self landing ~ -27.7 dB.
+      this.play(bank, {
+        level: landing ? 0.36 : 0.30,
+        pan: 0,
+        distance: 0,
+        rate: landing ? 0.82 + Math.random() * 0.10 : 0.93 + Math.random() * 0.14,
+        channel: 'step',
+      });
+      return;
+    }
+    const maxRange = landing ? 28 : 24;
+    const gap = Math.max(0, Number(distance) || 0);
+    if (gap >= maxRange) return;
+    const falloff = Math.pow(Math.max(0, 1 - gap / maxRange), 1.35);
+    // Close enemy @3m ~ -29.2 dB (clear tactical cue, ~9 dB below gunfire);
+    // close teammate @3m ~ -33.1 dB (~4 dB softer than enemy so teammates don't mask enemies).
+    const base = isEnemy ? (landing ? 0.52 : 0.44) : (landing ? 0.34 : 0.28);
+    const level = base * falloff * (occluded ? 0.78 : 1.0);
+    if (level < 0.012) return;
+    this.play(bank, {
+      level,
+      pan: clamp(pan, -1, 1),
+      distance: gap,
+      rate: landing ? 0.82 + Math.random() * 0.10 : 0.92 + Math.random() * 0.16,
+      channel: 'step-remote',
+      lowpassHz: occluded ? Math.max(950, 1900 / (1 + gap * 0.04)) : 0,
+    });
+  }
+
   step() {
-    if (!this.ready || !this.buffers.length) return;
-    this.banks.set('footstep', this.buffers); this.play('footstep', { level: 0.20, channel: 'step' });
+    this.footstep({ isSelf: true, kind: 'footstep' });
   }
 
   // Kept for legacy menu/round notifications only; guns, impacts, kills and reloads use samples.

@@ -1,0 +1,677 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+
+import { computeSideVisibleEnemies, maskHiddenEnemy, HIDDEN_Y, VISIBILITY_GRACE_MS } from '../server/visibility-culling.js';
+import { snapshotForSide } from '../server/snapshot-view.js';
+import { createAntiCheat, CLIENT_AC_FLAGS } from '../server/anti-cheat.js';
+import { encodeInputEnvelope, decodeInputEnvelope, isInputEnvelope, hexToKeyBytes } from '../shared/input-envelope.js';
+import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
+import { interpolatePlayer } from '../shared/player-timeline.js';
+import { AimAssist } from '../shared/aim-assist.js';
+import { MatchView } from '../client/match-view.js';
+import { GameControls } from '../client/controls.js';
+import { createClientIntegrity } from '../client/integrity.js';
+import { GameRoom } from '../server/game.js';
+import { movementNoise } from '../server/bot-hearing.js';
+import { startGameServer } from '../server/index.js';
+import { initPhysics } from '../shared/physics.js';
+import { WebSocket } from 'ws';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function makeMockRoom({ losFn = () => false, phase = 'live', players = [], bomb = null, mode = 'defuse' } = {}) {
+  const map = new Map(players.map((p) => [p.id, p]));
+  return {
+    mode,
+    match: { status: 'live' },
+    round: { number: 1, phase },
+    players: map,
+    bomb: bomb || { state: 'carried', carrierId: players.find((p) => p.team === 'T')?.id || null, x: 50, y: 0, z: 50 },
+    visibleToBot: losFn,
+    privateMap: { world: { clearSight: losFn } },
+  };
+}
+
+function makePlayer(id, team, overrides = {}) {
+  return {
+    id,
+    seat: 0,
+    lifeId: 1,
+    name: id,
+    team,
+    teamId: team === 'CT' ? 'A' : 'B',
+    bot: false,
+    agentId: team === 'CT' ? 'ct-sas' : 't-phoenix',
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    pitch: 0,
+    crouch: false,
+    grounded: true,
+    alive: true,
+    health: 100,
+    armor: 100,
+    helmet: true,
+    weapon: team === 'CT' ? 'm4a1' : 'ak47',
+    skinId: 'ak47-vanilla',
+    slot: 1,
+    ammo: 30,
+    reserve: 90,
+    kills: 2,
+    deaths: 1,
+    assists: 0,
+    headshots: 1,
+    money: 4000,
+    hasBomb: false,
+    ...overrides,
+  };
+}
+
+test('visibility culling masks occluded enemies, carried bomb for CT, and keeps delta bytes at zero while hidden', () => {
+  const ct = makePlayer('ct1', 'CT', { x: 0, y: 0, z: 0, yaw: 0 });
+  const tHidden = makePlayer('t1', 'T', { x: 42.5, y: 1.2, z: -18.4, vx: 4.5, vz: -2.1, health: 37, weapon: 'awp', hasBomb: true });
+  const tVisible = makePlayer('t2', 'T', { x: 0, y: 0, z: -12, health: 85, weapon: 'ak47' });
+  const room = makeMockRoom({
+    players: [ct, tHidden, tVisible],
+    bomb: { state: 'carried', carrierId: 't1', x: 42.5, y: 1.2, z: -18.4, progress: 0 },
+    losFn: (_from, to) => Math.hypot(to.x - tVisible.x, to.z - tVisible.z) < 2,
+  });
+
+  const visIds = computeSideVisibleEnemies(room, 'CT', 1000);
+  assert.equal(visIds.has('t2'), true);
+  assert.equal(visIds.has('t1'), false);
+
+  const rawSnap = {
+    type: 'snapshot',
+    room: 'TEST',
+    time: 1000,
+    mode: 'defuse',
+    radarBySide: { CT: [], T: [] },
+    ctSpottedBomb: false,
+    bomb: room.bomb,
+    events: [],
+    weaponRequests: [],
+    players: [ct, tHidden, tVisible],
+  };
+
+  const ctSnap1 = snapshotForSide(rawSnap, 'CT', { visibleEnemyIds: visIds, maskEnemy: maskHiddenEnemy });
+  // Preserves exact array length (zero array-length side-channel).
+  assert.equal(ctSnap1.players.length, 3);
+  const maskedT1 = ctSnap1.players.find((p) => p.id === 't1');
+  assert.equal(maskedT1.visible, false);
+  assert.equal(maskedT1.y, HIDDEN_Y);
+  assert.equal(maskedT1.x, 0);
+  assert.equal(maskedT1.z, 0);
+  assert.equal(maskedT1.vx, 0);
+  assert.equal(maskedT1.health, 100); // real health 37 not leaked
+  assert.equal(maskedT1.hasBomb, false);
+  assert.equal(maskedT1.kills, 2); // scoreboard metadata preserved
+  // Carried bomb position & carrierId must not leak to CT.
+  assert.equal(ctSnap1.bomb.carrierId, null);
+  assert.equal(ctSnap1.bomb.y, HIDDEN_Y);
+
+  // Move hidden enemy across the map; next delta snapshot must emit ZERO patch for t1.
+  tHidden.x = 55.2;
+  tHidden.z = -30.1;
+  tHidden.health = 12;
+  const ctSnap2 = snapshotForSide({ ...rawSnap, time: 1067 }, 'CT', { visibleEnemyIds: visIds, maskEnemy: maskHiddenEnemy });
+  const delta = encodeDeltaSnapshot(ctSnap2, ctSnap1);
+  assert.equal((delta.p || []).some((patch) => patch.id === 't1'), false);
+});
+
+test('visibility culling preserves 360-deg visibility, sticky 300ms hysteresis, velocity peek lookahead, and instant snap on reappear', () => {
+  const ct = makePlayer('ct1', 'CT', { x: 0, y: 0, z: 0, yaw: 0 }); // facing -Z
+  // Enemy behind CT (+Z) with clear LOS must still be visible (no 180-deg turn pop-in).
+  const tBehind = makePlayer('tBehind', 'T', { x: 0, y: 0, z: 10 });
+  // Enemy moving around a corner at x=2 -> predicted x=2.9 clears wall at x >= 2.5
+  const tPeeker = makePlayer('tPeeker', 'T', { x: 2.0, y: 0, z: -10, vx: 5.0, vz: 0 });
+  let wallBlocking = false;
+  const room = makeMockRoom({
+    players: [ct, tBehind, tPeeker],
+    losFn: (_from, to) => {
+      if (Math.abs(to.z - 10) < 2) return !wallBlocking;
+      // Wall blocks x < 2.6 at z = -10, open for x >= 2.6
+      if (Math.abs(to.z + 10) < 2) return to.x >= 2.6;
+      return true;
+    },
+  });
+
+  const vis1 = computeSideVisibleEnemies(room, 'CT', 2000);
+  assert.equal(vis1.has('tBehind'), true, 'clear-LOS enemy behind observer remains visible for instant 180 flicks');
+  assert.equal(vis1.has('tPeeker'), true, 'moving enemy peeking corner becomes visible early via velocity lookahead');
+
+  // Block LOS to tBehind: must remain visible during 300ms sticky grace window, then cull after grace expires.
+  wallBlocking = true;
+  assert.equal(computeSideVisibleEnemies(room, 'CT', 2000 + VISIBILITY_GRACE_MS - 10).has('tBehind'), true);
+  assert.equal(computeSideVisibleEnemies(room, 'CT', 2000 + VISIBILITY_GRACE_MS + 50).has('tBehind'), false);
+
+  // Interpolation must snap instantly on reappear (never lerp from y = -9999).
+  const hiddenPose = maskHiddenEnemy(tBehind);
+  const shownPose = { ...tBehind, visible: true };
+  const mid = interpolatePlayer(hiddenPose, shownPose, 0.5);
+  assert.equal(mid.y, 0);
+  assert.equal(mid.z, 10);
+
+  // AimAssist must ignore hidden placeholders.
+  const assist = new AimAssist();
+  const out = assist.step({
+    now: 2500, dt: 0.016, yaw: 0, pitch: 0, origin: { x: 0, y: 1.62, z: 0 },
+    self: ct, players: [hiddenPose], weapon: { slot: 1, zoomStyle: 'none' },
+    active: true, intent: true, snapshotAge: 10, visible: () => true,
+  });
+  assert.deepEqual(out, { yaw: 0, pitch: 0 });
+
+  // Death camera falls back cleanly to killerOrigin when killer is masked.
+  const mv = new MatchView();
+  const deadSelf = { ...ct, alive: false };
+  mv.update(deadSelf, {
+    mode: 'defuse',
+    round: { number: 1, phase: 'live' },
+    players: [deadSelf, hiddenPose],
+    events: [{ type: 'kill', victimId: 'ct1', killerId: 'tBehind', killerOrigin: { x: 0, y: 0, z: 10 } }],
+  }, 3000);
+  const cam = mv.deathCamera(3850);
+  assert.ok(Number.isFinite(cam.yaw) && Number.isFinite(cam.pitch));
+  assert.ok(Math.abs(Math.abs(cam.yaw) - Math.PI) < 0.05, 'death camera turns toward killerOrigin at +Z');
+});
+
+test('anti-cheat catches exact Attachment-1 compensateMove continuous silent aim and triggers kick + temp ban', () => {
+  const events = [];
+  let kickedInfo = null;
+  const ac = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'soft', emitEvent: (ev) => events.push(ev) });
+  const player = makePlayer('cheater1', 'CT', { x: 0, y: 0, z: 0 });
+  ac.startSession({
+    playerId: player.id,
+    uid: 'uid_cheater_1',
+    ipHash: 'aabbccddeeff',
+    name: 'CheatTest',
+    room: 'AC01',
+    mode: 'defuse',
+    touchMode: false,
+    onKick: (info) => { kickedInfo = info; },
+  });
+
+  // Replay Attachment 1 lines 258-270 exact compensateMove rotation across 9 ticks while holding W (f=1, r=0).
+  const camYaw = 0.0;
+  const targetYaws = [0.0, 0.28, -0.15, 0.42, 0.05, 0.35, -0.22, 0.48, 0.10, 0.40];
+  let now = 10000;
+  for (let i = 0; i < targetYaws.length; i++) {
+    const newYaw = targetYaws[i];
+    const dlt = camYaw - newYaw;
+    const nf = Math.round((1 * Math.cos(dlt) + 0 * Math.sin(dlt)) * 1e3) / 1e3;
+    const nr = Math.round((-1 * Math.sin(dlt) + 0 * Math.cos(dlt)) * 1e3) / 1e3;
+    ac.onInput(player, { seq: i + 1, forward: nf, right: nr, yaw: newYaw, pitch: 0.02, fire: false, moves: [] }, null, now);
+    now += 33;
+  }
+
+  assert.ok(events.some((e) => e.rule === 'MOVE_COMPENSATION_CHEAT'), 'MOVE_COMPENSATION_CHEAT must trigger');
+  assert.ok(kickedInfo !== null, 'repeated deterministic cheat triggers auto-kick in soft mode');
+  const ban = ac.checkBan({ uid: 'uid_cheater_1', ipHash: 'aabbccddeeff', now });
+  assert.equal(ban.banned, true, 'kicked cheater receives temp ban');
+});
+
+test('anti-cheat catches pSilent V-spike and unsynced shot/move desync, while producing ZERO strikes on legit flicks & mobile touch', () => {
+  const events = [];
+  const ac = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'soft', emitEvent: (ev) => events.push(ev) });
+  const legit = makePlayer('legit1', 'CT');
+  const mobile = makePlayer('mobile1', 'CT');
+  const psilent = makePlayer('psilent1', 'T');
+  ac.startSession({ playerId: legit.id, uid: 'u_legit', ipHash: '111111111111', name: 'LegitPro', room: 'R1' });
+  ac.startSession({ playerId: mobile.id, uid: 'u_mob', ipHash: '222222222222', name: 'MobilePro', room: 'R1', touchMode: true });
+  ac.startSession({ playerId: psilent.id, uid: 'u_psi', ipHash: '333333333333', name: 'SilentGuy', room: 'R1' });
+
+  // 1. Legit pro: discrete WASD strafe + fast 35-deg flick shot that STAYS on target.
+  let t = 20000;
+  for (let i = 0; i < 6; i++) {
+    ac.onInput(legit, { seq: i + 1, forward: 1, right: i % 2 ? 1 : 0, yaw: 0.0 + i * 0.02, pitch: 0, fire: false, moves: [] }, null, t);
+    t += 33;
+  }
+  const flickYaw = 0.72; // ~35 deg flick
+  const flickRes = ac.evaluateShot(legit, { yaw: flickYaw, pitch: 0.05, moves: [{ yaw: flickYaw, pitch: 0.05 }] }, null, t);
+  assert.equal(flickRes.allow, true);
+  // Stays near flickYaw after firing (human follow-through).
+  for (let i = 0; i < 5; i++) {
+    t += 33;
+    ac.onInput(legit, { seq: 10 + i, forward: 0, right: 0, yaw: flickYaw + i * 0.01, pitch: 0.05, fire: false, moves: [] }, null, t);
+  }
+  assert.equal(ac.getSession(legit.id).risk, 0, 'legit fast flick must incur 0 risk');
+
+  // 2. Mobile touch player: smooth analog joystick with independent camera panning
+  //    AND 4-finger corner steering (counter-rotating left thumb smoothly while panning ~6 deg/tick).
+  let tm = 20000;
+  for (let i = 0; i < 20; i++) {
+    const yaw = i * 0.105; // ~6 deg/tick smooth corner turn
+    ac.onInput(mobile, {
+      seq: i + 1,
+      forward: Number(Math.cos(-yaw).toFixed(3)),
+      right: Number((-Math.sin(-yaw)).toFixed(3)),
+      yaw,
+      pitch: 0,
+      fire: false,
+      moves: [],
+    }, null, tm);
+    tm += 33;
+  }
+  assert.equal(ac.getSession(mobile.id).risk, 0, 'mobile 4-finger smooth corner steering must incur 0 risk');
+
+  // 3. Lone between-rAF 20-deg revolver flick must NOT be false-rejected;
+  //    repeated unsynced silent aim (2nd shot) or extreme >= 28 deg single jump IS neutralized.
+  const loneFlick = ac.evaluateShot(legit, { yaw: 0.35, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, t + 500);
+  assert.equal(loneFlick.allow, true, 'lone 20-deg between-frame revolver flick must never be rejected');
+  const desync1 = ac.evaluateShot(psilent, { yaw: 0.35, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, t);
+  assert.equal(desync1.allow, true);
+  const desync2 = ac.evaluateShot(psilent, { yaw: 0.35, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, t + 200);
+  assert.equal(desync2.allow, false);
+  assert.equal(desync2.reason, 'ac_desync');
+  const extremeDesync = ac.evaluateShot(psilent, { yaw: 0.55, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, t + 400);
+  assert.equal(extremeDesync.allow, false);
+  assert.equal(extremeDesync.reason, 'ac_desync');
+
+  // 4. Pure pSilent V-spike: baseline 0.0 -> fire at 0.35 (20 deg) -> snap back to 0.005 33ms later.
+  let tp = 30000;
+  for (let i = 0; i < 4; i++) {
+    ac.onInput(psilent, { seq: i + 1, forward: 0, right: 0, yaw: 0.0, pitch: 0.0, fire: false, moves: [] }, null, tp);
+    tp += 33;
+  }
+  ac.evaluateShot(psilent, { yaw: 0.35, pitch: 0.02, moves: [{ yaw: 0.35, pitch: 0.02 }] }, null, tp);
+  ac.onInput(psilent, { seq: 10, forward: 0, right: 0, yaw: 0.35, pitch: 0.02, fire: true, moves: [] }, null, tp);
+  tp += 33;
+  ac.onInput(psilent, { seq: 11, forward: 0, right: 0, yaw: 0.005, pitch: 0.0, fire: false, moves: [] }, null, tp);
+  assert.ok(events.some((e) => e.rule === 'PSILENT_VSPIKE'), 'pSilent V-spike must trigger');
+});
+
+test('dynamic RTT backtrack clamp stops 200ms spoofing on low-ping players and shot flood rejects forged shotId jumps', () => {
+  const ac = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'soft' });
+  ac.startSession({ playerId: 'p1', uid: 'u1', ipHash: 'aaaaaaaaaaaa', name: 'LowPing', room: 'BT1' });
+  const max25 = ac.maxAllowedRewindMsFor('p1', 25, 200, 80);
+  const max160 = ac.maxAllowedRewindMsFor('p1', 160, 200, 80);
+  assert.equal(max25, 138); // 12.5 + 80 + 45 = 138ms (generous for 25ms ping, cuts 200ms spoof)
+  assert.equal(max160, 200); // high-ping players keep full 200ms lag compensation
+
+  const player = makePlayer('p1', 'CT', { lastShotId: 10 });
+  assert.equal(ac.checkShotRateAndJump(player, { shotId: 11 }, 1000).allow, true);
+  assert.equal(ac.checkShotRateAndJump(player, { shotId: 5000 }, 1033).allow, false);
+});
+
+test('binary input envelope completely bypasses Attachment-1 JSON.stringify and string WebSocket hooks', () => {
+  const keyHex = randomBytes(16).toString('hex');
+  const keyBytes = hexToKeyBytes(keyHex);
+  const origStringify = JSON.stringify;
+  let stringifySawInput = 0;
+
+  // Install Attachment-1's exact hookStringify monkey-patch.
+  const hooked = function (value, replacer, space) {
+    if (value && typeof value === 'object' && value.type === 'input') stringifySawInput++;
+    return origStringify.call(JSON, value, replacer, space);
+  };
+  hooked.__csHook = true;
+  JSON.stringify = hooked;
+  try {
+    const integrity = createClientIntegrity();
+    const payload = {
+      type: 'input',
+      seq: 42,
+      forward: 1,
+      right: 0,
+      yaw: 1.2345,
+      pitch: -0.1234,
+      fire: true,
+      shotId: 7,
+      viewTime: 1700000000000,
+      moves: [{ id: 101, lifeId: 1, forward: 1, right: 0, yaw: 1.2345, pitch: -0.1234, speedScale: 1 }],
+    };
+    const wire = integrity.encodeProtectedInput(payload, keyBytes);
+    assert.equal(stringifySawInput, 0, 'JSON.stringify hook must see 0 input packets');
+    assert.ok(wire instanceof Uint8Array, 'wire payload is binary Uint8Array (bypasses string WebSocket hook)');
+    assert.equal(isInputEnvelope(wire), true);
+    assert.equal(Buffer.from(wire).toString('utf8').includes('"input"'), false, 'payload is masked on the wire');
+
+    const decoded = decodeInputEnvelope(wire, keyBytes);
+    assert.deepEqual(decoded, payload);
+    assert.ok((integrity.detectMask() & CLIENT_AC_FLAGS.STRINGIFY_HOOKED) !== 0, 'tampered JSON.stringify is detected');
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});
+
+test('GameControls rejects synthetic isTrusted=false input events while keeping real & unit events working', () => {
+  const listeners = new Map();
+  const fakeTarget = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+  };
+  let untrustedHits = 0;
+  let actions = [];
+  const controls = new GameControls({
+    target: fakeTarget,
+    storage: null,
+    enabled: () => true,
+    onAction: (action, detail) => actions.push({ action, pressed: detail.pressed }),
+    onUntrusted: () => { untrustedHits++; },
+    requireTrusted: true,
+  });
+
+  // Synthetic untrusted fire click & keydown must be blocked.
+  listeners.get('mousedown')({ button: 0, isTrusted: false, preventDefault() {} });
+  listeners.get('keydown')({ code: 'KeyW', isTrusted: false, preventDefault() {} });
+  listeners.get('wheel')({ deltaY: -100, isTrusted: false, preventDefault() {} });
+  assert.equal(actions.length, 0);
+  assert.equal(untrustedHits, 3);
+
+  // Trusted hardware click must work normally.
+  listeners.get('mousedown')({ button: 0, isTrusted: true, preventDefault() {} });
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'fire');
+  controls.destroy();
+});
+
+test('real Dust2 collision benchmark: 5v5 visibility culling stays well under 1.5ms per snapshot', async () => {
+  const source = await readFile(path.join(ROOT, 'public/assets/map/collision.json'), 'utf8');
+  const { positions } = JSON.parse(source);
+  const materials = await readFile(path.join(ROOT, 'public/assets/map/penetration-materials.u8'));
+  initPhysics(positions, new Uint8Array(materials));
+
+  const room = new GameRoom('BENCH', { mode: 'defuse', bots: 9, clock: () => 50000 });
+  room.addHuman({ readyState: 1, send() {}, close() {} }, { name: 'BenchHuman', team: 'CT' });
+  room.ensureBots();
+  assert.equal(room.players.size, 10, 'benchmark must run with a full 5v5 (10 players) room');
+  room.round.phase = 'live';
+  // Give all 10 players realistic running velocities so lookahead probes execute too.
+  for (const p of room.players.values()) {
+    p.alive = true;
+    p.vx = 3.2;
+    p.vz = -1.8;
+  }
+
+  // Warmup
+  for (let i = 0; i < 10; i++) {
+    computeSideVisibleEnemies(room, 'CT', 50000 + i * 67);
+    computeSideVisibleEnemies(room, 'T', 50000 + i * 67);
+  }
+
+  const iters = 100;
+  const players = [...room.players.values()];
+  const origins = players.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+  const start = performance.now();
+  let totalVisibleCt = 0;
+  for (let i = 0; i < iters; i++) {
+    const t = 60000 + i * 67;
+    // Simulate realistic continuous movement (oscillating 2.5m sprint paths) so memoization is truly exercised.
+    for (let j = 0; j < players.length; j++) {
+      players[j].x = origins[j].x + Math.sin(i * 0.14 + j) * 2.5;
+      players[j].z = origins[j].z + Math.cos(i * 0.14 + j) * 2.5;
+    }
+    totalVisibleCt += computeSideVisibleEnemies(room, 'CT', t).size;
+    computeSideVisibleEnemies(room, 'T', t);
+  }
+  const avgMs = (performance.now() - start) / iters;
+  assert.ok(avgMs < 1.5, `expected < 1.5ms per full 5v5 two-team moving snapshot, got ${avgMs.toFixed(3)}ms`);
+  console.log(`[bench] Dust2 5v5 (10 living sprinting players) two-team visibility culling avg: ${avgMs.toFixed(3)} ms / snapshot (CT sees avg ${(totalVisibleCt / iters).toFixed(1)}/5 enemies)`);
+});
+
+test('live WebSocket server enforces visibility culling, binary input envelope, and anti-cheat kick + temp ban end-to-end', async () => {
+  const srv = await startGameServer({ port: 0, host: '127.0.0.1' });
+  const wsUrl = `ws://127.0.0.1:${srv.port}/ws`;
+
+  const connectClient = (joinMsg) => new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const messages = [];
+    let welcome = null;
+    ws.on('error', reject);
+    ws.on('open', () => ws.send(JSON.stringify(joinMsg)));
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      messages.push(msg);
+      if (msg.type === 'welcome') {
+        welcome = msg;
+        resolve({ ws, welcome, messages });
+      } else if (msg.type === 'error' && !welcome) {
+        resolve({ ws, error: msg, messages });
+      }
+    });
+  });
+
+  try {
+    // Join CT player in a fresh room (bots=1 so there is 1 occluded T enemy at spawn).
+    const c1 = await connectClient({
+      type: 'join',
+      name: 'LiveTester',
+      room: 'ACLIVE',
+      mode: 'defuse',
+      team: 'CT',
+      bots: 1,
+      playerUid: 'uid_live_ac_1',
+      snapshotDelta: 1,
+      ackDelta: 1,
+    });
+    assert.ok(c1.welcome, 'client joined live server');
+    assert.ok(typeof c1.welcome.inputKey === 'string' && c1.welcome.inputKey.length === 32, 'welcome issues per-session inputKey');
+
+    // Wait briefly for initial snapshot.
+    await new Promise((r) => setTimeout(r, 120));
+    const snap = c1.messages.find((m) => m.type === 'snapshot');
+    assert.ok(snap, 'received initial snapshot');
+    const enemy = snap.players.find((p) => p.team === 'T');
+    assert.ok(enemy, 'enemy slot preserved in snapshot');
+    assert.equal(enemy.visible, false, 'occluded enemy at T spawn is masked for CT');
+    assert.equal(enemy.y, HIDDEN_Y, 'occluded enemy has sentinel hidden coordinate');
+    assert.equal(snap.bomb.carrierId, null, 'carried bomb is masked for CT');
+
+    // Send a legitimate binary-envelope input frame; server must decode & accept without error.
+    const keyBytes = hexToKeyBytes(c1.welcome.inputKey);
+    const wire = encodeInputEnvelope({
+      type: 'input',
+      seq: 1,
+      forward: 1,
+      right: 0,
+      yaw: 0.25,
+      pitch: 0,
+      slot: 1,
+      ackSid: snap.sid || 1,
+    }, keyBytes);
+    c1.ws.send(wire);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(c1.messages.some((m) => m.type === 'error' && m.code === 'BAD_MESSAGE'), false, 'binary input envelope decoded cleanly by server');
+
+    // Join a second client who replays Attachment-1 compensateMove -> gets kicked + banned.
+    const cheater = await connectClient({
+      type: 'join',
+      name: 'CheatBot',
+      room: 'ACLIVE',
+      mode: 'defuse',
+      team: 'T',
+      playerUid: 'uid_live_cheater',
+      snapshotDelta: 1,
+      ackDelta: 1,
+    });
+    assert.ok(cheater.welcome, 'cheater joined');
+    const cheaterClosed = new Promise((r) => cheater.ws.once('close', (code) => r(code)));
+    const cheaterKey = hexToKeyBytes(cheater.welcome.inputKey);
+    const yaws = [0.0, 0.30, -0.18, 0.42, 0.04, 0.38, -0.20, 0.46, 0.08, 0.41];
+    for (let i = 0; i < yaws.length; i++) {
+      const y = yaws[i];
+      const dlt = -y;
+      const pkt = {
+        type: 'input',
+        seq: i + 1,
+        forward: Math.round(Math.cos(dlt) * 1e3) / 1e3,
+        right: Math.round(-Math.sin(dlt) * 1e3) / 1e3,
+        yaw: y,
+        pitch: 0,
+        slot: 1,
+      };
+      cheater.ws.send(encodeInputEnvelope(pkt, cheaterKey));
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const closeCode = await Promise.race([cheaterClosed, new Promise((r) => setTimeout(() => r(-1), 800))]);
+    assert.equal(closeCode, 1008, 'live server kicks compensateMove cheater with WS 1008');
+    assert.ok(cheater.messages.some((m) => m.type === 'error' && m.code === 'ANTICHEAT_KICK'), 'cheater receives ANTICHEAT_KICK error');
+
+    // Immediate rejoin with same UID must be blocked with ANTICHEAT_BANNED.
+    const rejoin = await connectClient({
+      type: 'join',
+      name: 'CheatBot',
+      room: 'ACLIVE',
+      mode: 'defuse',
+      team: 'T',
+      playerUid: 'uid_live_cheater',
+    });
+    assert.equal(rejoin.error?.code, 'ANTICHEAT_BANNED', 'banned cheater cannot immediately rejoin');
+    rejoin.ws.close();
+
+    // Verify /health exposes antiCheat summary with recorded kick & ban block.
+    const health = await fetch(`http://127.0.0.1:${srv.port}/health`).then((r) => r.json());
+    assert.equal(health.antiCheat.counters.kicks, 1);
+    assert.equal(health.antiCheat.counters.bansBlockedJoin, 1);
+
+    c1.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('authoritative footsteps emit for running/landing, stay silent for walk/crouch, and filter out-of-range enemy steps', () => {
+  let now = 10000;
+  const emitted = [];
+  const ct = makePlayer('ct1', 'CT', { x: 0, y: 0, z: 0 });
+  const tNear = makePlayer('tNear', 'T', { x: 10, y: 0, z: 0, vx: 5, vz: 0 });
+  const tFar = makePlayer('tFar', 'T', { x: 60, y: 0, z: 0, vx: 5, vz: 0 });
+  const room = {
+    clock: () => now,
+    round: { phase: 'live' },
+    players: new Map([['ct1', ct], ['tNear', tNear], ['tFar', tFar]]),
+    emit: (type, fields) => emitted.push({ type, ...fields }),
+  };
+
+  // Prime acousticState
+  movementNoise(room, tNear, { walk: false });
+  movementNoise(room, tFar, { walk: false });
+  now += 250;
+  // Running step > 1.65m emits quantized footstep
+  tNear.x += 1.0; movementNoise(room, tNear, { walk: false });
+  now += 150;
+  tNear.x += 0.8; movementNoise(room, tNear, { walk: false });
+  tFar.x += 1.0; movementNoise(room, tFar, { walk: false });
+  now += 150;
+  tFar.x += 0.8; movementNoise(room, tFar, { walk: false });
+
+  assert.ok(emitted.some((e) => e.type === 'footstep' && e.playerId === 'tNear'), 'running player emits footstep event');
+  assert.ok(emitted.some((e) => e.type === 'footstep' && e.playerId === 'tFar'), 'far running player emits footstep event internally');
+
+  // Shift-walk & crouch must stay completely silent
+  const countBeforeQuiet = emitted.length;
+  now += 300;
+  tNear.x += 1.0; movementNoise(room, tNear, { walk: true });
+  now += 300;
+  tNear.x += 1.0; tNear.crouch = true; movementNoise(room, tNear, { walk: false });
+  assert.equal(emitted.length, countBeforeQuiet, 'Shift-walk and crouch emit zero footsteps');
+
+  // snapshotForSide must deliver nearby enemy footstep (tagged occluded when hidden) and DROP >24m far enemy footstep
+  const snap = {
+    type: 'snapshot',
+    room: 'STEP',
+    time: now,
+    mode: 'defuse',
+    radarBySide: { CT: [], T: [] },
+    ctSpottedBomb: false,
+    bomb: { state: 'none', x: 0, y: 0, z: 0 },
+    events: emitted,
+    weaponRequests: [],
+    players: [ct, tNear, tFar],
+  };
+  const ctView = snapshotForSide(snap, 'CT', { visibleEnemyIds: new Set(), maskEnemy: maskHiddenEnemy });
+  const nearEv = ctView.events.find((e) => e.type === 'footstep' && e.playerId === 'tNear');
+  const farEv = ctView.events.find((e) => e.type === 'footstep' && e.playerId === 'tFar');
+  assert.ok(nearEv, 'CT hears nearby enemy footstep behind wall');
+  assert.equal(nearEv.occluded, true, 'occluded enemy footstep is tagged for muffled playback');
+  assert.equal(farEv, undefined, 'across-map enemy footstep (>24m) is stripped to prevent wallhack leak');
+});
+
+test('full-speed legit human stress session (sprint + bhop + 180 flicks + full-auto spray + Shift walk) incurs ZERO false anti-cheat strikes and emits teammate footsteps', async () => {
+  const srv = await startGameServer({ port: 0, host: '127.0.0.1' });
+  const wsUrl = `ws://127.0.0.1:${srv.port}/ws`;
+
+  const connect = (joinMsg) => new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const messages = [];
+    ws.on('error', reject);
+    ws.on('open', () => ws.send(JSON.stringify(joinMsg)));
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      messages.push(msg);
+      if (msg.type === 'welcome') resolve({ ws, welcome: msg, messages });
+    });
+  });
+
+  try {
+    const p1 = await connect({
+      type: 'join', name: 'ProRunner', room: 'STRESS1', mode: 'deathmatch', team: 'CT', bots: 0,
+      playerUid: 'uid_stress_legit_1', snapshotDelta: 1, ackDelta: 1, movementProtocol: 1, shotProtocol: 1,
+    });
+    const p2 = await connect({
+      type: 'join', name: 'MateListener', room: 'STRESS1', mode: 'deathmatch', team: 'CT', bots: 0,
+      playerUid: 'uid_stress_legit_2', snapshotDelta: 1, ackDelta: 1, movementProtocol: 1, shotProtocol: 1,
+    });
+    const room = srv.rooms.get('STRESS1');
+    const runner = room.players.get(p1.welcome.id);
+    const mate = room.players.get(p2.welcome.id);
+    // Stand mate 4m away from runner so teammate footsteps are clearly audible.
+    mate.x = runner.x + 3.5; mate.y = runner.y; mate.z = runner.z;
+    const key1 = hexToKeyBytes(p1.welcome.inputKey);
+
+    let seq = 0, moveId = 0, shotId = 0, yaw = 0;
+    const startX = runner.x, startZ = runner.z;
+    // Run 35 live 30Hz ticks (~1.1s): sprinting, jumping, rapid 90/180 flicks, and firing 8 rapid AK shots.
+    for (let i = 0; i < 35; i++) {
+      seq++;
+      if (i === 10) yaw += Math.PI * 0.5; // 90 deg flick
+      else if (i === 20) yaw -= Math.PI; // 180 deg flick
+      else yaw += 0.04;
+      const firing = i >= 12 && i % 3 === 0 && i <= 30;
+      const thisShot = firing ? ++shotId : 0;
+      const m1 = { id: ++moveId, lifeId: runner.lifeId, forward: 1, right: i % 4 === 0 ? 1 : 0, yaw, pitch: 0, speedScale: 1, jump: i === 6, jumpId: i === 6 ? 1 : 0 };
+      const m2 = { id: ++moveId, lifeId: runner.lifeId, forward: 1, right: 0, yaw, pitch: 0, speedScale: 1 };
+      const pkt = {
+        type: 'input',
+        seq,
+        forward: 1,
+        right: 0,
+        yaw,
+        pitch: 0,
+        slot: 1,
+        fire: firing,
+        ...(thisShot ? { shotId: thisShot, shotWeapon: runner.weapon } : {}),
+        viewTime: Date.now() - 90,
+        moves: [m1, m2],
+        moveId,
+      };
+      p1.ws.send(encodeInputEnvelope(pkt, key1));
+      await new Promise((r) => setTimeout(r, 32));
+    }
+    await new Promise((r) => setTimeout(r, 120));
+
+    const movedDist = Math.hypot(runner.x - startX, runner.z - startZ);
+    assert.ok(movedDist > 2.0, `runner moved ${movedDist.toFixed(2)}m via binary input envelope`);
+    assert.equal(p1.messages.some((m) => m.type === 'error'), false, 'zero errors on legit full-speed play');
+    const mateFootsteps = p2.messages.flatMap((m) => m.events || []).filter((e) => e.type === 'footstep' && e.playerId === p1.welcome.id);
+    assert.ok(mateFootsteps.length >= 1, `teammate received ${mateFootsteps.length} live footstep event(s) from running partner`);
+
+    const health = await fetch(`http://127.0.0.1:${srv.port}/health`).then((r) => r.json());
+    assert.equal(health.antiCheat.counters.strikes, 0, 'ZERO false anti-cheat strikes on full-speed legit play');
+    assert.equal(health.antiCheat.counters.shotsNeutralized, 0, 'ZERO legit shots neutralized');
+    assert.equal(health.antiCheat.counters.kicks, 0, 'ZERO false kicks');
+
+    p1.ws.close();
+    p2.ws.close();
+  } finally {
+    await srv.close();
+  }
+});

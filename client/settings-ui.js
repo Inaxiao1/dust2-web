@@ -1,16 +1,16 @@
 import {mobileDevice} from './device-profile.js';
-import { DEFAULT_CROSSHAIR, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
+import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
 import { VISUAL_STYLE_PRESETS, normalizeVisualStyle } from './arena-look-presets.js';
 import { preferences } from './persistence.js';
 
 const SENS_PRESETS = [
-  { value: 0.8, label: '0.80', tag: '低敏' },
-  { value: 1.6, label: '1.60', tag: '经典' },
-  { value: 3.2, label: '3.20', tag: '偏快' },
-  { value: 6.0, label: '6.00', tag: '高敏' },
-  { value: 12.0, label: '12.0', tag: '极速' },
-  { value: 25.0, label: '25.0', tag: '触控板' },
+  { value: 1.6, label: '1.60', tag: '低敏' },
+  { value: 4.0, label: '4.00', tag: '偏稳' },
+  { value: 8.0, label: '8.00', tag: '默认' },
+  { value: 12.0, label: '12.0', tag: '偏快' },
+  { value: 18.0, label: '18.0', tag: '高敏' },
+  { value: 28.0, label: '28.0', tag: '触控板' },
 ];
 
 const ZOOM_PRESETS = [
@@ -320,7 +320,7 @@ export function mountSettings({
 
   function syncMouse() {
     const s = getSettings();
-    const sens = Number(s.sensitivity) || 1;
+    const sens = Number(s.sensitivity) || DEFAULT_SENSITIVITY;
     const zoom = Number(s.zoomSensitivity) || 1;
     const sensNum = select('#cs-sensitivity'), sensRange = select('#cs-sensitivity-range');
     const zoomNum = select('#cs-zoom-sensitivity'), zoomRange = select('#cs-zoom-sensitivity-range');
@@ -380,12 +380,12 @@ export function mountSettings({
     btn.onclick = () => {
       referenceDpi = Number(btn.dataset.dpi);
       try { preferences.setItem('dust2.mouse-dpi', String(referenceDpi)); } catch {}
-      updateMouseTelemetry(Number(getSettings().sensitivity) || 1);
+      updateMouseTelemetry(Number(getSettings().sensitivity) || DEFAULT_SENSITIVITY);
     };
   });
   select('#cs-invert-y').onchange = e => onSettings({ invertY: e.target.checked });
   select('#reset-mouse').onclick = () => {
-    onSettings({ sensitivity: 1, zoomSensitivity: 1, invertY: false });
+    onSettings({ sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: 1, invertY: false });
     syncMouse();
   };
 

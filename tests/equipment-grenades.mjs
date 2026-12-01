@@ -45,6 +45,9 @@ test('team armory, armor, scopes and server-owned utilities',{timeout:20000},asy
       peer.id=(await waitFor(m=>m.type==='welcome')).id;return peer;
     }
     const owner=await connect('T'),observer=await connect('CT');
+    const liveRoom=app.rooms.get('NADEWIRE');
+    Object.assign(liveRoom.players.get(owner.id), lane.a, { vx: 0, vy: 0, vz: 0 });
+    Object.assign(liveRoom.players.get(observer.id), lane.b, { vx: 0, vy: 0, vz: 0 });
     owner.ws.send(JSON.stringify({type:'buy',weapon:'hegrenade'}));
     const purchase=await owner.waitFor(m=>m.type==='purchase');assert.equal(purchase.slot,4);
     owner.ws.send(JSON.stringify({type:'input',...input(1,{slot:4,utilityId:'hegrenade'})}));

@@ -82,6 +82,12 @@ test('skin loadouts remain cosmetic across real WebSocket joins, equips and resp
   const observer = await join({ team: 'CT', primary: 'm4a1', skins: { m4a1: 'm4a1-golden-coil', usp: 'usp-kill-confirmed' } });
   const id = owner.welcome.id, otherId = observer.welcome.id;
   const room = app.rooms.get('SKNET1'), player = room.players.get(id), target = room.players.get(otherId);
+  const visibleLane = clearLane();
+  const placeVisible = () => {
+    Object.assign(player, { x: visibleLane.a.x, y: visibleLane.a.y, z: visibleLane.a.z, vx: 0, vy: 0, vz: 0, grounded: true });
+    Object.assign(target, { x: visibleLane.b.x, y: visibleLane.b.y, z: visibleLane.b.z, vx: 0, vy: 0, vz: 0, grounded: true });
+  };
+  placeVisible();
   const weaponRules = structuredClone(WEAPONS);
 
   await t.test('join transports approved selections to the owner and another real client', async () => {
@@ -193,8 +199,8 @@ test('skin loadouts remain cosmetic across real WebSocket joins, equips and resp
     assert.equal(playerIn(dead,id).skinId,selected[playerIn(dead,id).weapon]);
     assert.ok(dead.droppedWeapons.some(item=>item.weaponId==='ak47'&&item.skinId===selected.ak47));
     assert.deepEqual(player.skins,selected);
-    const liveMark = observer.mark(); player.respawnAt = Date.now() - 1;
-    const respawned = await waitPlayer(observer, id, p => p.alive && p.deaths === deaths + 1, liveMark);
+    const liveMark = owner.mark(); player.respawnAt = Date.now() - 1;
+    const respawned = await waitPlayer(owner, id, p => p.alive && p.deaths === deaths + 1, liveMark);
     const p = playerIn(respawned, id);
     assert.equal(p.skinId, selected.ak47); assert.equal(p.weapon, 'ak47');
     assert.equal(p.ammo, WEAPONS.ak47.magazine); assert.equal(p.reserve, WEAPONS.ak47.reserve);
