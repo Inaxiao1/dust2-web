@@ -1,7 +1,5 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
 import { eyePosition } from '../shared/aim.js';
+import { createBanStore, DEFAULT_BAN_MS, formatBanRemaining } from './ban-store.js';
 
 /**
  * Pure-server authoritative anti-cheat engine.
@@ -20,8 +18,6 @@ const AIM_RING_LIMIT = 28; // ~930ms at 30 Hz
 const PENDING_SHOT_LIMIT = 6;
 const RULE_COOLDOWN_MS = 12000;
 const RISK_DECAY_PER_MIN = 2.5;
-const DEFAULT_BAN_MS = 30 * 60 * 1000;
-const ANON_IP_BAN_MS = 15 * 60 * 1000;
 
 export const CLIENT_AC_FLAGS = Object.freeze({
   STRINGIFY_HOOKED: 1 << 0,
@@ -70,14 +66,22 @@ function normalizeEnforceMode(raw) {
 
 export function createAntiCheat({
   mapId = 'de_dust2',
+  nodeId = process.env.PERF_NODE_ID || 'local',
   enforceMode = normalizeEnforceMode(process.env.PERF_AC_ENFORCE),
   emitEvent = null,
   banFile = process.env.PERF_AC_BAN_FILE || '',
+  persistBans = true,
   banDurationMs = Math.max(60000, Number(process.env.PERF_AC_BAN_MS) || DEFAULT_BAN_MS),
+  banStore: externalBanStore = null,
+  onBanIssued = null,
 } = {}) {
   const sessions = new Map(); // playerId -> state
-  const bansByUid = new Map(); // uid -> { until, reason, issuedAt }
-  const bansByIp = new Map(); // ipHash -> { until, reason, issuedAt }
+  const banStore = externalBanStore || createBanStore({
+    filePath: banFile,
+    persist: persistBans,
+    nodeId,
+    banDurationMs,
+  });
   const counters = {
     checks: 0,
     strikes: 0,
@@ -88,78 +92,45 @@ export function createAntiCheat({
     byRule: Object.create(null),
   };
 
-  if (banFile) {
-    try {
-      if (fs.existsSync(banFile)) {
-        const parsed = JSON.parse(fs.readFileSync(banFile, 'utf8'));
-        const now = Date.now();
-        for (const [k, v] of Object.entries(parsed?.uids || {})) {
-          if (v && Number(v.until) > now) bansByUid.set(k, v);
-        }
-        for (const [k, v] of Object.entries(parsed?.ips || {})) {
-          if (v && Number(v.until) > now) bansByIp.set(k, v);
-        }
-      }
-    } catch {}
-  }
-
-  let persistTimer = null;
-  function schedulePersistBans() {
-    if (!banFile || persistTimer) return;
-    persistTimer = setTimeout(async () => {
-      persistTimer = null;
-      const now = Date.now();
-      const uids = {};
-      const ips = {};
-      for (const [k, v] of bansByUid) if (v.until > now) uids[k] = v; else bansByUid.delete(k);
-      for (const [k, v] of bansByIp) if (v.until > now) ips[k] = v; else bansByIp.delete(k);
-      try {
-        await fsp.mkdir(path.dirname(path.resolve(banFile)), { recursive: true });
-        await fsp.writeFile(banFile, JSON.stringify({ updatedAt: now, uids, ips }, null, 2));
-      } catch {}
-    }, 500);
-    persistTimer.unref?.();
-  }
-
-  function pruneExpiredBans(now = Date.now()) {
-    for (const [k, v] of bansByUid) if (v.until <= now) bansByUid.delete(k);
-    for (const [k, v] of bansByIp) if (v.until <= now) bansByIp.delete(k);
-  }
-
-  function checkBan({ uid = null, ipHash = null, now = Date.now() } = {}) {
+  function checkBan({ uid = null, ipHash = null, rawIp = null, now = Date.now() } = {}) {
     if (enforceMode === 'off' || enforceMode === 'shadow') return { banned: false };
-    pruneExpiredBans(now);
-    const cleanUid = typeof uid === 'string' && uid && uid !== 'anon' ? uid : null;
-    if (cleanUid) {
-      const rec = bansByUid.get(cleanUid);
-      if (rec && rec.until > now) {
-        counters.bansBlockedJoin++;
-        return { banned: true, until: rec.until, remainingSec: Math.ceil((rec.until - now) / 1000), reason: rec.reason };
-      }
-    }
-    const cleanIp = typeof ipHash === 'string' && ipHash ? ipHash : null;
-    if (cleanIp) {
-      const rec = bansByIp.get(cleanIp);
-      if (rec && rec.until > now) {
-        counters.bansBlockedJoin++;
-        return { banned: true, until: rec.until, remainingSec: Math.ceil((rec.until - now) / 1000), reason: rec.reason };
-      }
-    }
-    return { banned: false };
+    const res = banStore.checkBan({ uid, ipHash, rawIp, now });
+    if (res.banned) counters.bansBlockedJoin++;
+    return res;
   }
 
-  function issueTempBan({ uid = null, ipHash = null, reason = 'ANTICHEAT', durationMs = banDurationMs, now = Date.now() } = {}) {
-    const cleanUid = typeof uid === 'string' && uid && uid !== 'anon' ? uid : null;
-    const cleanIp = typeof ipHash === 'string' && ipHash ? ipHash : null;
-    const rec = { until: now + durationMs, reason, issuedAt: now };
-    if (cleanUid) {
-      bansByUid.set(cleanUid, rec);
-    } else if (cleanIp) {
-      // For anonymous users without a stable UID, apply a shorter IP ban to reduce shared-NAT impact.
-      bansByIp.set(cleanIp, { until: now + Math.min(durationMs, ANON_IP_BAN_MS), reason, issuedAt: now });
+  function issueTempBan({ uid = null, ipHash = null, rawIp = null, reason = 'ANTICHEAT', durationMs = null, nm = '', banIp = null, now = Date.now() } = {}) {
+    const res = banStore.recordBan({
+      uid,
+      ipHash,
+      rawIp,
+      reason,
+      durationMs,
+      node: nodeId,
+      nm,
+      banIp,
+      now,
+    });
+    if (res.changed) {
+      counters.bansIssued++;
+      try {
+        onBanIssued?.({
+          uid,
+          ipHash: ipHash || (rawIp ? banStore.hashIp(rawIp) : ''),
+          reason,
+          durationMs: res.uidRecord ? Math.max(60000, res.uidRecord.until - now) : (res.ipRecord ? Math.max(60000, res.ipRecord.until - now) : banStore.baseBanMs),
+          nm,
+          offenses: res.uidRecord?.offenses || res.ipRecord?.offenses || 1,
+          banIp: Boolean(res.ipRecord),
+          node: nodeId,
+        });
+      } catch {}
     }
-    counters.bansIssued++;
-    schedulePersistBans();
+    return res;
+  }
+
+  function mergeBans(snapshot, now = Date.now()) {
+    return banStore.mergeSnapshot(snapshot, now);
   }
 
   function decayRisk(s, now) {
@@ -215,7 +186,15 @@ export function createAntiCheat({
 
     s.kicked = true;
     counters.kicks++;
-    issueTempBan({ uid: s.uid, ipHash: s.ipHash, reason: triggerRule, now });
+    const banRes = issueTempBan({
+      uid: s.uid,
+      ipHash: s.banIpHash || s.ipHash,
+      reason: triggerRule,
+      nm: s.name,
+      now,
+    });
+    const activeRec = banRes?.uidRecord || banRes?.ipRecord;
+    const remainingSec = activeRec ? Math.max(60, Math.ceil((activeRec.until - now) / 1000)) : Math.ceil(banStore.baseBanMs / 1000);
     emitEvent?.({
       t: Math.floor(now / 1000),
       k: 'ac',
@@ -227,19 +206,31 @@ export function createAntiCheat({
       uid: s.uid || 'anon',
       iph: s.ipHash,
       nm: s.name,
-      val: { trigger: triggerRule, risk: Math.round(s.risk), det: s.deterministicHits, rules: [...s.highRules] },
+      val: {
+        trigger: triggerRule,
+        risk: Math.round(s.risk),
+        det: s.deterministicHits,
+        rules: [...s.highRules],
+        banDays: Math.round((remainingSec / 86400) * 10) / 10,
+        ipBanned: Boolean(banRes?.ipRecord),
+      },
     });
     try {
-      s.onKick?.({ reason: triggerRule, risk: Math.round(s.risk), message: '检测到异常操作行为，当前连接已断开。' });
+      s.onKick?.({
+        reason: triggerRule,
+        risk: Math.round(s.risk),
+        message: `检测到异常作弊行为，当前账号已断开并封禁（${formatBanRemaining(remainingSec)}）。`,
+      });
     } catch {}
   }
 
-  function startSession({ playerId, uid = null, ipHash = '', name = 'Player', room = '', mode = 'defuse', touchMode = false, onKick = null }) {
+  function startSession({ playerId, uid = null, ipHash = '', banIpHash = '', name = 'Player', room = '', mode = 'defuse', touchMode = false, onKick = null }) {
     const now = Date.now();
     const s = {
       playerId,
       uid: uid || null,
       ipHash: String(ipHash || ''),
+      banIpHash: String(banIpHash || ''),
       name: String(name || 'Player').slice(0, 20),
       room: String(room || ''),
       mode: String(mode || 'defuse'),
@@ -256,6 +247,8 @@ export function createAntiCheat({
       aimRing: [],
       prevMove: null,
       analogIdleFrames: 0,
+      lastInputAt: 0,
+      resumeGraceUntil: 0,
       moveCompHits: [],
       desyncHits: [],
       pendingShots: [],
@@ -305,6 +298,8 @@ export function createAntiCheat({
   function observeViewTime(playerId, { viewTime, receivedAt, maxAllowedRewindMs }, now = Date.now()) {
     const s = sessions.get(playerId);
     if (!s || !Number.isFinite(viewTime) || !Number.isFinite(receivedAt)) return;
+    // Skip logging stale viewTime right after a >1s alt-tab / lag stall (shotTargets still clamps safely).
+    if (now < s.resumeGraceUntil) return;
     const requestedRewind = receivedAt - viewTime;
     // shotTargets() already strictly clamps viewTime to maxAllowedRewindMs, neutralizing
     // backtrack exploits without penalizing normal 60-300ms RTT/FPS jitter. Only flag
@@ -399,6 +394,10 @@ export function createAntiCheat({
     const s = sessions.get(player.id);
     if (!s) return;
     counters.checks++;
+    if (s.lastInputAt > 0 && now - s.lastInputAt > 1000) {
+      s.resumeGraceUntil = now + 1500;
+    }
+    s.lastInputAt = now;
 
     const lastMove = input.moves?.length ? input.moves[input.moves.length - 1] : null;
     const sample = {
@@ -506,8 +505,10 @@ export function createAntiCheat({
     s.lastShotAt = shotAt;
 
     // 1. Check top-level shot aim vs bundled movement command aim (catches unsynced silent aim).
-    //    Require either extreme single-frame jump (>= 28 deg) or repeated (>= 2 in 6s) >= 14 deg desync
-    //    so a lone between-rAF mouse flick on revolver altFire can never suffer a false rejection.
+    //    - Lone 14..27.9 deg between-rAF flick is tolerated (never false-rejects revolver altFire).
+    //    - Repeated (>= 2 in 6s) >= 14 deg OR single >= 28 deg neutralizes the shot.
+    //    - Single >= 35 deg is physically impossible in one 16-33ms frame -> deterministic strike
+    //      (2 occurrences anywhere in a session -> instant kick + 7-day cluster ban).
     if (input.moves?.length) {
       const lastMove = input.moves[input.moves.length - 1];
       const desyncDeg = angleDeltaDeg(input.yaw, input.pitch, lastMove.yaw, lastMove.pitch);
@@ -516,12 +517,16 @@ export function createAntiCheat({
         while (s.desyncHits.length && now - s.desyncHits[0] > 6000) s.desyncHits.shift();
         const repeated = s.desyncHits.length >= 2;
         const extreme = desyncDeg >= 28;
+        const severe = desyncDeg >= 35;
         if (repeated || extreme) {
-          addStrike(s, 'SILENT_AIM_DESYNC', 38, 2, {
+          addStrike(s, 'SILENT_AIM_DESYNC', severe ? 50 : 38, 2, {
             desyncDeg: Number(desyncDeg.toFixed(1)),
             hits6s: s.desyncHits.length,
             wpn: player.weapon,
-          }, now, { deterministic: repeated && desyncDeg >= 18 });
+          }, now, {
+            deterministic: severe || (repeated && desyncDeg >= 18),
+            bypassCooldown: severe,
+          });
           if ((repeated || extreme) && (enforceMode === 'soft' || enforceMode === 'strict')) {
             counters.shotsNeutralized++;
             return { allow: false, reason: 'ac_desync' };
@@ -572,20 +577,20 @@ export function createAntiCheat({
         const victimSpeed = Math.hypot(victim.vx || 0, victim.vz || 0);
         if (dist >= 6 && victimSpeed >= 1.5) {
           const headErr = aimErrorToHeadDeg(shooter, s.lastShotAim, victim);
-          if (headErr <= 0.6) {
+          if (headErr <= 0.65) {
             s.roboticHits.push({ t: now, err: headErr });
-            while (s.roboticHits.length && now - s.roboticHits[0].t > 5000) s.roboticHits.shift();
-            if (s.roboticHits.length >= 4) {
+            while (s.roboticHits.length && now - s.roboticHits[0].t > 30000) s.roboticHits.shift();
+            if (s.roboticHits.length >= 5) {
               const mean = s.roboticHits.reduce((a, b) => a + b.err, 0) / s.roboticHits.length;
               const variance = s.roboticHits.reduce((a, b) => a + (b.err - mean) ** 2, 0) / s.roboticHits.length;
               const std = Math.sqrt(variance);
               if (std <= 0.25) {
                 s.roboticHits.length = 0;
-                addStrike(s, 'ROBOTIC_AIM_LOCK', 30, 2, {
+                addStrike(s, 'ROBOTIC_AIM_LOCK', 38, 2, {
                   meanErrDeg: Number(mean.toFixed(2)),
                   stdDeg: Number(std.toFixed(2)),
                   dist: Number(dist.toFixed(1)),
-                }, now);
+                }, now, { deterministic: true });
               }
             }
           }
@@ -639,20 +644,24 @@ export function createAntiCheat({
   }
 
   function summary() {
-    pruneExpiredBans();
+    const bm = banStore.meta();
     return {
       enforceMode,
+      defaultBanDays: bm.defaultBanDays,
+      banVersion: bm.version,
       activeSessions: sessions.size,
-      activeUidBans: bansByUid.size,
-      activeIpBans: bansByIp.size,
+      activeUidBans: bm.activeUidBans,
+      activeIpBans: bm.activeIpBans,
       counters: { ...counters, byRule: { ...counters.byRule } },
     };
   }
 
   return {
     enforceMode,
+    banStore,
     checkBan,
     issueTempBan,
+    mergeBans,
     startSession,
     endSession,
     getSession,

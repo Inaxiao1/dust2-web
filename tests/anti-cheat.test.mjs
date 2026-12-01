@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -8,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { computeSideVisibleEnemies, maskHiddenEnemy, HIDDEN_Y, VISIBILITY_GRACE_MS } from '../server/visibility-culling.js';
 import { snapshotForSide } from '../server/snapshot-view.js';
 import { createAntiCheat, CLIENT_AC_FLAGS } from '../server/anti-cheat.js';
+import { createBanStore, clusterIpHash, formatBanRemaining, DEFAULT_BAN_MS, DAY_MS } from '../server/ban-store.js';
 import { encodeInputEnvelope, decodeInputEnvelope, isInputEnvelope, hexToKeyBytes } from '../shared/input-envelope.js';
 import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { interpolatePlayer } from '../shared/player-timeline.js';
@@ -719,4 +721,135 @@ test('full-speed legit human stress session (sprint + bhop + 180 flicks + full-a
   } finally {
     await srv.close();
   }
+});
+
+test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, GUEST IP+UID ban, toid NAT safety, infra IP protection, disk persistence, and CRDT peer sync/unban', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cs2-ban-test-'));
+  const fileA = path.join(dir, 'nodeA-bans.json');
+  const fileB = path.join(dir, 'nodeB-bans.json');
+  try {
+    const t0 = 1_800_000_000_000;
+    const nodeA = createBanStore({ filePath: fileA, nodeId: 'ningbo' });
+    const nodeB = createBanStore({ filePath: fileB, nodeId: 'xiangyang32' });
+
+    // 1. Protected infra / loopback / relay IPs must NEVER produce a bannable IP hash.
+    assert.equal(clusterIpHash('127.0.0.1'), '');
+    assert.equal(clusterIpHash('160.30.230.81'), ''); // kunming relay
+    assert.equal(clusterIpHash('156.225.18.250'), '');
+    assert.equal(clusterIpHash('111.170.156.109'), '');
+    assert.equal(clusterIpHash('192.168.1.25'), '');
+    const cheaterIp = '203.0.113.77';
+    const cheaterIpHash = nodeA.hashIp(`${cheaterIp}, 160.30.230.81`);
+    assert.match(cheaterIpHash, /^[a-f0-9]{20}$/);
+    assert.equal(cheaterIpHash, nodeB.hashIp(cheaterIp), 'same client IP produces identical ban hash across nodes');
+
+    // 2. GUEST-* cheater gets BOTH UID + cluster IP banned for minimum 7 days.
+    const r1 = nodeA.recordBan({ uid: 'GUEST-D1C90', rawIp: cheaterIp, reason: 'PSILENT_VSPIKE', nm: '干员#D1C90', now: t0, immediatePersist: true });
+    assert.equal(r1.changed, true);
+    assert.ok(r1.uidRecord && r1.ipRecord, 'GUEST cheater bans both UID and IP');
+    assert.equal(r1.uidRecord.until - t0, DEFAULT_BAN_MS, '1st offense ban is 7 days');
+    assert.equal(formatBanRemaining(7 * 86400), '约 7 天');
+
+    // Clearing localStorage to a brand new GUEST-C555C from same IP is STILL blocked!
+    const altCheck = nodeA.checkBan({ uid: 'GUEST-C555C', rawIp: cheaterIp, now: t0 + 10_000 });
+    assert.equal(altCheck.banned, true);
+    assert.equal(altCheck.by, 'ip');
+    assert.ok(altCheck.remainingSec >= 7 * 86400 - 20);
+
+    // 3. Authenticated toid_* cheater bans UID only (does NOT ban shared campus/cafe IP).
+    const cafeIp = '198.51.100.42';
+    const rToid = nodeA.recordBan({ uid: 'toid_v1_cheater', rawIp: cafeIp, reason: 'SILENT_AIM_DESYNC', now: t0, immediatePersist: true });
+    assert.ok(rToid.uidRecord && !rToid.ipRecord, 'toid account bans UID only');
+    assert.equal(nodeA.checkBan({ uid: 'toid_v1_cheater', rawIp: cafeIp, now: t0 + 1000 }).banned, true);
+    assert.equal(nodeA.checkBan({ uid: 'toid_v1_innocent_roommate', rawIp: cafeIp, now: t0 + 1000 }).banned, false);
+
+    // 4. CRDT cluster merge propagates bans from ningbo -> xiangyang32 cleanly.
+    const merged = nodeB.mergeSnapshot(nodeA.exportForPeer(t0 + 2000), t0 + 2000);
+    assert.equal(merged, true);
+    assert.equal(nodeB.checkBan({ uid: 'GUEST-NEW99', rawIp: cheaterIp, now: t0 + 3000 }).banned, true);
+    assert.equal(nodeB.checkBan({ uid: 'toid_v1_cheater', now: t0 + 3000 }).banned, true);
+
+    // 5. Disk persistence survives restart (verify active 7-day GUEST ban + IP ban reload cleanly).
+    nodeA.persistNow();
+    const restartedA = createBanStore({ filePath: fileA, nodeId: 'ningbo' });
+    assert.equal(restartedA.checkBan({ uid: 'GUEST-D1C90', now: t0 + 5000 }).banned, true);
+    assert.equal(restartedA.checkBan({ uid: 'GUEST-NEW99', rawIp: cheaterIp, now: t0 + 5000 }).banned, true);
+
+    // 6. Cluster-wide unban via revocation tombstone removes ban on peer without resurrection.
+    const unbanTime = t0 + 50_000;
+    nodeA.revoke({ uid: 'GUEST-D1C90', rawIp: cheaterIp, now: unbanTime });
+    assert.equal(nodeA.checkBan({ uid: 'GUEST-D1C90', rawIp: cheaterIp, now: unbanTime + 1000 }).banned, false);
+    nodeB.mergeSnapshot(nodeA.exportForPeer(unbanTime + 1000), unbanTime + 1000);
+    assert.equal(nodeB.checkBan({ uid: 'GUEST-D1C90', rawIp: cheaterIp, now: unbanTime + 2000 }).banned, false);
+
+    // 7. Repeat offenses escalate 7d -> 30d -> 90d.
+    const r2 = nodeA.recordBan({ uid: 'toid_v1_cheater', reason: 'PSILENT_VSPIKE', now: t0 + 8 * DAY_MS });
+    assert.equal(r2.uidRecord.offenses, 2);
+    assert.equal(r2.uidRecord.until - (t0 + 8 * DAY_MS), 30 * DAY_MS, '2nd offense escalates to 30 days');
+    const r3 = nodeA.recordBan({ uid: 'toid_v1_cheater', reason: 'PSILENT_VSPIKE', now: t0 + 40 * DAY_MS });
+    assert.equal(r3.uidRecord.offenses, 3);
+    assert.equal(r3.uidRecord.until - (t0 + 40 * DAY_MS), 90 * DAY_MS, '3rd offense escalates to 90 days');
+
+    nodeA.close(); nodeB.close(); restartedA.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('hardened anti-cheat kicks 2 spaced >=35deg SILENT_AIM_DESYNC shots (7-day ban + IP ban for GUEST), catches 30s ROBOTIC_AIM_LOCK, and suppresses alt-tab BACKTRACK_SPOOF noise', () => {
+  const events = [];
+  let kicked = null;
+  let pushedBan = null;
+  const ac = createAntiCheat({
+    mapId: 'de_dust2',
+    enforceMode: 'soft',
+    emitEvent: (ev) => events.push(ev),
+    onBanIssued: (b) => { pushedBan = b; },
+  });
+
+  // 1. Two >=35 deg desync shots 30 seconds apart (outside old 6s window) MUST kick + issue 7-day GUEST UID+IP ban!
+  const cheater = makePlayer('c_desync', 'T', { weapon: 'ssg08' });
+  const cIpHash = clusterIpHash('203.0.113.88');
+  ac.startSession({
+    playerId: cheater.id,
+    uid: 'GUEST-D1C90',
+    ipHash: '8149dc00fdec',
+    banIpHash: cIpHash,
+    name: '干员#D1C90',
+    room: 'R1',
+    onKick: (info) => { kicked = info; },
+  });
+  const s1 = ac.evaluateShot(cheater, { seq: 10, yaw: 1.8, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, 100_000);
+  assert.equal(s1.allow, false, '103 deg desync shot neutralized');
+  assert.equal(kicked, null, '1st strike alone does not kick yet');
+  const s2 = ac.evaluateShot(cheater, { seq: 500, yaw: 1.0, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, null, 130_000);
+  assert.equal(s2.allow, false, '57 deg desync shot neutralized');
+  assert.ok(kicked !== null, '2nd >=35 deg desync 30s later triggers kick');
+  assert.ok(kicked.message.includes('7 天'), `kick message includes 7-day ban duration: ${kicked.message}`);
+  assert.ok(pushedBan && pushedBan.banIp === true && pushedBan.durationMs >= 7 * DAY_MS, 'worker pushes 7-day UID+IP ban to gateway');
+  assert.equal(ac.checkBan({ uid: 'GUEST-ALT99', ipHash: cIpHash, now: 131_000 }).banned, true);
+
+  // 2. 30-second ROBOTIC_AIM_LOCK window catches 5 slow-cadence (4s apart) moving-target robotic headshots.
+  const aimbot = makePlayer('c_robot', 'CT', { x: 0, y: 0, z: 0 });
+  const target = makePlayer('v_move', 'T', { x: 0, y: 0, z: -18, vx: 4.5, vz: 0 });
+  const mockRoom = { players: new Map([[aimbot.id, aimbot], [target.id, target]]) };
+  ac.startSession({ playerId: aimbot.id, uid: 'toid_robot', ipHash: '111111111111', name: 'Robot', room: 'R1' });
+  for (let i = 0; i < 5; i++) {
+    const tNow = 200_000 + i * 4000;
+    // Exact head aim along -Z at 18m (eye y=1.62, head y=1.62 -> pitch=0, yaw=0)
+    ac.evaluateShot(aimbot, { seq: 10 + i, yaw: 0.001, pitch: 0.001, moves: [{ yaw: 0.001, pitch: 0.001 }] }, null, tNow);
+    ac.observeRoomEvents(mockRoom, [{ type: 'hit', headshot: true, weapon: 'ssg08', shooterId: aimbot.id, targetId: target.id }], tNow + 10);
+  }
+  assert.ok(events.some((e) => e.rule === 'ROBOTIC_AIM_LOCK'), '30s ROBOTIC_AIM_LOCK catches 5 spaced moving-target robotic headshots');
+
+  // 3. Alt-tab return (>1s input gap) suppresses noisy BACKTRACK_SPOOF log during 1.5s grace window.
+  const tabber = makePlayer('p_tab', 'CT');
+  ac.startSession({ playerId: tabber.id, uid: 'toid_tab', ipHash: '222222222222', name: 'Tabber', room: 'R1' });
+  ac.onInput(tabber, { seq: 1, forward: 0, right: 0, yaw: 0, pitch: 0, fire: false, moves: [] }, null, 300_000);
+  // 4 seconds alt-tabbed away, then returns and fires immediately with stale viewTime
+  ac.onInput(tabber, { seq: 2, forward: 0, right: 0, yaw: 0, pitch: 0, fire: true, moves: [] }, null, 304_000);
+  for (let i = 0; i < 6; i++) {
+    ac.observeViewTime(tabber.id, { viewTime: 299_900, receivedAt: 304_050 + i * 33, maxAllowedRewindMs: 160 }, 304_050 + i * 33);
+  }
+  assert.equal(ac.getSession(tabber.id).risk, 0, 'alt-tab return incurs 0 BACKTRACK_SPOOF noise');
 });

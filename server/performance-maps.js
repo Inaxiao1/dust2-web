@@ -20,6 +20,7 @@ import {packagedSkinAssets} from '../shared/packaged-skin-assets.js';
 import {validateDownloadConfig} from '../shared/download-config.js';
 import {buildOfflineMapManifests} from './offline-map-manifests.js';
 import {createMailStore} from './mail-store.js';
+import {createBanStore, formatBanRemaining} from './ban-store.js';
 import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
 import {rankQuickJoinCandidates, parseExcludeRooms} from '../shared/quick-join-rank.js';
 
@@ -41,6 +42,13 @@ const mailConfigPath=(process.env.PERF_MAIL_CONFIG||'').trim()
   ? path.resolve(process.env.PERF_MAIL_CONFIG.trim())
   : (fs.existsSync('/opt/cs2-web/mail-announcements.json') ? '/opt/cs2-web/mail-announcements.json' : '');
 const mailStore=createMailStore({filePath:mailConfigPath,pollMs:2500});
+const banConfigPath=(process.env.PERF_AC_BAN_FILE||'').trim()
+  ? path.resolve(process.env.PERF_AC_BAN_FILE.trim())
+  : (fs.existsSync('/opt/cs2-web') ? '/opt/cs2-web/ac-bans.json' : '');
+function safeTokenEq(a,b){
+  if(typeof a!=='string'||typeof b!=='string'||!a||a.length!==b.length)return false;
+  try{return crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));}catch{return false;}
+}
 function isLoopbackReq(req){
   if(req.headers['x-forwarded-for']||req.headers['x-real-ip'])return false;
   const addr=req.socket?.remoteAddress||'';
@@ -69,6 +77,30 @@ const preferredWsOrigins=(()=>{
 })();
 const nodeId=(process.env.PERF_NODE_ID||'local').trim().replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'local';
 const envNodeLabel=(process.env.PERF_NODE_LABEL||'').trim().slice(0,24);
+let banBroadcastTimer=null;
+function broadcastBansToWorkers(snapshot){
+  if(banBroadcastTimer)return;
+  banBroadcastTimer=setTimeout(()=>{
+    banBroadcastTimer=null;
+    const payload=JSON.stringify(snapshot||banStore.exportForPeer());
+    for(const w of allWorkers()){
+      if(!w.port||w.retiring)continue;
+      void fetch('http://127.0.0.1:'+w.port+'/internal/ac-bans-sync',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+telemetryToken},
+        body:payload,
+        signal:AbortSignal.timeout(2000),
+      }).catch(()=>{});
+    }
+  },80);
+  banBroadcastTimer.unref?.();
+}
+const banStore=createBanStore({
+  filePath:banConfigPath,
+  nodeId,
+  pollMs:2500,
+  onChange:(snap)=>broadcastBansToWorkers(snap),
+});
 function cleanHttpOrigin(raw){
   if(typeof raw!=='string'||!raw.trim())return '';
   try{
@@ -96,6 +128,7 @@ function makePeerState({id,label,origin,publicWsOrigin='',enabled=true,acceptNew
     weight:Math.max(0.1,Math.min(10,Number(weight)||1)),
     healthy:keepLive?prev.healthy:false,
     ready:keepLive?prev.ready:false,
+    lastBanDigest:keepLive?(prev.lastBanDigest||''):'',
     remoteEnabled:keepLive?prev.remoteEnabled:true,
     remoteAcceptNewRooms:keepLive?prev.remoteAcceptNewRooms:true,
     draining:keepLive?prev.draining:false,
@@ -466,6 +499,17 @@ async function pollClusterPeers(){
         if(typeof node.publicWsOrigin==='string'&&node.publicWsOrigin)peer.publicWsOrigin=node.publicWsOrigin;
         peer.rooms=Array.isArray(dir.rooms)?dir.rooms:[];
         peer.updatedAt=Date.now();
+        const remoteDigest=typeof health.acBans?.digest==='string'?health.acBans.digest:'';
+        if(remoteDigest&&remoteDigest!==peer.lastBanDigest&&remoteDigest!==banStore.meta().digest){
+          peer.lastBanDigest=remoteDigest;
+          void fetch(peer.origin+'/perf/cluster-bans.json',{
+            cache:'no-store',
+            headers:{'X-CS2-Ban-Sync':banStore.syncToken},
+            signal:AbortSignal.timeout(2500),
+          }).then(r=>r.ok?r.json():null).then(snap=>{
+            if(snap&&typeof snap==='object')banStore.mergeSnapshot(snap);
+          }).catch(()=>{peer.lastBanDigest='';});
+        }
       }catch{
         peer.failCount++;
         if(peer.failCount>=2){peer.healthy=false;peer.rooms=[];}
@@ -584,6 +628,7 @@ async function spawnWorker(id){
       PERF_TELEMETRY_URL:'http://127.0.0.1:'+server.address().port+'/internal/telemetry',
       PERF_TELEMETRY_TOKEN:telemetryToken,
     }:{}),
+    ...(banConfigPath?{PERF_AC_BAN_FILE:banConfigPath}:{}),
     ...(disableLocalAssets?{
       DUST2_LOGIC_ONLY:process.env.DUST2_LOGIC_ONLY??'1',
       DUST2_SERVE_MAP_FILES:process.env.DUST2_SERVE_MAP_FILES??'0',
@@ -613,7 +658,16 @@ async function spawnWorker(id){
     child.once('error',failed);child.once('exit',failed);
     child.stdout.on('data',part=>{log=(log+part).slice(-8192);
       for(const line of log.split('\n')){try{const r=JSON.parse(line);if(r.service==='dust2-private-game'&&r.mapId===id&&r.port>0&&r.port<65536){
-        clearTimeout(timer);child.removeListener('exit',failed);w.port=r.port;resolve(w);return;
+        clearTimeout(timer);child.removeListener('exit',failed);w.port=r.port;
+        if(banStore.meta().totalActive>0){
+          void fetch('http://127.0.0.1:'+w.port+'/internal/ac-bans-sync',{
+            method:'POST',
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+telemetryToken},
+            body:JSON.stringify(banStore.exportForPeer()),
+            signal:AbortSignal.timeout(2000),
+          }).catch(()=>{});
+        }
+        resolve(w);return;
       }}catch{}}
     });
   });
@@ -1141,6 +1195,47 @@ const server=http.createServer(async(req,res)=>{
       for(const ev of events.slice(0,256))telemetryStore.record(ev);
       json(res,200,{ok:true,accepted:Math.min(256,events.length)});return;
     }
+    if(p==='/internal/ac-ban'){
+      if(!isLoopbackReq(req)||req.headers.authorization!=='Bearer '+telemetryToken){json(res,403,{ok:false});return;}
+      const body=await readJsonBody(req);
+      const saved=banStore.recordBan({
+        uid:body?.uid||null,
+        ipHash:body?.ipHash||null,
+        reason:body?.reason||'ANTICHEAT',
+        durationMs:body?.durationMs||null,
+        node:body?.node||nodeId,
+        nm:body?.nm||'',
+        banIp:typeof body?.banIp==='boolean'?body.banIp:null,
+      });
+      json(res,200,{ok:true,changed:saved.changed,meta:banStore.meta()});return;
+    }
+    if(p==='/perf/internal/bans'){
+      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      const body=await readJsonBody(req);
+      const saved=banStore.recordBan({
+        uid:body?.uid||null,
+        ipHash:body?.ipHash||null,
+        rawIp:body?.rawIp||null,
+        reason:body?.reason||'MANUAL_BAN',
+        days:body?.days||null,
+        durationMs:body?.durationMs||null,
+        nm:body?.nm||'',
+        banIp:typeof body?.banIp==='boolean'?body.banIp:null,
+        immediatePersist:true,
+      });
+      json(res,saved.changed?200:400,{ok:saved.changed,uidRecord:saved.uidRecord,ipRecord:saved.ipRecord,meta:banStore.meta()});return;
+    }
+    if(p==='/perf/internal/unban'){
+      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      const body=await readJsonBody(req);
+      const resUnban=banStore.revoke({
+        uid:body?.uid||null,
+        ipHash:body?.ipHash||null,
+        rawIp:body?.rawIp||null,
+        immediatePersist:true,
+      });
+      json(res,200,{ok:true,removed:resUnban.removed,meta:banStore.meta()});return;
+    }
     if(p==='/perf/internal/reload-config'){
       if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
       const reloaded=loadClusterConfig(true);
@@ -1253,6 +1348,15 @@ const server=http.createServer(async(req,res)=>{
     const uid=url.searchParams.get('uid')||'';
     json(res,200,{ok:true,version:mailStore.meta().version,mails:mailStore.listForUser(uid)});return;
   }
+  if(p==='/perf/internal/bans'){
+    if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+    json(res,200,{ok:true,...banStore.inspect()});return;
+  }
+  if(p==='/perf/cluster-bans.json'){
+    const hdr=String(req.headers['x-cs2-ban-sync']||'');
+    if(!isLoopbackReq(req)&&!safeTokenEq(banStore.syncToken,hdr)){json(res,403,{ok:false,error:'FORBIDDEN'});return;}
+    json(res,200,banStore.exportForPeer());return;
+  }
   if(p==='/perf/quick-join.json'){
     if(isPublicApiRateLimited(req)){res.setHeader('Retry-After','5');json(res,429,{ok:false,error:'RATE_LIMITED'});return;}
     json(res,200,await quickJoinRecommendation(url.searchParams.get('mode'),url.searchParams.get('preferredMap'),{exclude:url.searchParams.get('exclude')||'',sameMap:url.searchParams.get('sameMap')==='1'}));return;
@@ -1338,7 +1442,8 @@ const server=http.createServer(async(req,res)=>{
     const network=await refreshLiveNetwork(false);
     const node=localNodeSnapshot();
     const cluster=!localOnly&&(clusterPeers.length>0||runtimeLocal.maxHumans>0||clusterConfigPath)?buildClusterSummary():undefined;
-    json(res,200,{ok:true,ready:!draining&&runtimeLocal.enabled,draining,disableLocalAssets,logicGatewayOnly,maxWorkers,workerMaxRooms:Number(workerMaxRooms),shardTargetRooms,controlPlane:!!controlPlaneUrl,maps:maps.size,node,...(cluster?{cluster}:{}),...(clusterConfigPath?{config:{version:clusterConfigMeta.version,loadedAt:clusterConfigMeta.loadedAt,error:clusterConfigMeta.error}}:{}),rtc:rtcGateway&&runtimeRtcEnabled?rtcGateway.status():{enabled:false},network,workers:allWorkers().map(w=>({id:w.id,shard:w.shard,active:w.connections>0,connections:w.connections}))});return;
+    const bm=banStore.meta();
+    json(res,200,{ok:true,ready:!draining&&runtimeLocal.enabled,draining,disableLocalAssets,logicGatewayOnly,maxWorkers,workerMaxRooms:Number(workerMaxRooms),shardTargetRooms,controlPlane:!!controlPlaneUrl,maps:maps.size,node,...(cluster?{cluster}:{}),...(clusterConfigPath?{config:{version:clusterConfigMeta.version,loadedAt:clusterConfigMeta.loadedAt,error:clusterConfigMeta.error}}:{}),acBans:{version:bm.version,digest:bm.digest,activeUidBans:bm.activeUidBans,activeIpBans:bm.activeIpBans,defaultBanDays:bm.defaultBanDays},rtc:rtcGateway&&runtimeRtcEnabled?rtcGateway.status():{enabled:false},network,workers:allWorkers().map(w=>({id:w.id,shard:w.shard,active:w.connections>0,connections:w.connections}))});return;
   }
   if(p==='/perf/api/maps'){
     if(controlPlaneUrl){
@@ -1705,6 +1810,16 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
         if(!target&&!peerBridgeUrl)target=await ensureWorker(mapId);
       }else if(msg.type==='join'){
         const isResume=typeof msg.resumeToken==='string'&&msg.resumeToken.length>0;
+        const rawClientIp=String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'');
+        const joinBanIpHash=banStore.hashIp(rawClientIp);
+        const joinUid=typeof msg.playerUid==='string'?msg.playerUid.trim().slice(0,128):'';
+        const acEnforce=String(process.env.PERF_AC_ENFORCE||'soft').trim().toLowerCase();
+        const gwBan=(acEnforce!=='off'&&acEnforce!=='shadow')?banStore.checkBan({uid:joinUid,ipHash:joinBanIpHash}):{banned:false};
+        if(gwBan.banned){
+          sendWsJson(clientWs,{type:'error',code:'ANTICHEAT_BANNED',message:`检测到异常作弊行为，当前账号已被封禁（剩余${formatBanRemaining(gwBan.remainingSec)}）。`});
+          cleanup(1008,'Anti-cheat banned');
+          return;
+        }
         const curHardMax=runtimeLocal.hardMaxHumans;
         if(!runtimeLocal.enabled&&!isResume){
           sendWsJson(clientWs,{type:'error',code:'NODE_DISABLED',message:'当前战区节点维护中，请返回大厅重新匹配。'});
@@ -1785,10 +1900,12 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
       boundWorker.touched=Date.now();
       boundWorker.directoryRead=null;
       boundWorker.internalRead=null;
+      const rawForwardIp=String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'');
       const forwardHeaders={
         'x-cs2-transport':isRtc?'udp':'ws',
         'x-cs2-gateway':'1',
-        'x-cs2-client-ip-hash':telemetryStore.hashIp(req.headers['x-forwarded-for']||req.socket?.remoteAddress||''),
+        'x-cs2-client-ip-hash':telemetryStore.hashIp(rawForwardIp),
+        'x-cs2-ban-ip-hash':banStore.hashIp(rawForwardIp),
       };
       if(req.headers.origin)forwardHeaders.origin=req.headers.origin;
       if(req.headers['x-forwarded-for'])forwardHeaders['x-forwarded-for']=req.headers['x-forwarded-for'];
@@ -1879,7 +1996,9 @@ server.on('upgrade',async(req,socket,head)=>{
       for(let i=0;i<req.rawHeaders.length;i+=2)headers.push(req.rawHeaders[i]+': '+req.rawHeaders[i+1]);
       headers.push('X-CS2-Transport: ws');
       headers.push('X-CS2-Gateway: 1');
-      headers.push('X-CS2-Client-Ip-Hash: '+telemetryStore.hashIp(req.headers['x-forwarded-for']||req.socket?.remoteAddress||''));
+      const rawUpgradeIp=String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'');
+      headers.push('X-CS2-Client-Ip-Hash: '+telemetryStore.hashIp(rawUpgradeIp));
+      headers.push('X-CS2-Ban-Ip-Hash: '+banStore.hashIp(rawUpgradeIp));
       upstream.write(headers.join('\r\n')+'\r\n\r\n');if(head.length)upstream.write(head);socket.pipe(upstream).pipe(socket);
     });
   }catch{socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');}
@@ -1891,6 +2010,6 @@ server.listen(port,host,()=>{
   }
 });
 process.on('SIGUSR2',()=>{draining=true;for(const w of allWorkers())if(!w.retiring)w.child.kill('SIGUSR2');});
-function shutdown(){clearInterval(reap);clearInterval(shardHeartbeat);clearInterval(netLogTimer);if(clusterPollTimer)clearInterval(clusterPollTimer);if(clusterConfigTimer)clearInterval(clusterConfigTimer);mailStore.close();void telemetryStore.close();for(const w of allWorkers())w.child.kill();server.close();const forceExit=setTimeout(()=>process.exit(0),1500);forceExit.unref?.();rtcGateway?.close({cleanupNative:true});}
+function shutdown(){clearInterval(reap);clearInterval(shardHeartbeat);clearInterval(netLogTimer);if(banBroadcastTimer)clearTimeout(banBroadcastTimer);if(clusterPollTimer)clearInterval(clusterPollTimer);if(clusterConfigTimer)clearInterval(clusterConfigTimer);mailStore.close();banStore.close();void telemetryStore.close();for(const w of allWorkers())w.child.kill();server.close();const forceExit=setTimeout(()=>process.exit(0),1500);forceExit.unref?.();rtcGateway?.close({cleanupNative:true});}
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,shutdown);
 if(process.send)process.once('disconnect',shutdown);

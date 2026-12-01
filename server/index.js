@@ -27,6 +27,7 @@ import { createPlayerTelemetry } from './player-telemetry.js';
 import { createTelemetryStore } from './telemetry-store.js';
 import { computeSideVisibleEnemies, maskHiddenEnemy } from './visibility-culling.js';
 import { createAntiCheat } from './anti-cheat.js';
+import { clusterIpHash, formatBanRemaining } from './ban-store.js';
 import { isInputEnvelope, decodeInputEnvelope } from '../shared/input-envelope.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -232,9 +233,23 @@ export async function startGameServer({
     emitEvent: emitTelemetryEvent,
   });
   const visibilityCullingEnabled = process.env.PERF_VISIBILITY_CULL !== '0';
+  const acBanUrl = telemetryUrl && telemetryToken
+    ? telemetryUrl.replace(/\/internal\/telemetry(?:\?.*)?$/, '/internal/ac-ban')
+    : '';
   const antiCheat = createAntiCheat({
     mapId: privateMap?.mapId || MAP.id || 'de_dust2',
     emitEvent: emitTelemetryEvent,
+    persistBans: !acBanUrl,
+    onBanIssued: acBanUrl
+      ? (payload) => {
+          void fetch(acBanUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => {});
+        }
+      : null,
   });
   const publicDir = path.join(ROOT, 'public');
   const downloadConfig=serverDownloadConfig();
@@ -250,6 +265,32 @@ export async function startGameServer({
     let requestPath;
     try { requestPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
     catch { res.writeHead(400); res.end('Bad URL'); return; }
+    if (requestPath === '/internal/ac-bans-sync') {
+      if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const isLoopback = !req.headers['x-forwarded-for'] && (remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1');
+      const auth = req.headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      if (!isLoopback || !telemetryToken || !tokensMatch(telemetryToken, token)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      const chunks = []; let total = 0;
+      req.on('data', (c) => { total += c.length; if (total <= 1048576) chunks.push(c); });
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const changed = antiCheat.mergeBans(body);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true, changed, summary: antiCheat.summary() }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
     if (requestPath === '/drain') {
       if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
       if (!drainToken) { res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ ok: false, error: 'DRAIN_DISABLED' })); return; }
@@ -443,6 +484,9 @@ export async function startGameServer({
     socket.ipHash = typeof req?.headers?.['x-cs2-client-ip-hash'] === 'string'
       ? req.headers['x-cs2-client-ip-hash'].slice(0, 16)
       : String(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '');
+    socket.banIpHash = typeof req?.headers?.['x-cs2-ban-ip-hash'] === 'string'
+      ? req.headers['x-cs2-ban-ip-hash'].slice(0, 24)
+      : clusterIpHash(String(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || ''));
     socket.pingSentAt = 0;
     try { socket.handshakeToken = req?.url ? new URL(req.url, 'http://localhost').searchParams.get('token') : null; }
     catch { socket.handshakeToken = null; }
@@ -596,9 +640,10 @@ export async function startGameServer({
         const settings = joinSettings(effectiveMsg);
         if (settings.error) { error(socket, 'BAD_JOIN', settings.error); return; }
         const normalizedIpHash = hashIp(socket.ipHash);
-        const ban = antiCheat.checkBan({ uid: settings.playerUid, ipHash: normalizedIpHash, now });
+        const effectiveBanIp = socket.banIpHash || clusterIpHash(socket.ipHash);
+        const ban = antiCheat.checkBan({ uid: settings.playerUid, ipHash: effectiveBanIp, now });
         if (ban.banned) {
-          error(socket, 'ANTICHEAT_BANNED', `检测到异常行为，暂时限制进入（剩余约 ${Math.max(1, Math.ceil(ban.remainingSec / 60))} 分钟）。`);
+          error(socket, 'ANTICHEAT_BANNED', `检测到异常作弊行为，当前账号已被封禁（剩余${formatBanRemaining(ban.remainingSec)}）。`);
           return;
         }
         if (!settings.room) { do { settings.room = randomBytes(3).toString('hex').toUpperCase(); } while (rooms.has(settings.room)); }
@@ -658,12 +703,13 @@ export async function startGameServer({
             playerId: player.id,
             uid: player.playerUid,
             ipHash: normalizedIpHash,
+            banIpHash: effectiveBanIp,
             name: player.name,
             room: room.code,
             mode: room.mode,
             touchMode: msg.touchMode === 1,
             onKick: ({ message }) => {
-              error(socket, 'ANTICHEAT_KICK', message || '检测到异常操作行为，当前连接已断开。');
+              error(socket, 'ANTICHEAT_KICK', message || '检测到异常作弊行为，当前连接已断开。');
               setTimeout(() => { try { socket.close(1008, 'Anti-cheat'); } catch {} }, 40);
             },
           });
