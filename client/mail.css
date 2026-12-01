@@ -40,7 +40,7 @@
 .mail-btn-gold {
   cursor: pointer;
   padding: 8px 14px;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   border: 1px solid #ffffff26;
   background: #213139;
@@ -86,7 +86,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  font-size: 11.5px;
+  font-size: 14px;
   color: #9cb0b6;
   border-bottom: 1px solid #ffffff14;
   flex: none;
@@ -109,7 +109,7 @@
 .mail-empty-list {
   padding: 28px 16px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 14px;
   color: #8fa3aa;
 }
 .mail-row {
@@ -147,7 +147,7 @@
 }
 .mail-cat {
   display: inline-block;
-  font-size: 10px;
+  font-size: 14px;
   font-weight: 700;
   padding: 2px 6px;
   letter-spacing: 0.04em;
@@ -168,7 +168,7 @@
   border: 1px solid rgba(82, 196, 129, 0.45);
 }
 .mail-pin-tag {
-  font-size: 10px;
+  font-size: 14px;
   font-weight: 700;
   padding: 2px 5px;
   background: rgba(255, 255, 255, 0.08);
@@ -183,7 +183,7 @@
   flex: none;
 }
 .mail-row-title {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.35;
   color: #f1f5f2;
@@ -197,7 +197,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 14px;
   color: #8ca0a7;
 }
 .mail-row-gift.pending {
@@ -253,7 +253,7 @@
   color: #93a9b0;
 }
 .mail-reader-content {
-  font-size: 13px;
+  font-size: 16px;
   line-height: 1.56;
   color: #dbe4e6;
   white-space: pre-wrap;
@@ -284,7 +284,7 @@
   color: #f2f5f2;
 }
 .mail-claim-pill {
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 700;
   padding: 2px 8px;
 }
@@ -354,7 +354,7 @@
   position: absolute;
   bottom: 5px;
   right: 7px;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 800;
   color: #f6df9e;
   font-variant-numeric: tabular-nums;
@@ -377,7 +377,7 @@
   text-overflow: ellipsis;
 }
 .mail-reward-info small {
-  font-size: 10px;
+  font-size: 14px;
   color: #9eb3ba;
 }
 .mail-claim-actions {
@@ -405,7 +405,7 @@
   gap: 7px;
 }
 .mail-inventory-label {
-  font-size: 11px;
+  font-size: 14px;
   color: #8fa6ad;
   font-weight: 700;
 }
@@ -415,7 +415,7 @@
   gap: 6px;
 }
 .mail-inventory-chip {
-  font-size: 11px;
+  font-size: 14px;
   padding: 3px 8px;
   background: rgba(227, 189, 107, 0.12);
   border: 1px solid rgba(227, 189, 107, 0.35);

@@ -95,6 +95,7 @@ async function main() {
     if (!existsSync(path.join(root, 'node_modules/vite'))) await run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci']);
     // The local gateway serves public/ directly; avoid a second copy of the media.
     process.env.DUSTII_REVIEW_BUILD = '1';
+    await run(process.execPath,['scripts/maps/optimize-dust2.mjs','--all','--physics-only']);
     await run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build']);
     if (!process.argv.includes('--keep-downloads')) {
       await Promise.all(selected.map(release => rm(path.join(cache, release.name), { force: true })));

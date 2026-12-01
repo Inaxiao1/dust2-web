@@ -22,7 +22,7 @@
   background: rgba(21, 32, 36, 0.78);
   border-left: 2px solid #85bfd9;
   color: #eff2ed;
-  font-size: 12px;
+  font-size: 15px;
   line-height: 1.45;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
   transition: opacity 0.4s;
@@ -41,13 +41,13 @@
   gap: 8px;
   margin-bottom: 9px;
 }
-.chat-quick-title { font-size: 11.5px; color: #aabac0; margin-right: auto; }
+.chat-quick-title { font-size: 14px; color: #aabac0; margin-right: auto; }
 .chat-channel, .chat-close {
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: #22323a;
   color: #e3bd6b;
   padding: 4px 10px;
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -65,18 +65,13 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: #1d2b32;
   color: #eff2ed;
-  font-size: 12px;
+  font-size: 15px;
   text-align: left;
   cursor: pointer;
   transition: border-color 0.14s, background 0.14s;
 }
 .chat-quick-btn:hover { border-color: #e3bd6b; background: #263942; color: #f5dfac; }
-.chat-quick-btn kbd {
-  padding: 1px 5px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #85bfd9;
-  border: 1px solid rgba(133, 191, 217, 0.4);
-  background: rgba(133, 191, 217, 0.12);
-}
-.chat-status { display: block; margin-top: 6px; font-size: 11.5px; color: #e48484; }
+.chat-close { display:inline-flex; align-items:center; gap:6px; }
+.touch-device #game-chat kbd { display:none; }
+.chat-quick-btn { min-width:0; }
+.chat-status { display: block; margin-top: 6px; font-size: 14px; color: #e48484; }

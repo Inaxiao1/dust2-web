@@ -1,15 +1,74 @@
-#death-screen{position:absolute;inset:0;pointer-events:none;z-index:1;text-shadow:0 1px 3px #0008}
-.death-screen-shade{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 40%,transparent 20%,#30131224 70%,#35100f62 100%),linear-gradient(0deg,#080c1480,transparent 48%);animation:death-shade-in .3s ease-out both}
-.death-screen-card{position:absolute;left:50%;bottom:clamp(58px,11vh,140px);transform:translateX(-50%);width:min(840px,calc(100vw - 64px));display:flex;align-items:center;gap:22px;padding:25px 28px;background:linear-gradient(105deg,#241e20f0,#121b20f2 46%,#18242bf2);border:1px solid #c8d3d225;border-top:2px solid #b66d5c;box-shadow:0 16px 55px #0005;animation:death-card-in .22s ease-out both}
-.death-screen-mark{width:44px;height:48px;flex:none;color:#c99687}.death-screen-mark svg{width:100%;height:100%;fill:currentColor}.death-screen-mark svg path:nth-child(2){stroke:#302729;stroke-width:3;fill:none;stroke-linecap:round}
-.death-screen-kill{min-width:0;flex:1.15}.death-screen-eyebrow{display:block;color:#ba9d93;font-size:10px;letter-spacing:2px;margin-bottom:7px}.death-screen-killer{display:block;font-size:22px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ece9de}.death-screen-killer[data-team="CT"]{color:#86bfdc}.death-screen-killer[data-team="T"]{color:#dfbd76}.death-screen-weapon{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:12px;color:#c7c9c5}.death-screen-weapon em{font-size:10px;font-style:normal;color:#efb198;border:1px solid #e9b19755;padding:2px 5px}
-.death-screen-status{flex:1.35;min-width:0;border-left:1px solid #bcc8c729;padding-left:24px;display:flex;flex-direction:column;gap:8px}.death-screen-status>b{font-size:16px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ede9dc}.death-screen-status>span{font-size:11px;color:#aebbb8}.death-screen-keys{font-size:10px;color:#80938f;margin-top:4px}
-.death-screen-clock{min-width:58px;display:flex;flex-direction:column;align-items:center;gap:2px;color:#e1c88e}.death-screen-clock strong{font:600 42px Impact,Arial,sans-serif;line-height:1}.death-screen-clock span{font-size:10px;color:#bbc4b8}.death-screen-announcement{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#hud.is-dead>.bottom-left,#hud.is-dead>.bottom-center,#hud.is-dead>.bottom-right,#hud.is-dead>.hint-bar,#hud.is-dead>#kill-confirm,#hud.is-dead>#hitmarker,#hud.is-dead>#hit-damage{visibility:hidden}
-@keyframes death-shade-in{from{opacity:0}to{opacity:1}}@keyframes death-card-in{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
-@media(max-width:760px){.death-screen-card{width:calc(100vw - 32px);gap:14px;padding:18px;bottom:40px}.death-screen-mark{width:30px;height:34px}.death-screen-killer{font-size:17px}.death-screen-status{padding-left:14px;flex:1.6}.death-screen-status>b{font-size:13px}.death-screen-status>span{font-size:10px}.death-screen-clock{min-width:30px}.death-screen-clock strong{font-size:31px}}
-@media(max-width:520px){.death-screen-mark{display:none}.death-screen-card{gap:10px}.death-screen-keys{font-size:9px}.death-screen-weapon{font-size:10px;gap:4px}}
-@media(prefers-reduced-motion:reduce){.death-screen-shade,.death-screen-card{animation:none}}
+#death-screen { position:absolute; inset:0; pointer-events:none; z-index:1; }
+.death-screen-shade {
+  position:absolute; inset:0;
+  background:radial-gradient(ellipse at 50% 40%,transparent 20%,#30131224 70%,#35100f62 100%),linear-gradient(0deg,#080c1480,transparent 48%);
+}
+.death-screen-card {
+  position:absolute; left:50%; bottom:clamp(58px,12vh,130px); transform:translateX(-50%);
+  width:min(915px,calc(100vw - 48px)); padding:19px 22px;
+  display:grid; grid-template-columns:auto minmax(0,.75fr) minmax(0,1.6fr) auto; align-items:center; gap:18px;
+  background:linear-gradient(100deg,#233540fa,#172630fa);
+  border:1px solid #a9bdc76b; border-top:2px solid #c7d4d998;
+  box-shadow:0 12px 40px #0005;
+}
+.death-screen-card:not(:has(.death-screen-clock:not([hidden]))) { grid-template-columns:auto minmax(0,.75fr) minmax(0,1.6fr); }
+.death-screen-mark { width:37px; height:40px; opacity:.92; }
+.death-screen-mark img, .death-screen-weapon img { width:100%; height:100%; object-fit:contain; }
+.death-screen-kill, .death-screen-status { min-width:0; }
+.death-screen-eyebrow { display:block; color:#c7d4d7; font-size:14px; margin-bottom:3px; }
+.death-screen-killer, .death-screen-status>b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.death-screen-killer { color:#f3f5ef; font-size:23px; font-weight:700; }
+.death-screen-killer[data-team=CT] { color:#a6d5ef; }
+.death-screen-killer[data-team=T] { color:#f3d08c; }
+.death-screen-weapon { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:6px; font-size:14px; color:#e0ebeb; }
+.death-screen-weapon .death-weapon-icon { width:67px; height:24px; }
+.death-screen-weapon em img { width:20px; height:23px; vertical-align:middle; }
+.death-screen-status { display:flex; flex-direction:column; gap:8px; padding-left:18px; border-left:1px solid #c7d2d34d; }
+.death-screen-status>b { color:#f2f5ef; font-size:19px; font-weight:700; }
+.death-screen-detail { font-size:15px; color:#d1e0e3; }
+.death-screen-stats, .death-screen-keys { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; }
+.death-screen-stats { color:#f0f5f3; font-size:16px; font-weight:700; font-variant-numeric:tabular-nums; }
+.death-stat { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.death-stat img { width:16px; height:16px; object-fit:contain; margin-right:2px; }
+.death-stat-weapon img { width:39px; height:20px; }
+.death-screen-keys { color:#d1e0e3; font-size:14px; }
+.death-screen-clock { display:grid; justify-items:center; gap:3px; text-align:center; color:#f1d18b; }
+.death-screen-clock strong { font:700 39px/1 CS2Stratum,sans-serif; font-variant-numeric:tabular-nums; }
+.death-screen-clock span { color:#d1e0e3; font-size:13px; }
+.death-screen-announcement { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+#hud.is-dead>.bottom-left,#hud.is-dead>.bottom-center,#hud.is-dead>.bottom-right,#hud.is-dead>.hint-bar,#hud.is-dead>#kill-confirm,#hud.is-dead>#hitmarker,#hud.is-dead>#hit-damage { visibility:hidden; }
 
-/* Compact Panorama-style death card with original Valve glyphs. */
-.death-screen-card{bottom:clamp(72px,12vh,130px);width:min(820px,calc(100vw - 56px));padding:20px 25px;background:linear-gradient(90deg,#233540ef,#172630f5);border:1px solid #a9bdc749;border-top:2px solid #c7d4d977;border-radius:0;box-shadow:0 12px 40px #0004;gap:22px}.death-screen-mark{width:37px;height:40px;opacity:.8}.death-screen-mark img{width:100%;height:100%;object-fit:contain}.death-screen-eyebrow{font-size:9px;color:#aebec4;letter-spacing:2px}.death-screen-killer{font-size:22px;font-weight:500}.death-screen-weapon{font-size:11px;color:#d6dede;gap:8px;margin-top:7px}.death-screen-weapon .death-weapon-icon{width:75px;height:28px;object-fit:contain}.death-screen-weapon em{padding:0;border:0;display:flex;align-items:center}.death-screen-weapon em img{width:20px;height:23px}.death-screen-status{border-color:#c7d2d331;padding-left:23px;gap:7px}.death-screen-status>b{font-size:15px;color:#eef0ea}.death-screen-status>span{font-size:10px;color:#b5c7cf}.death-screen-keys{font-size:9px;color:#95acb7}.death-screen-clock strong{font:500 37px Arial;color:#eabe54}.death-screen-clock span{color:#c6d2d7;font-size:9px}@media(max-width:760px){.death-screen-card{width:calc(100vw - 30px);padding:17px;gap:13px}.death-screen-mark{width:28px;height:32px}.death-screen-status{padding-left:14px}.death-screen-killer{font-size:17px}.death-screen-weapon{flex-wrap:wrap;font-size:9px;gap:4px}.death-screen-weapon .death-weapon-icon{width:55px;height:23px}.death-screen-status>b{font-size:12px}.death-screen-status>span,.death-screen-keys{font-size:9px}}@media(max-width:520px){.death-screen-mark{display:none}.death-screen-card{gap:11px;padding:14px}.death-screen-weapon .death-weapon-icon{width:50px}.death-screen-status{padding-left:12px}.death-screen-killer{font-size:16px}.death-screen-clock{min-width:25px}.death-screen-clock strong{font-size:28px}}
+@media (max-width:710px) {
+  .death-screen-card, .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) {
+    grid-template-columns:minmax(0,1fr) auto; width:calc(100vw - 30px); padding:15px; gap:12px;
+  }
+  .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) { grid-template-columns:minmax(0,1fr); }
+  .death-screen-mark { display:none; }
+  .death-screen-status { grid-column:1; padding:11px 0 0; border:0; border-top:1px solid #c7d2d34d; }
+  .death-screen-clock { grid-column:2; grid-row:1; }
+  .death-screen-killer { font-size:20px; }
+  .death-screen-status>b { font-size:17px; }
+}
+.touch-device .death-screen-shade { background:linear-gradient(0deg,#14232c33,transparent 50%); }
+.touch-device .death-screen-card,
+.touch-device .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) {
+  top:54px; bottom:auto; width:min(525px,79vw); padding:10px 12px; gap:10px;
+  grid-template-columns:minmax(0,.75fr) minmax(0,1.6fr) auto;
+}
+.touch-device .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) { grid-template-columns:minmax(0,.75fr) minmax(0,1.6fr); }
+.touch-device :is(.death-screen-mark,.death-screen-weapon) { display:none; }
+.touch-device .death-screen-eyebrow { font-size:12px; }
+.touch-device :is(.death-screen-killer,.death-screen-status>b) { font-size:15px; }
+.touch-device .death-screen-status { grid-column:auto; gap:5px; padding:0 0 0 10px; border:0; border-left:1px solid #c7d2d34d; }
+.touch-device :is(.death-screen-keys,.death-screen-detail,.death-screen-stats,.death-screen-clock span) { font-size:13px; }
+.touch-device .death-screen-stats { gap:4px 8px; }
+.touch-device .death-screen-clock { grid-column:auto; grid-row:auto; }
+.touch-device .death-screen-clock strong { font-size:25px; }
+
+@media (orientation:portrait) {
+  .touch-device .death-screen-card,
+  .touch-device .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) { top:110px; width:min(410px,91vw); grid-template-columns:minmax(0,1fr) auto; }
+  .touch-device .death-screen-card:not(:has(.death-screen-clock:not([hidden]))) { grid-template-columns:minmax(0,1fr); }
+  .touch-device .death-screen-status { grid-column:1/-1; grid-row:2; padding:8px 0 0; border:0; border-top:1px solid #c7d2d34d; }
+  .touch-device .death-screen-clock { grid-column:2; grid-row:1; }
+}

@@ -13,16 +13,12 @@ import './death-screen.css';
 import {KillCards} from './kill-cards.js';
 import './kill-cards.css';
 import {HudLoadout} from './hud-loadout.js';
+import {keycap, shortcutHint} from './match-shortcuts.js';
 
 const TEAM_COLORS = { CT: '#6f9ce6', T: '#eabe54' };
-const LOCATION_NAMES = {
-  'T SPAWN': 'T 出生点', 'CT SPAWN': 'CT 出生点', A: 'A 包点', B: 'B 包点',
-  MID: '中路', 'LONG A': 'A 大道', TUNNELS: 'B 洞', CATWALK: 'A 小道',
-};
 const now = () => performance.now();
 const number = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, number(value)));
-const distanceXZ = (a, b) => Math.hypot(number(a?.x) - number(b?.x), number(a?.z) - number(b?.z));
 const distance = (a, b) => Math.hypot(number(a?.x) - number(b?.x), number(a?.y) - number(b?.y), number(a?.z) - number(b?.z));
 const clockText = seconds => {
   const value = Math.max(0, Math.ceil(number(seconds)));
@@ -32,21 +28,24 @@ const clockText = seconds => {
 export class HUD {
   constructor() {
     this.elements = Object.fromEntries([
-      'score-ct', 'score-t', 'mode-label', 'round-time', 'round-state', 'location',
-      'network-status', 'room-label', 'kill-feed', 'toast', 'hitmarker', 'damage-vignette',
+      'score-ct', 'score-t', 'mode-label', 'round-time', 'round-state',
+      'network-status', 'kill-feed', 'toast', 'hitmarker', 'damage-vignette',
       'center-message', 'interact-prompt', 'interact-text', 'health', 'armor', 'money',
-      'slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'weapon-name', 'ammo', 'reserve', 'reload-label',
-      'board-room', 'score-body', 'buy-note', 'weapon-skin', 'hit-damage',
+      'slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'ammo', 'reserve', 'reload-label',
+      'board-room', 'score-body', 'hit-damage',
       'kill-confirm', 'kill-title', 'kill-victim', 'kill-weapon', 'kill-combo',
       'team-roster-ct', 'team-roster-t', 'board-match-state',
     ].map(id => [id, document.getElementById(id)]));
-    this.utilityBelt=document.createElement('div');this.utilityBelt.className='utility-belt';document.getElementById('weapon-name')?.parentElement.append(this.utilityBelt);
+    this.utilityBelt=document.createElement('div');this.utilityBelt.className='utility-belt';document.querySelector('#hud .bottom-right')?.append(this.utilityBelt);
     this.radar = document.getElementById('radar');
     this.context = this.radar?.getContext('2d');
     this.interactFill = this.elements['interact-prompt']?.querySelector('.interact-track i');
     this.interactTrack = this.elements['interact-prompt']?.querySelector('.interact-track');
-    this.messageTitle = this.elements['center-message']?.querySelector('b');
-    this.messageBody = this.elements['center-message']?.querySelector('span');
+    this.messageTitle = this.elements['center-message']?.querySelector('.round-callout-title');
+    this.messageBody = this.elements['center-message']?.querySelector('.round-callout-details');
+    this.countdown = this.elements['center-message']?.querySelector('.round-countdown');
+    this.countdownValue = document.createElement('strong');
+    this.countdown?.append(uiIcon('timer'), this.countdownValue, '秒后开始');
     this.revealed = new Map();
     this.seenEvents = new Set();
     this.feed = [];
@@ -81,7 +80,7 @@ export class HUD {
     if (element && element.textContent !== content) element.textContent = content;
   }
 
-  update(snapshot, self, { ping = 0, fps = 0, transport = null, spectating = null, equippedSkins = null, interactKey='E',canTakeBot=false,touch=false, scoreboardKey = 'Tab', menuKey = 'Esc', nextSpectatorKey = '左键', previousSpectatorKey = '右键' } = {}) {
+  update(snapshot, self, { ping = 0, fps = 0, transport = null, spectating = null, equippedSkins = null, slotShortcuts = ['1','2','3','4','5'], buyKey='B', fireKey='鼠标左键', interactKey='E',canTakeBot=false,touch=false, scoreboardKey = 'Tab', menuKey = 'Esc', nextSpectatorKey = '左键', previousSpectatorKey = '右键' } = {}) {
     if (!snapshot || !self) return;
     const time = now();
     if (this.snapshotTime !== snapshot.time || this.lastSnapshot?.room !== snapshot.room) {
@@ -98,7 +97,7 @@ export class HUD {
     this.lastSelf = self;
     this.myId = self.id;
     this.killCards.update(snapshot,self);
-    this.loadout.update(self, equippedSkins);
+    this.loadout.update(self, equippedSkins, slotShortcuts);
     const elapsed = Math.max(0, (time - this.receivedAt) / 1000);
     this.deathScreen.update(snapshot, self, { elapsed, spectating, interactKey,canTakeBot,touch,scoreboardKey, menuKey, nextSpectatorKey, previousSpectatorKey });
     const round = snapshot.round || {};
@@ -110,9 +109,8 @@ export class HUD {
     this.text('score-ct', number(snapshot.scores?.CT));
     this.text('score-t', number(snapshot.scores?.T));
     this.text('mode-label', mode === 'defuse' ? '经典爆破' : '团队死斗');
-    this.text('room-label', snapshot.room === 'LOCAL' ? '本地人机' : (snapshot.room || '------'));
     this.text('board-room', `${snapshot.room === 'LOCAL' ? '本地人机' : (snapshot.room || '')} · ${mode === 'defuse' ? '经典爆破' : '团队死斗'}`);
-    const linkTag = transport === 'LOCAL' ? ' · 本地人机' : transport === 'UDP' ? ' · UDP直连' : transport === 'WS' ? ' · WS' : '';
+    const linkTag = transport === 'LOCAL' ? ' · 本地' : transport === 'WS' ? ' · WS' : '';
     this.text('network-status', `${Math.round(clamp(ping, 0, 9999))} ms${linkTag} · ${Math.round(clamp(fps, 0, 999))} FPS`);
     const network = this.elements['network-status'];
     if (network) network.style.color = time - this.receivedAt > 2500 ? '#f09b83' : '';
@@ -127,9 +125,15 @@ export class HUD {
     const fallbackSkinId = (self.weapon === 'knife' ? equippedSkins?.knife : equippedSkins?.[self.weapon]) || STARTER_SKINS[self.weapon];
     const heldSkin = getSkin(self.skinId || fallbackSkinId);
     const knifeName = self.weapon === 'knife' ? knifeDisplayName(heldSkin?.id, self.team) : weapon.name;
-    this.text('weapon-name', weapon.burstSize ? knifeName + (self.burstMode ? ' · 三连发' : ' · 半自动') : knifeName);
-    this.text('slot3', self.weapon === 'knife' ? '3 ' + knifeName : '3 近战武器');
-    this.text('weapon-skin', heldSkin?.name || (weapon.slot >= 4 ? '原厂装备' : '原厂涂装'));
+    const slotLabels = ['主武器','手枪',self.weapon === 'knife' ? knifeName : '近战武器','投掷物','C4'];
+    const slotLabelKey = JSON.stringify([slotLabels,slotShortcuts]);
+    if (slotLabelKey !== this.slotLabelKey) {
+      this.slotLabelKey = slotLabelKey;
+      for (let slot=1; slot<=5; slot++) {
+        const node = this.elements[`slot${slot}`], key = keycap(slotShortcuts[slot-1]);
+        node?.replaceChildren(...(key ? [key, slotLabels[slot-1]] : [slotLabels[slot-1]]));
+      }
+    }
     const activeIconId = weaponIconId(self.weapon, heldSkin?.id, self.team);
     const silhouette = document.getElementById('active-weapon-icon');
     if (silhouette && this.iconWeapon !== `${self.weapon}:${activeIconId}`) {
@@ -146,14 +150,7 @@ export class HUD {
     const reload = Math.max(0, number(self.reloadRemaining) - elapsed);
     const protection = Math.max(0, number(self.spawnProtectionRemaining) - elapsed);
     this.text('reload-label', reload > 0 ? `正在换弹 ${reload.toFixed(1)} s` :
-      protection > 0 && self.alive ? `重生保护 ${protection.toFixed(1)} s` :
-        self.hasBomb ? '携带 C4 · 前往 A / B 包点' : weapon.slot === 4 ? '左键投掷 · 4 切换投掷物' : [3,5].includes(weapon.slot) ? '左键轻击 · 右键重击 · B 购买' : 'R 换弹 · B 购买');
-
-    const closest = (MAP.labels || []).reduce((best, label) => {
-      const gap = distanceXZ(self, label);
-      return !best || gap < best.gap ? { label, gap } : best;
-    }, null)?.label;
-    this.text('location', closest ? LOCATION_NAMES[closest.text] || closest.text : MAP.name || 'Dust II');
+      protection > 0 && self.alive ? `重生保护 ${protection.toFixed(1)} s` : '');
 
     const roundLeft = Math.max(0, number(round.timeLeft) - elapsed);
     const bombLeft = Math.max(0, number(bomb.remaining) - elapsed);
@@ -167,57 +164,109 @@ export class HUD {
         : (mode === 'deathmatch' && roomLeft !== null && roomLeft <= 30) ? '#ff7c6e'
           : (mode === 'deathmatch' && roomLeft !== null && roomLeft <= 120) ? '#ffd384' : '';
     }
-    const roomTag = roomLeft !== null && round.phase !== 'matchEnded' ? ` · 房剩 ${clockText(roomLeft)}` : '';
-    this.text('round-state', bomb.state === 'planted' ? `${bomb.site || ''} 区 · 炸弹已安装` :
-      round.phase === 'matchEnded' ? '比赛结束' : mode === 'deathmatch' ? `目标 ${winTarget} 击杀` : round.phase === 'waiting' ? `等待双方玩家 · ${winTarget}胜${roomTag}` :
-        round.phase === 'freeze' ? `回合 ${number(round.number, 1)} · 准备 · ${winTarget}胜${roomTag}` :
-          round.phase === 'ended' ? `下一回合即将开始${roomTag}` : `回合 ${number(round.number, 1)} · ${winTarget}胜${roomTag}`);
+    const roomTag = roomLeft !== null && roomLeft <= 60 ? ` · 房间剩余 ${clockText(roomLeft)}` : '';
+    this.text('round-state', bomb.state === 'planted' ? `${bomb.site ? bomb.site + ' 区 · ' : ''}C4 已安装` :
+      round.phase === 'matchEnded' ? '比赛结束' : mode === 'deathmatch' ? `目标 ${winTarget} 击杀` :
+      round.phase === 'waiting' || round.phase === 'freeze' ? `先胜 ${winTarget} 回合${roomTag}` :
+      round.phase === 'ended' ? `下一回合即将开始${roomTag}` : `第 ${number(round.number, 1)} 回合${roomTag}`);
     if (this.elements['round-state']) {
       this.elements['round-state'].style.color = mode === 'defuse' && bomb.state !== 'planted' && roomLeft !== null && roomLeft <= 60 ? '#ffd384' : '';
     }
 
-    let title = '', subtitle = '';
-    if (mode === 'defuse' && round.phase === 'waiting') {
-      title = '等待交战双方'; subtitle = '邀请朋友加入，或添加机器人开始对局';
-    } else if (round.phase === 'freeze') {
-      title = `回合 ${number(round.number, 1)}`;
-      subtitle = `${Math.ceil(roundLeft)} 秒后出发 · B 购买装备${self.hasBomb ? ' · 你携带炸弹' : ''}`;
-    }
-    if (this.messageTitle) this.messageTitle.textContent = title;
-    if (this.messageBody) this.messageBody.textContent = subtitle;
-    if (this.elements['center-message']) this.elements['center-message'].hidden = !title;
-
-    this.updateInteraction(snapshot, self);
-    const buyLeft = Math.max(0, (number(round.buyEndsAt) - number(snapshot.time)) / 1000 - elapsed);
-    const inBuyZone = (MAP.spawns?.[self.team] || []).some(spawn => distanceXZ(self, spawn) < 9 && Math.abs(number(self.y) - number(spawn.y)) < 3);
-    this.text('buy-note', mode === 'deathmatch' ? '死斗模式可免费更换武器与补充护甲。' :
-      !self.alive ? '阵亡后无法购买，等待下一回合。' : buyLeft <= 0 ? '本回合购买时间已结束。' :
-        !inBuyZone ? `请返回己方出生区购买 · 剩余 ${Math.ceil(buyLeft)} 秒` : `购买时间剩余 ${Math.ceil(buyLeft)} 秒 · 当前 $${number(self.money)}`);
+    this.updateRoundPrompt(mode, round, roundLeft, self, buyKey, touch);
+    this.updateInteraction(snapshot, self, interactKey, fireKey, touch);
     if (time - this.lastBoard >= 250) { this.updateScoreboard(snapshot, self, roomLeft); this.updateRosters(snapshot,self); this.lastBoard = time; }
     this.pruneFeed(time);
   }
 
-  updateInteraction(snapshot, self) {
+  updateRoundPrompt(mode, round, remaining, self, buyKey, touch) {
+    const panel = this.elements['center-message'];
+    if (!panel) return;
+    const waiting = mode === 'defuse' && round.phase === 'waiting';
+    const freeze = round.phase === 'freeze';
+    panel.hidden = !waiting && !freeze;
+    if (panel.hidden) return;
+    const title = waiting ? '等待双方就位' : `第 ${number(round.number, 1)} 回合`;
+    if (this.messageTitle.textContent !== title) this.messageTitle.textContent = title;
+    this.countdown.hidden = !freeze;
+    const seconds = String(Math.ceil(remaining));
+    if (freeze && this.countdownValue.textContent !== seconds) this.countdownValue.textContent = seconds;
+
+    const detailsKey = [waiting, self.alive, self.hasBomb, buyKey, touch].join('|');
+    if (this.roundDetailsKey === detailsKey) return;
+    this.roundDetailsKey = detailsKey;
+    this.messageBody.replaceChildren();
+    if (waiting) {
+      this.messageBody.textContent = '双方有玩家后自动开始';
+    } else if (self.alive) {
+      const buy = touch ? '点按「商店」购买装备' : shortcutHint(buyKey, '购买装备');
+      if (buy) this.messageBody.append(buy);
+      if (self.hasBomb) {
+        const carrier = document.createElement('span');
+        carrier.className = 'round-carrier';
+        carrier.append(uiIcon('c4'), '你携带 C4');
+        this.messageBody.append(carrier);
+      }
+    }
+  }
+
+  updateInteraction(snapshot, self, interactKey, fireKey, touch) {
     const prompt = this.elements['interact-prompt'];
     if (!prompt) return;
     const bomb = snapshot.bomb || {};
-    let text = '', progress = 0, showTrack = false;
+    let title = '', detail = '', icon = 'c4', hold = '', progress = 0, showTrack = false;
     if (self.alive && snapshot.mode === 'defuse' && snapshot.round?.phase === 'live') {
       const site = self.plantSite!==undefined?self.plantSite:self.grounded!==false?legacyBombSiteAt(MAP,self):null;
       if (bomb.actorId === self.id && bomb.action) {
-        text = bomb.action === 'plant' ? `正在安装 · ${site || bomb.site || ''} 区 · 保持按住左键 / E` : '正在拆除炸弹 · 保持按住 E';
+        const planting = bomb.action === 'plant';
+        hold = planting ? '安装' : '拆除';
+        icon = planting ? 'c4' : 'defusekit';
+        title = planting ? '正在安装 C4' : '正在拆除 C4';
+        detail = '保持静止';
         progress = clamp(bomb.progress, 0, 1); showTrack = true;
       } else if (bomb.state === 'planted' && self.team === 'CT' && distance(self, bomb) < 2.8) {
-        text = `按住 E 拆除炸弹 · ${self.defuseKit?5:10} 秒 · 保持静止`; showTrack = true;
-        if (bomb.action === 'defuse' && bomb.actorId) { text = '队友正在拆除炸弹'; progress = clamp(bomb.progress, 0, 1); }
+        icon = 'defusekit';
+        if (bomb.action === 'defuse' && bomb.actorId) {
+          title = '队友正在拆除 C4';
+          progress = clamp(bomb.progress, 0, 1); showTrack = true;
+        } else {
+          title = '拆除 C4'; hold = '拆除';
+          detail = `保持静止 ${self.defuseKit ? 5 : 10} 秒`;
+        }
       } else if (bomb.state === 'carried' && (bomb.carrierId === self.id || self.hasBomb) && site) {
-        text = `按住${self.weapon==='c4'?'左键 / E':' E'} 安装炸弹 · ${site} 区 · 保持静止`; showTrack = true;
+        title = `${site} 区安装 C4`; hold = '安装'; detail = '保持静止';
       } else if (bomb.state === 'dropped' && self.team === 'T' && distance(self, bomb) < 4) {
-        text = '靠近地上的炸弹即可拾取';
+        title = '靠近拾取 C4';
       }
     }
-    prompt.hidden = !text;
-    this.text('interact-text', text);
+    prompt.hidden = !title;
+    if (!title) return;
+    const altKey = hold === '安装' && self.weapon === 'c4' ? fireKey : '';
+    const promptKey = [title, detail, interactKey, altKey, touch].join('|');
+    if (this.interactionKey !== promptKey) {
+      this.interactionKey = promptKey;
+      const heading = document.createElement('strong');
+      heading.append(uiIcon(icon), title);
+      const content = this.elements['interact-text'];
+      content.replaceChildren(heading);
+      if (hold) {
+        const action = document.createElement('span');
+        action.className = 'interaction-action';
+        if (touch) action.textContent = `按住「${hold}」`;
+        else {
+          const keys = [...new Set([interactKey, altKey])].map(keycap).filter(Boolean);
+          if (keys.length) {
+            action.append('按住', keys[0]);
+            if (keys[1]) action.append('或', keys[1]);
+          } else action.textContent = '请先在设置中绑定操作键';
+        }
+        content.append(action);
+      }
+      if (detail) {
+        const note = document.createElement('span'); note.textContent = detail;
+        content.append(note);
+      }
+    }
     if (this.interactFill) this.interactFill.style.width = `${progress * 100}%`;
     if (this.interactTrack) this.interactTrack.hidden = !showTrack;
   }
@@ -261,9 +310,45 @@ export class HUD {
     body.replaceChildren(fragment);
   }
 
-  updateRosters(snapshot,self){
-    const key=JSON.stringify([self.id,...(snapshot.players||[]).map(p=>[p.id,p.name,p.team,p.alive,p.agentId,p.hasBomb,p.health])]);if(key===this.rosterKey)return;this.rosterKey=key;
-    for(const team of ['CT','T']){const host=this.elements[`team-roster-${team.toLowerCase()}`];if(!host)continue;const players=(snapshot.players||[]).filter(p=>p.team===team);host.replaceChildren(...Array.from({length:Math.max(5,players.length)},(_,i)=>{const p=players[i],card=document.createElement('div');card.className=`roster-player${p?'':' empty'}${p&&!p.alive?' dead':''}${p?.id===self.id?' self':''}`;card.dataset.team=team;if(!p){card.append(uiIcon(team));card.title='空位';return card;}card.title=`${p.bot?'BOT ':''}${p.name} · ${p.alive?'存活':'阵亡'}`;const assetPreview=AGENT_ASSETS[p.agentId]?.preview,preview=typeof assetPreview==='string'?assetPreview:assetPreview?.file;if(preview){const image=document.createElement('img');image.src=imageAssetURL(preview);image.alt='';image.className='roster-portrait';card.append(image);}else card.append(uiIcon(team));if(!p.alive)card.append(uiIcon('death','阵亡','roster-death'));const label=document.createElement('span');label.textContent=p.name||'玩家';card.append(label);const health=document.createElement('i');health.style.width=`${p.alive?(p.team===self.team?clamp(p.health,0,100):100):0}%`;card.append(health);if(p.hasBomb&&p.team===self.team)card.append(uiIcon('c4','携带炸弹','roster-bomb'));return card;}));}
+  updateRosters(snapshot,self) {
+    const players = snapshot.players || [];
+    const key = JSON.stringify([self.id,...players.map(p=>[p.id,p.name,p.team,p.alive,p.agentId,p.hasBomb,p.health])]);
+    if (key===this.rosterKey) return;
+    this.rosterKey=key;
+    for (const team of ['CT','T']) {
+      const host=this.elements[`team-roster-${team.toLowerCase()}`];
+      if (!host) continue;
+      const roster=players.filter(p=>p.team===team);
+      const cards=Array.from({length:Math.max(5,roster.length)},(_,i)=>{
+        const p=roster[i], card=document.createElement('div');
+        card.className=`roster-player${p?'':' empty'}${p&&!p.alive?' dead':''}${p?.id===self.id?' self':''}`;
+        card.dataset.team=team;
+        if (!p) {
+          card.append(uiIcon(team));
+          card.title='空位';
+          return card;
+        }
+        const name=p.name||'玩家';
+        card.title=`${name} · ${p.alive?'存活':'阵亡'}`;
+        const assetPreview=AGENT_ASSETS[p.agentId]?.preview, preview=typeof assetPreview==='string'?assetPreview:assetPreview?.file;
+        if (preview) {
+          const image=document.createElement('img');
+          image.src=imageAssetURL(preview);image.alt='';image.className='roster-portrait';
+          card.append(image);
+        } else card.append(uiIcon(team));
+        if (!p.alive) card.append(uiIcon('death','阵亡','roster-death'));
+        const label=document.createElement('span');
+        const botName=p.bot&&name.match(/^(.*?)\s+(BOT\s+\d+)$/);
+        if (botName) label.append(botName[1],document.createElement('br'),botName[2]);
+        else label.textContent=name;
+        const health=document.createElement('i');
+        health.style.width=`${p.alive?(p.team===self.team?clamp(p.health,0,100):100):0}%`;
+        card.append(label,health);
+        if (p.hasBomb&&p.team===self.team) card.append(uiIcon('c4','携带炸弹','roster-bomb'));
+        return card;
+      });
+      host.replaceChildren(...cards);
+    }
   }
 
   radarFrame(snapshot,viewer,focus,time,bombCamera,rotate){
@@ -284,7 +369,6 @@ export class HUD {
     this.deathScreen.event(event, snapshot, myId);
     const players = snapshot?.players || [];
     const me = players.find(player => player.id === myId) || this.lastSelf;
-    this.killCards.update(snapshot,me);
     const find = id => players.find(player => player.id === id);
     if (event.type === 'shot') {
       const shooter = find(event.shooterId);
@@ -301,7 +385,9 @@ export class HUD {
       const node = document.createElement('div');
       node.className = `kill-entry${ownAssist?' own assister':''}${event.killerId === myId ? ' own killer' : ''}${event.victimId === myId?' victim':''}`;
       const killerLabel = document.createElement('span');
-      killerLabel.textContent = event.killerName || killer?.name || (event.killerId ? '玩家' : '环境');
+      killerLabel.textContent = event.weapon === 'c4' && !event.killerId
+        ? 'C4'
+        : event.killerName || killer?.name || (event.killerId ? '玩家' : '环境');
       killerLabel.style.color = TEAM_COLORS[killer?.team] || '#d2d8cc';
       const killKnifeSkin = event.weapon === 'knife' ? (event.weaponSkin || (killer?.weapon === 'knife' ? killer.skinId : null)) : null;
       const killIcon = weaponIconId(event.weapon, killKnifeSkin, killer?.team);
@@ -323,15 +409,13 @@ export class HUD {
       this.revealed.delete(event.victimId);
     } else if (event.type === 'round_start') {
       this.combo = 0;
-      this.revealed.clear(); this.toast('新回合开始 · B 购买装备');
+      this.revealed.clear();
     } else if (event.type === 'bomb_planted') {
-      this.toast(`${event.site || ''} 区炸弹已安装 · 40 秒倒计时`);
+      this.toast(uiIcon('c4'), event.site ? `${event.site} 区已安装 C4` : 'C4 已安装');
     } else if (event.type === 'bomb_defused') {
-      this.toast('炸弹已拆除');
+      this.toast(uiIcon('defusekit'), 'C4 已拆除');
     } else if (event.type === 'bomb_exploded') {
-      this.toast('炸弹爆炸');
-    } else if (event.type === 'buy' && event.playerId === myId) {
-      this.toast(event.weapon === 'armor' ? '护甲已补充' : `已装备 ${(EQUIPMENT[event.weapon]||getWeapon(event.weapon)).name}`);
+      this.toast(uiIcon('c4'), 'C4 已引爆');
     }
   }
 
@@ -342,10 +426,10 @@ export class HUD {
     });
   }
 
-  toast(text) {
-    this.text('toast', text);
+  toast(...parts) {
     const element = this.elements.toast;
     if (!element) return;
+    element.replaceChildren(...parts.filter(Boolean));
     clearTimeout(this.toastTimer); element.style.opacity = '1';
     this.toastTimer = setTimeout(() => { element.style.opacity = '0'; }, 2800);
   }

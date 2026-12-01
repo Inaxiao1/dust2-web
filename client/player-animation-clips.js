@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 
 const cachedClips=new WeakMap();
+export function tracksForBones(bones){
+  const matches=new Map();
+  return track=>{
+    if(!matches.has(track.name))matches.set(track.name,bones.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
+    return matches.get(track.name);
+  };
+}
 
 // AnimationMixers bind the shared tracks to each character's own skeleton.
 export function playerAnimationClips(source) {
@@ -10,7 +17,7 @@ export function playerAnimationClips(source) {
   if(native)for(const joint of ['spine_3','wpnPivot']){
     source.scene.getObjectByName(joint)?.traverse(bone=>upperBones.add(bone.name));
   }
-  const isUpper=track=>upperBones.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName);
+  const isUpper=tracksForBones(upperBones);
   for(const clip of source.animations){
     if(native&&clip.name.startsWith('grenade/')){
       const additive=/\/(idle|crouchIdle)$/.test(clip.name);

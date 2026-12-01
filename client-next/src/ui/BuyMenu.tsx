@@ -31,8 +31,8 @@ export function BuyMenu(props: {
           </div>
           <div class="row">
             <button class="secondary" onClick={() => props.onRefund(props.currentWeapon)}>退还当前武器</button>
-            <button class="secondary" onClick={() => props.onDrop()}>丢弃主武器 (G)</button>
-            <button class="secondary" onClick={() => props.onClose()}>关闭 (B)</button>
+            <button class="secondary" onClick={() => props.onDrop()}><kbd>G</kbd> 丢弃主武器</button>
+            <button class="secondary" onClick={() => props.onClose()}><kbd>B</kbd> 关闭</button>
           </div>
         </div>
 

@@ -1,7 +1,9 @@
+import hubSheetCss from './hub-sheet.css?inline';
 import interfaceCss from './interface.css?inline';
 import controlsCss from './controls.css?inline';
 import agentsCss from './agents.css?inline';
 import loadoutCss from './loadout-menu.css?inline';
+import cs2Fonts from './cs2-fonts.css?inline';
 import skinsCss from './skins.css?inline';
 import progressionCss from './progression.css?inline';
 import mailCss from './mail.css?inline';
@@ -10,7 +12,7 @@ import touchLayoutEditorCss from './touch-layout-editor.css?inline';
 import { preferences } from './persistence.js';
 import { getSharedToyProgress } from './toy-cloud-progress.js';
 import { initDownloadOrigin } from './download-origin.js';
-import { DEFAULT_CROSSHAIR, normalizeCrosshair } from '../shared/cs2-settings.js';
+import { DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMouseSensitivity } from '../shared/cs2-settings.js';
 import { normalizeVideo, viewportSize } from '../shared/video-settings.js';
 import { normalizeBotDifficulty } from '../shared/bot-difficulty.js';
 import { normalizeClarity, normalizeFlatScale } from '../shared/render-quality.js';
@@ -27,7 +29,6 @@ import { LoadoutMenu } from './loadout-menu.js';
 import { SkinMenu } from './skin-menu.js';
 import { ProgressionMenu } from './progression-menu.js';
 import { MailMenu } from './mail-menu.js';
-import { upgradeAllSelects } from './tactical-select.js';
 import { getStoredVisualStyle, setStoredVisualStyle } from './arena-look-presets.js';
 
 let hubPromise = null;
@@ -38,7 +39,7 @@ function createHub() {
     if (!document.getElementById('lobbyHubInlineStyles')) {
       const style = document.createElement('style');
       style.id = 'lobbyHubInlineStyles';
-      style.textContent = [interfaceCss, controlsCss, agentsCss, loadoutCss, skinsCss, progressionCss, mailCss, touchControlsCss, touchLayoutEditorCss].join('\n');
+      style.textContent = [cs2Fonts, interfaceCss, controlsCss, agentsCss, loadoutCss, skinsCss, progressionCss, mailCss, touchControlsCss, touchLayoutEditorCss, hubSheetCss].join('\n');
       document.head.append(style);
     }
     try {
@@ -53,7 +54,7 @@ function createHub() {
     const storedSettings = preferences.readJSON('dust2.cs-settings.v1');
     const videoDefaults = { aspect: '4:3', display: 'stretch' };
     let video = normalizeVideo({ ...videoDefaults, ...storedSettings });
-    let sensitivity = Math.max(0.05, Math.min(100, Number(storedSettings.sensitivity) || 1));
+    let sensitivity = normalizeMouseSensitivity(storedSettings.sensitivity);
     let zoomSensitivity = Math.max(0.05, Math.min(10, Number(storedSettings.zoomSensitivity) || 1));
     let invertY = Boolean(storedSettings.invertY);
     let crosshairSettings = normalizeCrosshair(storedSettings.crosshair || DEFAULT_CROSSHAIR);
@@ -128,7 +129,7 @@ function createHub() {
         if (values.radarRotate !== undefined) radarRotate = values.radarRotate;
         if (values.flatRenderScale !== undefined) flatRenderScale = normalizeFlatScale(values.flatRenderScale);
         if (values.mobileClarity !== undefined) mobileClarity = normalizeClarity(values.mobileClarity);
-        if (values.sensitivity !== undefined) sensitivity = values.sensitivity;
+        if (values.sensitivity !== undefined) sensitivity = normalizeMouseSensitivity(values.sensitivity);
         if (values.zoomSensitivity !== undefined) zoomSensitivity = values.zoomSensitivity;
         if (values.invertY !== undefined) invertY = Boolean(values.invertY);
         if (values.crosshair) crosshairSettings = values.crosshair;
@@ -173,28 +174,10 @@ function createHub() {
     });
     mountTouchSettings(settingsUI, lobbyTouch);
 
-    upgradeAllSelects(settingsUI.element, {
-      'cs-aspect': { variant: 'pills' },
-      'cs-display': { variant: 'pills' },
-      'cs-radar-direction': { variant: 'pills' },
-      'cs-quality': { variant: 'cards' },
-      'cs-flat-render-scale': { variant: 'pills' },
-      'cs-mobile-clarity': { variant: 'pills' },
-      'frame-limit': { variant: 'pills' },
-      'bot-difficulty': { variant: 'cards' },
-      'music-kit': { variant: 'grid' },
-      'music-preview-cue': { variant: 'grid', compact: true },
-      'touch-mode': { variant: 'pills' },
-    });
-
     const progressStore = getSharedToyProgress(globalThis[Symbol.for('cs2.toyIdentity')] || null);
     void progressStore.init();
 
-    const progression = new ProgressionMenu({
-      progressStore,
-      onOpenSkins: () => skins.open(),
-      onOpenAgents: () => agents.open(),
-    });
+    const progression = new ProgressionMenu({ progressStore });
     const mailbox = new MailMenu({
       progressStore,
       onOpenSkins: () => skins.open(),
@@ -203,19 +186,15 @@ function createHub() {
     const skins = new SkinMenu({
       progressStore,
       onEquip: async () => {},
-      onLoadout: () => armory.open(),
-      onProgression: () => progression.open(),
     });
     const armory = new LoadoutMenu({
       progressStore,
       getSkins: () => skins.loadout,
       onApply: async (next) => next,
-      openSkins: () => skins.open(),
       canEdit: () => true,
     });
     const agents = new AgentMenu({
       progressStore,
-      onProgression: () => progression.open(),
       onEquip: async (agent, next) => {
         setTimeout(() => {
           window.dispatchEvent(new CustomEvent('cs2-agent-updated', { detail: { agent, loadout: next } }));

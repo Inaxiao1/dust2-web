@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { startGameServer } from '../server/index.js';
-import { queryRoomAppearance,queryRoomSkins,preloadRoomSkins,prepareRoomWeapons,readRoomAppearance,reserveWarmIds } from '../client/room-skin-preload.js';
+import { queryRoomAppearance,queryRoomSkins,preloadRoomSkins,prepareRoomWeapons,readRoomAppearance,reserveWarmIds,takePreloadedSkin } from '../client/room-skin-preload.js';
 import { getSkin, SKINS } from '../shared/skins.js';
+import {skinResources} from '../shared/room-cosmetics.js';
 
 test('real preflight lists active and dropped finishes without joining, then real client uses the cached manifest', async t => {
   const server=await startGameServer({port:0,host:'127.0.0.1'});
@@ -33,7 +34,7 @@ test('real preflight lists active and dropped finishes without joining, then rea
   assert.equal(ids[0],appearance.activeSkinIds[0]);
   assert(!ids.includes(unowned.id));
   assert.equal(room.humanCount,1);assert.equal(server.rooms.size,1);
-  await assert.rejects(queryRoomSkins(url,'NOSUCH',{Socket:WebSocket}),/房间/);
+  await assert.rejects(queryRoomSkins(url,'NOSUCH',{Socket:WebSocket}),{code:'ROOM_GONE',message:/房间/});
   assert.equal(server.rooms.size,1);
   const cached=new Set(),network=[];
   const deps={pageURL:'https://example.test/game/',saved:async hash=>cached.has(hash),fetchAsset:async(url,options)=>{
@@ -78,6 +79,24 @@ test('reserve decoding has separate phone and desktop budgets and excludes visib
     assert(warm.every(id=>!active.includes(id)));
     assert.equal(new Set(warm).size,warm.length);
     assert(warm.reduce((sum,id)=>{const s=getSkin(id);return sum+s.bytes+(s.animation?.bytes||0);},0)<=(mobile?4:12)*1024*1024);
+  }
+});
+
+test('spawn prefetch limits concurrent transfers and reuses verified response bodies once',async()=>{
+  const ids=['ak47-wild-lotus','ak47-vulcan','m9-vanilla'];
+  let active=0,peak=0;
+  const stats=await preloadRoomSkins(ids,{
+    pageURL:'https://example.test/',concurrency:2,reuseDownloaded:true,saved:async()=>false,
+    fetchAsset:async(_url,{sha256,onProgress})=>{
+      peak=Math.max(peak,++active);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;onProgress({cached:true,fromCache:false});return new Response(sha256);
+    },
+  });
+  assert.equal(peak,2);assert.equal(stats.done,stats.total);
+  for(const item of skinResources(ids)){
+    assert.equal(await takePreloadedSkin(item).text(),item.sha256);
+    assert.equal(takePreloadedSkin(item),null);
   }
 });
 

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import {gameGLTFLoader} from './gltf-loader.js';
 import {AGENT_ASSETS} from '../shared/agent-assets.js';
-import {fetchCachedAsset} from './loading.js';
+import {assetURL,fetchCachedAsset} from './loading.js';
+import {tracksForBones} from './player-animation-clips.js';
 export {loadAgentArms,requestAgentArms,loadedAgentArms,agentArmsCacheStatus} from './agent-arms.js';
 
 export const DEFAULT_AGENTS=Object.freeze({
@@ -13,9 +14,10 @@ const agents=new Map(),pending=new Map(),retry=new Map();let animationSource=nul
 function prepare(source){
  if(!animationSource||source.scene.userData.cs2DefaultAgent)return source;
  const names=new Set();source.scene.traverse(node=>names.add(node.name));
+ const bound=tracksForBones(names);
  source.animations=animationSource.animations.map(original=>new THREE.AnimationClip(
   original.name,Math.max(.1,original.duration),
-  original.tracks.filter(track=>names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName)),
+  original.tracks.filter(bound),
   original.blendMode
  ));
  source.scene.userData.cs2DefaultAgent=true;return source;
@@ -27,13 +29,21 @@ export async function loadAgent(id,{onProgress,signal}={}){
  const task=(async()=>{const response=await fetchCachedAsset(new URL(asset.model,document.baseURI).href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal});if(!response.ok)throw Error('探员下载失败');const source=await gameGLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',new URL(asset.model,document.baseURI)).href);prepare(source);agents.set(id,source);return source;})();pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
 export function requestAgent(id){if(!id||agents.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgent(id).catch(()=>{});}
-export async function loadPlayerAssets(loader){
- const animUrl=new URL('assets/characters-cs2/animations.glb',document.baseURI).href;
- const animResp=await fetchCachedAsset(animUrl);
- animationSource=await loader.parseAsync(await animResp.arrayBuffer(),new URL('.',animUrl).href);
- const [CT,T]=await Promise.all([loadAgent('ct-sas'),loadAgent('t-phoenix')]);
+export async function loadPlayerAssets(loader,signal){
+ async function loadAnimations(){
+  if(animationSource)return;
+  const url=new URL('assets/characters-cs2/animations.glb',document.baseURI);
+  const verified=assetURL(url.href);
+  const response=verified.startsWith('blob:')?await fetch(verified,{signal}):await fetchCachedAsset(url.href,{signal});
+  const source=await loader.parseAsync(await response.arrayBuffer(),new URL('.',url).href);
+  signal?.throwIfAborted();
+  animationSource=source;
+ }
+ const results=await Promise.allSettled([loadAgent('ct-sas',{signal}),loadAgent('t-phoenix',{signal}),loadAnimations()]);
+ const failure=results.find(result=>result.status==='rejected');
+ if(failure)throw failure.reason;
  for(const source of agents.values())prepare(source);
- return {CT,T};
+ return {CT:results[0].value,T:results[1].value};
 }
 
 /** Native forward/back/strafe pose in the same yaw frame as shared physics. */

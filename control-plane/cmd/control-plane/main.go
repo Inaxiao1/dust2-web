@@ -107,14 +107,10 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	sigUsr := make(chan os.Signal, 1)
-	signal.Notify(sigUsr, syscall.SIGUSR2)
-	go func() {
-		for range sigUsr {
-			srvAPI.BeginDrain()
-			log.Printf("control-plane entering drain mode")
-		}
-	}()
+	listenForDrain(func() {
+		srvAPI.BeginDrain()
+		log.Printf("control-plane entering drain mode")
+	})
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

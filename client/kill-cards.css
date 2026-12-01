@@ -1,12 +1,9 @@
 /* Original Panorama number-card and kill-type pip share identical bounds. */
-#kill-cards{position:absolute;bottom:-10px;left:50%;transform:translateX(-50%);width:150px;height:152px;text-align:center;pointer-events:none;filter:drop-shadow(0 2px 3px #0008)}
+#kill-cards{position:absolute;bottom:-10px;left:50%;transform:translateX(-50%);width:150px;height:152px;text-align:center;pointer-events:none;will-change:transform}
 .kill-card-fan{position:absolute;inset:0}
 .kill-card{position:absolute;left:50%;bottom:0;width:58px;height:152px;margin-left:-29px;transform:translate(var(--shift),var(--lift)) rotate(var(--angle));transform-origin:50% 100%}
 .kill-card .cs2-icon{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;filter:none}
 .kill-card-total{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #kill-cards[data-count="0"]{visibility:hidden}
-.kill-card.earned{animation:kill-card-arrive .7s ease-out both}
-@keyframes kill-card-arrive{0%,30%{filter:brightness(4)}100%{filter:brightness(1)}}
 #hud #kill-confirm{bottom:160px;min-width:160px;gap:2px}#kill-confirm .kill-medal,#kill-confirm #kill-weapon{display:none}#hud #kill-confirm>b{font-size:11px;letter-spacing:2px}#kill-confirm #kill-victim{font-size:12px}
 @media(max-height:640px){#kill-cards{bottom:-16px;transform:translateX(-50%) scale(.65);transform-origin:50% 100%}#hud #kill-confirm{bottom:115px}}
-@media(prefers-reduced-motion:reduce){.kill-card.earned{animation:none}}

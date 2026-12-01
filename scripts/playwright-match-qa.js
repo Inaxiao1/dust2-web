@@ -1,7 +1,7 @@
 async(page)=>{
  const status=()=>page.evaluate(()=>window.__dust2.getStatus());
  async function lock(){if(await page.evaluate(()=>!!document.pointerLockElement))return;await page.waitForTimeout(700);if(await page.locator('#resume-button').isVisible())await page.locator('#resume-button').click();await page.waitForFunction(()=>!!document.pointerLockElement);}
- await page.keyboard.press('Escape');await page.locator('#host-bots').selectOption('6');await page.locator('#host-bots-apply').click();await page.waitForFunction(()=>window.__dust2.getStatus().desiredBots===6);await lock();
+ await page.waitForFunction(()=>window.__dust2.getStatus().players.some(p=>p.bot));await lock();
  await page.request.post('http://127.0.0.1:3004/defuse');await page.request.post('http://127.0.0.1:3004/kill');await page.waitForTimeout(1750);
  const death=await status();if(death.player.alive||!death.spectatingId||!death.viewModel.visible)throw Error('Spectator weapon missing');if(await page.locator('#pause-menu').isVisible())throw Error('Death opened menu');await page.screenshot({path:'output/playwright/gameplay-death-spectator.png'});
  const before=(await status()).player;

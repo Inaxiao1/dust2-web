@@ -1,5 +1,5 @@
 const XZ_UNITS = .0254;
-const ZOOM = 1.72;
+const ZOOM = 1.3;
 
 export function radarFloor(overview, y, units=XZ_UNITS) {
   const split=Number(overview?.verticalsections?.lower?.AltitudeMax);
@@ -21,8 +21,10 @@ export function createRadarView({width,height,overview={},units=XZ_UNITS,focus,y
     const x=(p.x-focus.x)*factor/scale,y=(p.z-focus.z)*factor/scale;
     return {x:cx+x*c-y*s,y:cy+x*s+y*c};
   }
-  function edge(p,padding=16) {
-    const v=point(p),dx=v.x-cx,dy=v.y-cy,len=Math.hypot(dx,dy),limit=radius-padding;
+  function edge(p,padding=16,offsetY=0) {
+    const v=point(p);
+    v.y+=offsetY;
+    const dx=v.x-cx,dy=v.y-cy,len=Math.hypot(dx,dy),limit=radius-padding;
     if(len<=limit)return {...v,atEdge:false};
     return {x:cx+dx*limit/len,y:cy+dy*limit/len,atEdge:true,angle:Math.atan2(dy,dx)};
   }

@@ -27,11 +27,11 @@ export class GameChat {
       <div class="chat-form chat-quick-panel" hidden>
         <div class="chat-quick-head">
           <button type="button" class="chat-channel">队伍</button>
-          <span class="chat-quick-title">战术快捷指令（按 Esc 关闭）</span>
-          <button type="button" class="chat-close" aria-label="关闭指令">×</button>
+          <span class="chat-quick-title">战术指令</span>
+          <button type="button" class="chat-close" aria-label="关闭指令"><kbd class="match-keycap">Esc</kbd> 关闭</button>
         </div>
         <div class="chat-quick-grid">
-          ${QUICK_COMMS.map((text, idx) => `<button type="button" class="chat-quick-btn" data-quick-idx="${idx}"><kbd>${idx + 1}</kbd><span>${text}</span></button>`).join('')}
+          ${QUICK_COMMS.map((text, idx) => `<button type="button" class="chat-quick-btn" data-quick-idx="${idx}"><kbd class="match-keycap">${idx + 1}</kbd><span>${text}</span></button>`).join('')}
         </div>
       </div>
       <span class="chat-status" role="status"></span>`;

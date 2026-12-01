@@ -17,9 +17,11 @@ export { ViewWeapon } from './viewmodel.js';
 const loader=new GLTFLoader();
 const library={};
 const sourceBasisInverse=new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(-.5,-.5,-.5,.5)).invert();
-export async function loadModels(){
-  const agents=await loadPlayerAssets(loader);library.swat=agents.CT;library.hoodie=agents.T;
-  await loadViewModels(library);
+export async function loadModels(signal){
+  const [agents,view]=await Promise.allSettled([loadPlayerAssets(loader,signal),loadViewModels(library,signal)]);
+  if(agents.status==='rejected')throw agents.reason;
+  if(view.status==='rejected')throw view.reason;
+  library.swat=agents.value.CT;library.hoodie=agents.value.T;
 }
 
 function box(w,h,d,color){return new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color,roughness:.8}));}
@@ -45,9 +47,17 @@ function updateWorldGrips(bindings){
   }
 }
 
+class PlayerGroup extends THREE.Group{
+  updateMatrixWorld(force){
+    // The renderer walks every bone even on invisible groups. A visible actor
+    // refreshes its hierarchy on the first frame it comes back on screen.
+    if(this.visible)super.updateMatrixWorld(force);
+  }
+}
+
 export class PlayerModel{
   constructor(team,scene,agentId,{weaponId,skinId}={}){
-    this.group=new THREE.Group();this.team=team;scene.add(this.group);this.current='';this.dead=false;this.ownedResources=new Set();this.disposed=false;
+    this.group=new PlayerGroup();this.team=team;scene.add(this.group);this.current='';this.dead=false;this.ownedResources=new Set();this.disposed=false;
     this.agentId=agentId||(team==='CT'?'ct-sas':'t-phoenix');const source=loadedPlayerAsset(this.agentId)||library[team==='CT'?'swat':'hoodie'];
     if(source){this.model=clone(source.scene);this.nativeAgent=!!source.scene.userData.cs2DefaultAgent;this.model.rotation.y=Math.PI;this.group.add(this.model);this.mixer=new THREE.AnimationMixer(this.model);this.clips=playerAnimationClips(source);this.actions={};this.model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}if(/pistol/i.test(o.name))o.visible=false;});this.animate(this.nativeAgent?'rifle/idle':'Idle_Gun_Pointing');}
     else{this.model=new THREE.Group();this.group.add(this.model);const torso=box(.55,.7,.33,team==='CT'?0x3c5662:0x967746);torso.position.y=1.04;this.model.add(torso);const head=new THREE.Mesh(new THREE.SphereGeometry(.2,12,10),new THREE.MeshStandardMaterial({color:0xa78b70}));head.position.y=1.61;this.model.add(head);for(const x of [-.15,.15]){const leg=box(.2,.7,.2,0x344036);leg.position.set(x,.35,0);this.model.add(leg);}this.model.traverse(o=>{if(o.isMesh){this.ownedResources.add(o.geometry);for(const material of [].concat(o.material))this.ownedResources.add(material);}});}
@@ -151,8 +161,15 @@ export class PlayerModel{
     const primed=p.grenadeState?.state==='primed';this.grenadePose(p.crouch?(primed?'crouchPullpin':'crouchIdle'):(primed?'pullpin':'idle'),primed);
   }
   update(p,dt,{exactPosition=false,animationRate=60}={}){
-    const target=new THREE.Vector3(p.x,p.y,p.z);if(exactPosition||!this.placed||this.group.position.distanceTo(target)>9){this.group.position.copy(target);this.placed=true;}else this.group.position.lerp(target,Math.min(1,dt*15));
-    let delta=p.yaw-this.group.rotation.y;delta=Math.atan2(Math.sin(delta),Math.cos(delta));this.group.rotation.y+=delta*(exactPosition?1:Math.min(1,dt*18));
+    if(exactPosition){
+      this.group.position.set(p.x,p.y,p.z);this.group.rotation.y=p.yaw;this.placed=true;
+    }else{
+      const target=new THREE.Vector3(p.x,p.y,p.z);
+      if(!this.placed||this.group.position.distanceTo(target)>9){this.group.position.copy(target);this.placed=true;}
+      else this.group.position.lerp(target,Math.min(1,dt*15));
+      const delta=p.yaw-this.group.rotation.y;
+      this.group.rotation.y+=Math.atan2(Math.sin(delta),Math.cos(delta))*Math.min(1,dt*18);
+    }
     this.animationElapsed=(this.animationElapsed||0)+dt;
     const stateChanged=this.dead===p.alive||this.weaponId!==p.weapon||this.crouched!==!!p.crouch;
     if(!stateChanged&&this.animationElapsed<1/animationRate)return;

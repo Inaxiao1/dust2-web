@@ -34,9 +34,62 @@ function floorSign(map,y,focusY){
   }else if(Math.abs(y-focusY)<3)return '';
   return y>focusY?'above':'below';
 }
+function paintBombSites(ctx,view,map,focus,marker,time){
+  const labels=[];
+  const device=marker&&marker.kind!=='site'?view.edge(marker.point,18):null;
+  for(const site of ['A','B']){
+    const point=map.sites?.[site];
+    if(!Number.isFinite(point?.x)||!Number.isFinite(point.z))continue;
+    // Lift letters off players and C4, then clamp the whole glyph inside the rim.
+    const projected=view.edge(point,22,-14);
+    if(device&&Math.hypot(projected.x-device.x,projected.y-device.y)<22){
+      // Leave room for the live C4 icon even when both markers share an edge.
+      const inward=Math.atan2(view.cy-device.y,view.cx-device.x);
+      projected.x=device.x+30*Math.cos(inward);
+      projected.y=device.y+30*Math.sin(inward);
+    }
+    labels.push({site,point,...projected});
+  }
+  // Stacked floors and distant sites on the same bearing can project to one spot.
+  if(labels.length===2){
+    const [a,b]=labels,dx=b.x-a.x,dy=b.y-a.y,distance=Math.hypot(dx,dy);
+    if(distance<24){
+      // On exactly the same bearing, separate along the rim, keeping both inside.
+      const angle=distance>.01?Math.atan2(dy,dx):Math.atan2(a.y-view.cy,a.x-view.cx)+Math.PI/2;
+      const shift=(24-distance)/2;
+      const sx=Math.cos(angle)*shift,sy=Math.sin(angle)*shift;
+      a.x-=sx;a.y-=sy;b.x+=sx;b.y+=sy;
+    }
+  }
+  ctx.save();
+  ctx.font='bold 23px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.lineJoin='round';ctx.lineWidth=4;ctx.strokeStyle='#141b1e';
+  const floor=radarFloor(map.overview,focus.y,map.metersPerSourceUnit);
+  for(const {site,point,x,y,atEdge,angle} of labels){
+    const announced=marker?.kind==='site'&&marker.site===site;
+    const otherFloor=radarFloor(map.overview,point.y,map.metersPerSourceUnit)!==floor;
+    const color=announced?'#ff816d':otherFloor?'#c9c6b8':'#ffdc85';
+    if(atEdge){
+      const dx=Math.cos(angle),dy=Math.sin(angle);
+      const tipX=view.cx+dx*(view.radius-3),tipY=view.cy+dy*(view.radius-3);
+      ctx.beginPath();ctx.moveTo(tipX,tipY);
+      ctx.lineTo(tipX-7*dx-4*dy,tipY-7*dy+4*dx);
+      ctx.lineTo(tipX-7*dx+4*dy,tipY-7*dy-4*dx);
+      ctx.closePath();ctx.stroke();ctx.fillStyle=color;ctx.fill();
+    }
+    if(announced){
+      const pulse=(time%760)/760;
+      ctx.save();ctx.globalAlpha=.8*(1-pulse);ctx.lineWidth=2;
+      circle(ctx,x,y,12+pulse*5,null,'#ff6855');ctx.restore();
+    }
+    ctx.fillStyle=color;
+    ctx.strokeText(site,x,y);ctx.fillText(site,x,y);
+  }
+  ctx.restore();
+}
 function paintBomb(ctx,view,marker,map,focusY,time){
   const target=view.edge(marker.point,18),{x,y}=target;
-  const carried=marker.kind==='carried',site=marker.kind==='site',planted=marker.kind==='planted'||site;
+  const carried=marker.kind==='carried',planted=marker.kind==='planted';
   const color=planted?'#ff6855':'#ffcc55';
   ctx.save();
   if(target.atEdge)chevron(ctx,{x:x+Math.cos(target.angle)*10,y:y+Math.sin(target.angle)*10},target.angle+Math.PI/2,color,4);
@@ -47,9 +100,8 @@ function paintBomb(ctx,view,marker,map,focusY,time){
     ctx.globalAlpha=.78*(1-progress);ctx.lineWidth=2;circle(ctx,x,y,radius+progress*7,null,color);ctx.globalAlpha=1;
   }
   ctx.lineWidth=1.8;circle(ctx,cx,cy,radius,'#281f15',color);
-  const icon=site?null:loaded(symbolURLs.bomb);
-  if(site){ctx.fillStyle=color;ctx.textAlign='center';ctx.font='bold 13px sans-serif';ctx.fillText(marker.site,cx,cy+4);}
-  else if(icon){const w=carried?16:22;ctx.drawImage(icon,cx-w/2,cy-w*.355,w,w*.71);}
+  const icon=loaded(symbolURLs.bomb);
+  if(icon){const w=carried?16:22;ctx.drawImage(icon,cx-w/2,cy-w*.355,w,w*.71);}
   else {ctx.fillStyle=color;ctx.textAlign='center';ctx.font='bold 9px sans-serif';ctx.fillText('C4',cx,cy+3);}
   const level=floorSign(map,marker.point.y,focusY);
   if(level){
@@ -69,6 +121,8 @@ export function renderMatchRadar({canvas,ctx,map,image,snapshot,viewer,focus,tim
   ctx.beginPath();ctx.arc(view.cx,view.cy,view.radius,0,Math.PI*2);ctx.clip();
   ctx.fillStyle='#111816';ctx.fillRect(0,0,width,height);
   if(background){ctx.globalAlpha=.89;view.background(ctx,background);ctx.globalAlpha=1;}
+  const marker=bombRadarMarker(snapshot,viewer,{bombCamera,sites:map.sites,focus});
+  if(snapshot.mode==='defuse')paintBombSites(ctx,view,map,focus,marker,time);
   for(const p of snapshot.players||[]){
     if(!p.alive||p.team!==viewer.team||p.id===focus.id)continue;
     const point=view.edge(p,8),color=p.team==='T'?'#eabe54':'#83acdf';
@@ -98,7 +152,6 @@ export function renderMatchRadar({canvas,ctx,map,image,snapshot,viewer,focus,tim
     const p=view.point(report);ctx.globalAlpha=Math.min(1,(report.until-time)/450);circle(ctx,p.x,p.y,3.5,'#ee8169');ctx.globalAlpha=1;
   }
   if(!bombCamera)chevron(ctx,{x:view.cx,y:view.cy},view.yaw-(focus.yaw||0),viewer.alive||focus.id!==viewer.id?'#f3ffc7':'#aaaaaa',7.8);
-  const marker=bombRadarMarker(snapshot,viewer,{bombCamera,sites:map.sites,focus});
-  if(marker)paintBomb(ctx,view,marker,map,focus.y,time);
+  if(marker&&marker.kind!=='site')paintBomb(ctx,view,marker,map,focus.y,time);
   ctx.restore();
 }

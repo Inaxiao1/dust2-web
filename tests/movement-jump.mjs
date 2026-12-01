@@ -55,6 +55,41 @@ test('a press just before landing is buffered; stale grounded cannot grant an ai
   stepPlayer(stale,{jumpId:1},1/60);assert.ok(stale.vy<3);assert.equal(stale.grounded,false);
 });
 
+test('touchdown replaces sideways or backwards momentum with the held direction',()=>{
+  for(const airMovement of ['legacy','source']){
+    initPhysics(plane(),null,{airMovement});
+    for(const vx of [-6,0,6]){
+      const p=createPlayerState({y:.044});
+      Object.assign(p,{vx,vy:-3,vz:4});
+      const speed=Math.hypot(p.vx,p.vz);
+      stepPlayer(p,{right:1,yaw:0},1/60);
+      assert.equal(p.grounded,true);
+      assert.ok(p.vx>2,JSON.stringify(p));
+      assert.ok(Math.abs(p.vz)<1e-8,'The previous direction stops carrying on contact');
+      assert.ok(p.vx<=speed,'Landing does not increase the total speed');
+      const {x,z}=p;
+      stepPlayer(p,{right:1,yaw:0},1/60);
+      assert.ok(p.x>x);
+      assert.ok(Math.abs(p.z-z)<1e-8,'The next step moves only in the requested direction');
+    }
+  }
+});
+
+test('an early re-press hops off the landing frame in the newly held direction',()=>{
+  initPhysics(plane(),null,{airMovement:'source'});
+  const p=createPlayerState({y:.32});
+  Object.assign(p,{vx:6,vy:-2});
+  for(let frame=0;frame<10&&p.vy<=0;frame++){
+    stepPlayer(p,{forward:1,jumpId:frame<1?1:2},1/60);
+    if(frame<5)assert.ok(p.vy<0,'The queued edge cannot cause an air jump');
+  }
+  assert.equal(p.grounded,false);
+  assert.ok(p.vy>7,'The buffered jump launches as soon as the floor is reached');
+  assert.equal(p.lastJumpId,2);
+  assert.equal(p.jumpBufferRemaining,0);
+  assert.ok(p.vz<-2&&Math.abs(p.vx)<1e-8,'The next jump follows the held input');
+});
+
 test('air crouch retracts at most 18 Source units and cannot create repeated vertical boosts',()=>{
   initPhysics(plane());const normal=jumpArc(settle()),duck=jumpArc(settle(),1/60,6);
   assert.ok(Math.abs((duck.apex-normal.apex)-CROUCH_JUMP_LIFT)<.002);

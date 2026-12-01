@@ -23,13 +23,12 @@ export function mountPortalRoom(id, graphicsMode) {
   brand.innerHTML = '<span class="portal-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>随时随地CS</strong>';
   const loadingBrand = document.querySelector('#loading-screen .loading-header .wordmark');
   loadingBrand.replaceWith(brand.cloneNode(true));
-  document.querySelector('#loading-screen .loading-map-title .eyebrow').textContent = 'DEPLOYMENT // 加载战局';
   const loadHeading = document.querySelector('#loading-screen .loading-map-title h1');
   if (loadHeading) loadHeading.textContent = map.name.toUpperCase();
   const loadLocation = document.querySelector('#loading-screen .loading-location');
   if (loadLocation) loadLocation.textContent = map.nameZh;
   const loadDesc = document.querySelector('#loading-screen .loading-map-title > p');
-  if (loadDesc) loadDesc.textContent = map.nameZh + ' · 5v5 联网战术对战';
+  if (loadDesc) loadDesc.textContent = '5v5 在线对战';
   const loadRadar = document.querySelector('#loading-screen .loading-tactical img');
   if (loadRadar) {
     loadRadar.src = staticBase('radars/' + map.id + '.png');

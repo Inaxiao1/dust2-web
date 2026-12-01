@@ -1,0 +1,30 @@
+.match-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 25px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid #657980;
+  border-bottom-width: 3px;
+  border-radius: 4px;
+  background: #202e36;
+  color: #f3f7f6;
+  font: 700 14px/1.15 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: none;
+}
+.match-keycap[data-mouse]::before {
+  content: '';
+  width: 7px;
+  height: 11px;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: linear-gradient(currentColor,currentColor) var(--mouse-offset,0) 0 / 50% 45% no-repeat;
+}
+.match-keycap[data-mouse=right] { --mouse-offset: 100%; }
+.match-keycap[data-mouse=middle] { --mouse-offset: 50%; }
+.match-shortcut { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }

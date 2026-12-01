@@ -1,4 +1,5 @@
 import './style.css';
+import './match-readability.css';
 import {laddersForMap,PRIVATE_MOVEMENT_MODEL} from '../shared/ladder-movement.js';
 import {configurePrivateMap} from '../shared/private-map-context.js';
 import {privateConfig} from './private-game-config.js';
@@ -10,6 +11,7 @@ import {privateMapDownloads,privateMapFetcher} from './private-map-download.js';
 import {mountPortalRoom} from './portal-room.js';
 import {consumeDirectoryJoin} from '../scripts/maps/mode-ui/room-directory.js';
 import {getStaticRuntime,fetchGameApi,lobbyHref,parseMatchRoute,setDynamicCdnConfig,getEffectiveCdnBases} from '../shared/static-runtime.js';
+import {resourceResponseError,retryResource} from './resource-retry.js';
 
 // Single-lobby flow: /perf/ (or Toy ./) is the only lobby & armory/settings homepage.
 // /perf/play/<map>/ (or Toy play.html?map=<map>) is strictly the match runtime.
@@ -38,13 +40,15 @@ if(directoryRoute){
 async function bootstrap(){
  if(redirectedToLobby)return null;
  const rt=getStaticRuntime();
- const request=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('私有地图配置暂不可用 ('+r.status+')');return r.json();};
+ const request=(url,label,cache='no-store')=>retryResource(async()=>{
+  const response=await fetch(url,{cache});
+  if(!response.ok)throw resourceResponseError(response,label+'暂不可用 ('+response.status+')');
+  return response.json();
+ });
  let originalConfig,delivery;
  if(isOfflineMode&&parsedMatchRoute){
   const manifestUrl=rt?new URL('./offline-maps.json',document.baseURI):new URL('/perf/offline-maps.json',location.href);
-  const manifestRes=await fetch(manifestUrl,{cache:'default'});
-  if(!manifestRes.ok)throw Error('本地人机地图清单暂不可用 ('+manifestRes.status+')');
-  const manifestData=await manifestRes.json();
+  const manifestData=await request(manifestUrl,'本地人机地图清单','default');
   const rawOfflineCfg=manifestData?.maps?.[parsedMatchRoute.mapId];
   if(!rawOfflineCfg)throw Error('该地图暂不支持本地人机模式');
   originalConfig=privateConfig(rawOfflineCfg,location.href,{apiOrigin:location.origin});
@@ -59,9 +63,12 @@ async function bootstrap(){
   let rawConfig,usedApiOrigin=rt?.gameServerOrigin||null;
   if(rt&&parsedMatchRoute){
    const apiPath='/perf/play/'+parsedMatchRoute.mapId+'/private-map.json'+configSuffix;
-   const {response,origin}=await fetchGameApi(apiPath,{cache:'no-store',timeoutMs:4500});
-   if(!response.ok)throw Error('私有地图配置暂不可用 ('+response.status+')');
-   rawConfig=await response.json();
+   const {config,origin}=await retryResource(async()=>{
+    const {response,origin}=await fetchGameApi(apiPath,{cache:'no-store',timeoutMs:4500});
+    if(!response.ok)throw resourceResponseError(response,'私有地图配置暂不可用 ('+response.status+')');
+    return {config:await response.json(),origin};
+   });
+   rawConfig=config;
    usedApiOrigin=origin||usedApiOrigin;
    // Dynamically sync live CDN bases from the active healthy game server (falls back to baked-in runtime-config.js).
    try{
@@ -69,18 +76,36 @@ async function bootstrap(){
     if(dlRes.ok)setDynamicCdnConfig(await dlRes.json());
    }catch{}
   }else{
-   rawConfig=await request(new URL('private-map.json'+configSuffix,location.href));
+   rawConfig=await request(new URL('private-map.json'+configSuffix,location.href),'私有地图配置');
   }
   originalConfig=privateConfig(rawConfig,location.href,{apiOrigin:usedApiOrigin});
-  delivery=await initDownloadOrigin({configURL:new URL('../../../download-config.json',originalConfig.renderUrl),pageURL:location.href});
+  delivery=await retryResource(()=>initDownloadOrigin({configURL:new URL('../../../download-config.json',originalConfig.renderUrl),pageURL:location.href}));
  }
  hydrateHomeImages();
  const config=privateMapDownloads(originalConfig,delivery),mapFetch=privateMapFetcher(config);
  const jumpLinks=config.id==='de_mirage'?MIRAGE_JUMP_LINKS:[];
  const jumpDigest=await sha256Hex(JSON.stringify(jumpLinks));
  if(config.jumpLinksSha256!==jumpDigest)throw Error('私有地图跳点与服务器版本不同');
- const verifiedJSON=async(url,expected,label)=>{const r=await mapFetch(url,{cache:'no-store'});if(!r.ok)throw Error(label+'暂不可用');const bytes=await r.arrayBuffer();const hash=await sha256Hex(bytes);if(hash!==expected)throw Error(label+'与服务器版本不同');return JSON.parse(new TextDecoder().decode(bytes));};
- const [meta,nav]=await Promise.all([verifiedJSON(config.metadataUrl,config.metadataSha256,'出生与包点信息'),verifiedJSON(config.navUrl,config.navigationSha256,'导航')]);
+ const verifiedJSON=async(url,expected,label)=>{
+  const bytes=await retryResource(async retry=>{
+   const response=await mapFetch(url,{cache:retry?'reload':'no-store'});
+   if(!response.ok)throw resourceResponseError(response,label+'暂不可用 ('+response.status+')');
+   return response.arrayBuffer();
+  });
+  if(await sha256Hex(bytes)!==expected)throw Error(label+'与服务器版本不同');
+  return JSON.parse(new TextDecoder().decode(bytes));
+ };
+ // Local Toy assets, a configured map CDN, or the game's own radar files.
+ const radarBase=rt
+  ? new URL('./radars/',document.baseURI)
+  : delivery.mapBaseURL
+    ? new URL('../radars/',delivery.mapBaseURL)
+    : new URL('../../../radars/',config.renderUrl);
+ const [meta,nav,transforms]=await Promise.all([
+  verifiedJSON(config.metadataUrl,config.metadataSha256,'出生与包点信息'),
+  verifiedJSON(config.navUrl,config.navigationSha256,'导航'),
+  request(new URL('transforms.json',radarBase),'地图雷达标定',rt?'force-cache':'default'),
+ ]);
  if(meta.id!==config.id||meta.public!==false||meta.sourceSha256!==config.sourceSha256)throw Error('原始地图版本与服务器不一致');
  if(config.movementModel===PRIVATE_MOVEMENT_MODEL){
   const ladderHash=await sha256Hex(JSON.stringify(laddersForMap(meta)));
@@ -88,13 +113,6 @@ async function bootstrap(){
  }
  const map=configurePrivateMap(meta,nav,config);
  if(isOfflineMode)globalThis.__DUST2_OFFLINE_MAP_DATA__={meta,nav};
- // Resolve radars & covers from Toy-local static dir (or CDN mapBaseURL) so zero static bytes hit the game server!
- const radarBase=rt
-  ? new URL('./radars/',document.baseURI)
-  : delivery.mapBaseURL
-    ? new URL('../radars/',delivery.mapBaseURL)
-    : new URL('../../../radars/',config.renderUrl);
- const transforms=await fetch(new URL('transforms.json',radarBase),{cache:rt?'force-cache':'default'}).then(r=>{if(!r.ok)throw Error('地图雷达标定暂不可用 ('+r.status+')');return r.json();});
  const radar=transforms[map.id];if(!radar||![radar.pos_x,radar.pos_y,radar.scale].every(Number.isFinite))throw Error('地图雷达标定缺失');
  map.overview={...radar,size:1024,image:new URL(map.id+'.png',radarBase).href};
  map.version='CS2 private '+meta.sourceBuild+' / '+config.mapSignature.slice(0,12);
@@ -107,10 +125,9 @@ async function bootstrap(){
  for(const el of document.querySelectorAll('.map-subtitle,.loading-location'))el.textContent=map.nameZh;
  const mapLabel=document.querySelector('.play-bar>span:nth-child(2)');if(mapLabel)mapLabel.textContent=map.name.toUpperCase()+' · '+map.nameZh;
  const region=document.querySelector('.match-heading .region');if(region)region.textContent=map.name.toUpperCase();
- const pauseHeading=document.querySelector('#pause-menu .eyebrow');if(pauseHeading)pauseHeading.textContent=map.name.toUpperCase()+' / IN MATCH';
  const boardHeading=document.querySelector('#scoreboard .board-heading h2');if(boardHeading){boardHeading.replaceChildren(document.createTextNode(map.name.toUpperCase()+' '));const label=document.createElement('small');label.textContent='战况';boardHeading.append(label);}
  for(const el of document.querySelectorAll('.map-emblem img,.loading-tactical img')){el.src=map.overview.image;el.alt=map.name+' 战术地图';}
- const banner=document.querySelector('.loading-map-title>p');if(banner)banner.textContent=isOfflineMode?map.nameZh+' · 离线人机练习（纯本地运行）':map.nameZh+' · 5v5 联网战术对战';
+ const banner=document.querySelector('.loading-map-title>p');if(banner)banner.textContent=isOfflineMode?'离线人机练习':'5v5 在线对战';
  const cover=rt
   ? new URL('./mode-previews/'+map.id+'-performance.webp',document.baseURI).href
   : delivery.mapBaseURL
@@ -120,7 +137,6 @@ async function bootstrap(){
  if(!directoryRoute){const style=document.createElement('style');style.textContent=`body.private-game .loading-image,body.private-game .menu-photo{background-image:url(${JSON.stringify(cover)})}body.private-game .map-showcase{background-image:none}
  body.private-game .private-map-switch{display:inline-flex;gap:12px;align-items:center;justify-content:center;min-height:40px;padding:9px 16px;border:1px solid #8e7950;background:#26332d;color:#f3d995;text-decoration:none;font-size:12px;white-space:nowrap;font-weight:650}
  body.private-game .play-bar>.private-map-switch{margin-left:auto}body.private-game .private-map-switch:hover{background:#35443a}body.private-game .private-map-switch:focus-visible{outline:2px solid #f3d995;outline-offset:3px}body.private-game .private-map-switch span{font-size:10px;font-weight:400;color:#cbd2bd}
- body.private-game .pause-map-switch{width:100%;min-height:42px;margin-top:5px}body.private-game .pause-actions{flex-wrap:wrap}
  @media(max-width:760px){body.private-game .private-map-switch{min-height:36px;padding:7px 11px;font-size:11px}body.private-game .play-bar>.private-map-switch span{display:none}body.private-game .play-bar{gap:12px;flex-wrap:wrap}body.private-game .play-bar>span:nth-child(2){max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
  `;document.head.append(style);}
  const modeLibrary=config.flatOnly||config.graphicsMode==='quality';

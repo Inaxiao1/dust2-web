@@ -10,6 +10,20 @@ export function createWeaponLighting(renderer,weaponScene){
  const sky=new THREE.HemisphereLight(0xd5e9ff,0x99805f,2.15),sun=new THREE.DirectionalLight(0xfff0d7,3.3);
  sky.name='viewmodel-sky';sun.name='viewmodel-sun';weaponScene.add(sky,sun,sun.target);
  const inverseView=new THREE.Quaternion(),direction=new THREE.Vector3(),position=new THREE.Vector3(),target=new THREE.Vector3();let environment=null,sourceScene=null,worldSky=null,worldSun=null;
+ function refreshLights(event){
+  if(event&&!event.child.isLight)return;
+  worldSky=sourceScene.children.find(child=>child.name==='dust2-web-sky');
+  worldSun=sourceScene.children.find(child=>child.name==='dust2-web-sun');
+ }
+ function bindScene(scene){
+  sourceScene?.removeEventListener('childadded',refreshLights);
+  sourceScene?.removeEventListener('childremoved',refreshLights);
+  sourceScene=scene;
+  if(!scene)return;
+  scene.addEventListener('childadded',refreshLights);
+  scene.addEventListener('childremoved',refreshLights);
+  refreshLights();
+ }
  function rebuild(){
   const generator=new THREE.PMREMGenerator(renderer),room=new RoomEnvironment();
   try{const next=generator.fromScene(room,.04);weaponScene.environment=next.texture;weaponScene.environmentIntensity=.45;environment?.dispose();environment=next;}
@@ -19,7 +33,7 @@ export function createWeaponLighting(renderer,weaponScene){
   worldCamera.getWorldQuaternion(inverseView).invert();
   // The map lights are stable. Searching the complete map + every player's
   // skeleton twice per frame consumed measurable CPU as players were added.
-  if(sourceScene!==worldScene||!worldSky?.parent||!worldSun?.parent){sourceScene=worldScene;worldSky=worldScene.getObjectByName('dust2-web-sky');worldSun=worldScene.getObjectByName('dust2-web-sun');}
+  if(sourceScene!==worldScene)bindScene(worldScene);
   if(worldSky?.isHemisphereLight){sky.color.copy(worldSky.color);sky.groundColor.copy(worldSky.groundColor);sky.intensity=worldSky.intensity;}
   if(worldSun?.isDirectionalLight){
    sun.color.copy(worldSun.color);sun.intensity=worldSun.intensity;
@@ -29,6 +43,6 @@ export function createWeaponLighting(renderer,weaponScene){
   sky.position.set(0,1,0).applyQuaternion(inverseView).multiplyScalar(10);
   weaponScene.environmentRotation.setFromQuaternion(inverseView);
  }
- function dispose(){sky.removeFromParent();sun.removeFromParent();sun.target.removeFromParent();if(weaponScene.environment===environment?.texture)weaponScene.environment=null;environment?.dispose();environment=null;}
- rebuild();return {update,rebuild,dispose,sky,sun};
+ function dispose(){bindScene(null);sky.removeFromParent();sun.removeFromParent();sun.target.removeFromParent();if(weaponScene.environment===environment?.texture)weaponScene.environment=null;environment?.dispose();environment=null;}
+ return {update,rebuild,prepare(){if(!environment)rebuild();},dispose,sky,sun};
 }

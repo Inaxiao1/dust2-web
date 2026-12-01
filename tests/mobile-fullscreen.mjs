@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {requestGameFullscreen} from '../shared/mobile-fullscreen.js';
+import {exitGameFullscreen,requestGameFullscreen} from '../shared/mobile-fullscreen.js';
 test('fullscreen request is synchronous within gesture, hides navigation and then locks landscape',async()=>{
  let requested=false,orientation=false;const doc={documentElement:{requestFullscreen(options){requested=true;assert.equal(options.navigationUI,'hide');doc.fullscreenElement=this;return Promise.resolve();}}};
  const promise=requestGameFullscreen({doc,nav:{userActivation:{isActive:true}},screenObject:{orientation:{lock(mode){orientation=true;assert.equal(mode,'landscape');}}},native:false});
@@ -11,3 +11,21 @@ test('unsupported, denied and missing-gesture paths fail without crashing the ga
  const doc={documentElement:{requestFullscreen(){throw Error('denied');}}};assert.equal((await requestGameFullscreen({doc,nav:{userActivation:{isActive:false}},screenObject:{},native:false})).reason,'gesture');assert.equal((await requestGameFullscreen({doc,nav:{},screenObject:{},native:false})).reason,'denied');
 });
 test('native app does not require a browser fullscreen request',async()=>{assert.deepEqual(await requestGameFullscreen({doc:{},nav:{},screenObject:{},native:true}),{fullscreen:true,native:true});});
+
+test('desktop match fullscreen leaves screen orientation alone',async()=>{
+ const doc={documentElement:{async requestFullscreen(){doc.fullscreenElement=this;}}};
+ let orientationRequested=false;
+ const screenObject={orientation:{lock(){orientationRequested=true;}}};
+ const result=await requestGameFullscreen({doc,nav:{},screenObject,native:false,landscape:false});
+ assert.equal(result.fullscreen,true);
+ assert.equal(orientationRequested,false);
+});
+
+test('leaving a match exits document fullscreen and leaves other fullscreen elements alone',async()=>{
+ const doc={documentElement:{},fullscreenElement:{},async exitFullscreen(){this.fullscreenElement=null;}};
+ await exitGameFullscreen(doc);
+ assert.ok(doc.fullscreenElement);
+ doc.fullscreenElement=doc.documentElement;
+ await exitGameFullscreen(doc);
+ assert.equal(doc.fullscreenElement,null);
+});

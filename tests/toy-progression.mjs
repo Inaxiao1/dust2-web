@@ -23,7 +23,7 @@ import {
 } from '../shared/progression.js';
 import { ToyIdentity } from '../scripts/maps/mode-ui/toy-identity.js';
 import { ToyProgressStore, CLOUD_KEY_PROGRESS, CLOUD_KEY_LOADOUT, CLOUD_KEY_CORE, CLOUD_KEY_LOADOUT_META } from '../client/toy-cloud-progress.js';
-import { TOY_CLOUD_MAX_KEYS, TOY_CLOUD_MAX_VALUE_BYTES, TOY_CLOUD_KEY_REGEX, utf8ByteLength } from '../shared/toy-cloud-codec.js';
+import { TOY_CLOUD_MAX_KEYS, TOY_CLOUD_MAX_VALUE_BYTES, TOY_CLOUD_KEY_REGEX, decodeToyCloudSnapshot, utf8ByteLength } from '../shared/toy-cloud-codec.js';
 import { createPreferenceStore } from '../client/persistence.js';
 
 function memoryStorage() {
@@ -34,6 +34,56 @@ function memoryStorage() {
     removeItem: (k) => map.delete(k),
   };
 }
+
+test('automatic cloud saves resume after throttling and retain edits during a write', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const cloud = {};
+  let writes = 0;
+  let finishWrite;
+  const identity = Object.assign(new EventTarget(), {
+    isToy: true,
+    uid: 'toy_auto_sync',
+    ensureSdk: async () => ({
+      async setCloudStorage(entries) {
+        writes++;
+        if (writes === 2) throw Object.assign(new Error('rate limited'), { code: 307044 });
+        if (writes === 3) await new Promise((resolve) => { finishWrite = resolve; });
+        Object.assign(cloud, entries);
+      },
+    }),
+  });
+  const storage = createPreferenceStore(memoryStorage());
+  const store = new ToyProgressStore({ identity, storage });
+  store.recordRoundComplete();
+  await advance(0);
+  assert.equal(writes, 1);
+
+  storage.setItem('dust2.cs-settings.v1', JSON.stringify({ sensitivity: 4.25 }));
+  await advance(2200);
+  assert.equal(writes, 1);
+  await advance(2800);
+  assert.equal(writes, 2);
+  assert.equal(store.cloudState.status, 'rate-limited');
+  await advance(3999);
+  assert.equal(writes, 2);
+  await advance(1);
+  assert.equal(writes, 3);
+
+  storage.setItem('dust2.cs-settings.v1', JSON.stringify({ sensitivity: 5.25 }));
+  finishWrite();
+  await advance(0);
+  assert.equal(decodeToyCloudSnapshot(cloud, identity.uid).settings.csSettings.sensitivity, 4.25);
+  await advance(2200);
+  assert.equal(writes, 3);
+  await advance(2800);
+  assert.equal(writes, 4);
+  assert.equal(decodeToyCloudSnapshot(cloud, identity.uid).settings.csSettings.sensitivity, 5.25);
+  assert.equal(store.cloudState.status, 'synced');
+});
 
 test('fresh player starts ONLY with stock vanilla guns, basic CT/T knives, and default agents', () => {
   const fresh = createEmptyProgress('toy_fresh_01');

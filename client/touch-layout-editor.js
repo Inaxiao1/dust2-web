@@ -424,6 +424,9 @@ export function mountTouchLayout(panel, modal, touch) {
     saved = normalizeLayout(touch.storage.readJSON(LAYOUT_KEY));
     apply();
   };
+  touch.storage.subscribe?.(key=>{
+    if(key===LAYOUT_KEY&&touch.active)touch._applyCustomLayout();
+  });
   apply();
   return { openEditor, apply };
 }
