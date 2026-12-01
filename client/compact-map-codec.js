@@ -23,7 +23,7 @@ function readVarint(bytes, state) {
 }
 
 /** Reconstruct bit-exact Float32 collision buffer from PVX1 packed bytes. */
-export function decodePackedPhysics(buffer) {
+export function decodePackedPhysics(buffer,expectedBytes) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   if (bytes.length < 12 || bytes[0] !== 0x50 || bytes[1] !== 0x56 || bytes[2] !== 0x58 || bytes[3] !== 0x31) {
     throw Error('无效的压缩碰撞格式 (PVX1)');
@@ -31,6 +31,8 @@ export function decodePackedPhysics(buffer) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const nVerts = view.getUint32(4, true);
   const cornerCount = view.getUint32(8, true);
+  if(nVerts>cornerCount||cornerCount%3!==0||12+nVerts*12+cornerCount>bytes.length
+    ||(expectedBytes!==undefined&&cornerCount*12!==expectedBytes))throw Error('压缩碰撞长度与地图不一致');
   const vRaw = new Uint8Array(nVerts * 12);
   for (let b = 0; b < 12; b++) {
     const base = 12 + b * nVerts;

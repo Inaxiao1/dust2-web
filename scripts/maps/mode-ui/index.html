@@ -104,8 +104,7 @@
       <!-- Bottom-Left Open Map Stage Switcher Strip (9 Maps — Click to switch live stage!) -->
       <div class="stage-map-dock">
         <div class="stage-dock-head">
-          <span>首选作战地图</span>
-          <small>点击切换实时大厅背景与开战首选图</small>
+          <span>首选地图</span>
         </div>
         <div class="stage-map-strip" id="stageMapStrip" role="group" aria-label="切换首选地图"></div>
       </div>
@@ -125,7 +124,7 @@
               </svg>
               <span>人机练习</span>
             </span>
-            <small>离线本地 · 随时开练</small>
+            <small>离线游玩</small>
           </button>
           <button type="button" id="openCustomModal" class="lobby-create-btn">
             <span class="lobby-action-head">
@@ -174,14 +173,9 @@
   <div id="customModal" class="cs-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="customModalTitle" hidden>
     <section class="cs-modal-card">
       <header class="cs-modal-header">
-        <div>
-          <span class="cs-eyebrow">CUSTOM MATCH</span>
-          <h2 id="customModalTitle">自建房间</h2>
-        </div>
+        <h2 id="customModalTitle">自建房间</h2>
         <button type="button" id="closeCustomModal" class="cs-modal-close" aria-label="关闭自建房间">完成 ×</button>
       </header>
-      <p class="cs-modal-desc">选择作战地图与对局参数，点击即可创建房间并直接进入，好友可在联机大厅一键加入。</p>
-
       <div class="cs-modal-columns">
         <!-- Left Column: CT Blue Accent — 9-Map Grid -->
         <section class="cs-modal-col" data-accent="blue">

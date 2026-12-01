@@ -58,7 +58,7 @@ export function Scoreboard(props: {
 
         {props.canTakeBot && props.onTakeBot && (
           <div style="margin-top: 12px; text-align: center;">
-            <button onClick={() => props.onTakeBot?.()}>接管存活己方人机 (E)</button>
+            <button onClick={() => props.onTakeBot?.()}>接管己方人机</button>
           </div>
         )}
       </div>

@@ -1,16 +1,16 @@
 import {mobileDevice} from './device-profile.js';
-import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
+import { DEFAULT_CROSSHAIR, normalizeCrosshair, decodeCrosshairCode, DEFAULT_SENSITIVITY, MIN_SENSITIVITY, MAX_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY, normalizeMouseSensitivity } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
 import { VISUAL_STYLE_PRESETS, normalizeVisualStyle } from './arena-look-presets.js';
 import { preferences } from './persistence.js';
 
 const SENS_PRESETS = [
-  { value: 1.6, label: '1.60', tag: '低敏' },
-  { value: 4.0, label: '4.00', tag: '偏稳' },
-  { value: 8.0, label: '8.00', tag: '默认' },
-  { value: 12.0, label: '12.0', tag: '偏快' },
-  { value: 18.0, label: '18.0', tag: '高敏' },
-  { value: 28.0, label: '28.0', tag: '触控板' },
+  { value: 1.6, tag: '低敏' },
+  { value: 4.0, tag: '偏稳' },
+  { value: DEFAULT_SENSITIVITY, tag: '默认' },
+  { value: 12.0, tag: '偏快' },
+  { value: 18.0, tag: '高敏' },
+  { value: 28.0, tag: '触控板' },
 ];
 
 const ZOOM_PRESETS = [
@@ -87,18 +87,13 @@ export function mountSettings({
   modal.className = 'overlay settings-overlay';
   modal.id = 'settings-menu';
   modal.hidden = true;
-  modal.innerHTML = `<section class="config-card">
-    <header>
-      <div class="settings-title-block">
-        <span class="eyebrow">PERSONAL SETTINGS // SYSTEM CONFIG</span>
-        <div class="settings-title-row">
-          <h2>游戏设置</h2>
-          <span id="settings-context-badge" class="settings-badge badge-ready">大厅全局配置</span>
-        </div>
-      </div>
-      <button id="close-settings" type="button">完成 ×</button>
-    </header>
+  modal.setAttribute('role','dialog');
+  modal.setAttribute('aria-modal','true');
+  modal.setAttribute('aria-labelledby','settings-title');
+  modal.innerHTML = `<section class="config-card hub-sheet">
+    <header class="hub-heading"><h2 id="settings-title">游戏设置</h2><button id="close-settings" class="hub-dismiss" type="button" aria-label="关闭游戏设置" title="关闭"></button></header>
     <div class="config-body">
+      <label class="settings-section-picker">设置分类<select data-settings-section></select></label>
       <nav class="config-tabs" aria-label="设置功能分区">
         <div class="nav-section" data-nav-group="av">
           <span class="nav-section-title">画面与声音</span>
@@ -117,21 +112,20 @@ export function mountSettings({
       <div class="config-scroll">
         <section data-panel="video">
           <div class="settings-panel-head">
-            <div><h3>画面与画质</h3><p>区分实时视觉风格、对局外贴图源与显示性能配置，按需调校清晰度与观感。</p></div>
+            <div><h3>画面与画质</h3></div>
             <button id="reset-video" class="btn-subtle" type="button">恢复默认画面</button>
           </div>
 
           <div class="settings-group" data-video-group="style">
             <div class="group-header-row">
               <h4>视觉风格</h4>
-              <span class="settings-badge badge-live">⚡ 局内实时生效 · 0 额外显存</span>
             </div>
             <div class="visual-style-grid" role="group" aria-label="选择地图视觉风格">
               ${VISUAL_STYLE_PRESETS.map(p => `
                 <button type="button" class="visual-style-card" data-visual-style="${p.id}" aria-pressed="false">
                   <span class="vsc-swatch" style="background:${p.swatch}"></span>
                   <div class="vsc-body">
-                    <div class="vsc-top"><strong>${p.name}</strong><span class="vsc-tag">${p.badge}</span><i class="vsc-check" aria-hidden="true">✓</i></div>
+                    <div class="vsc-top"><strong>${p.name}</strong><i class="vsc-check" aria-hidden="true">✓</i></div>
                     <p>${p.summary}</p>
                   </div>
                 </button>`).join('')}
@@ -141,14 +135,14 @@ export function mountSettings({
 
           <div class="settings-group" data-video-group="texture">
             <div class="group-header-row">
-              <h4>地图贴图源</h4>
+              <h4>地图材质</h4>
               <span id="cs-quality-badge" class="settings-badge badge-ready">✓ 对局外可切换</span>
             </div>
             <label class="config-row" id="cs-quality-row">
-              <span><strong>贴图材质包</strong><small id="cs-quality-desc">默认性能重制 PBR 全 9 图极速秒进；原版贴图开局载入 CS2 原版完整材质</small></span>
+              <span><strong>贴图来源</strong><small id="cs-quality-desc">默认性能重制 PBR 全 9 图极速秒进；原版贴图开局载入 CS2 原版完整材质</small></span>
               <select id="cs-quality">
-                <option value="low">性能重制 PBR · 全图秒进</option>
-                <option value="high">CS2 原版贴图 · 完整材质</option>
+                <option value="low">性能重制 PBR</option>
+                <option value="high">CS2 原版贴图</option>
               </select>
             </label>
           </div>
@@ -156,13 +150,11 @@ export function mountSettings({
           <div class="settings-group" data-video-group="render">
             <div class="group-header-row">
               <h4>显示、雷达与性能</h4>
-              <span class="settings-badge badge-live">实时生效</span>
             </div>
             <label class="config-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>屏幕比例</strong><small>4:3 经典竞技视野或 16:9 宽屏</small></span><select id="cs-aspect"><option value="16:9">16:9 · 宽屏</option><option value="4:3">4:3 · 经典</option></select></label>
             <label class="config-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>显示模式</strong><small>4:3 在宽屏下选择黑边或全屏拉伸</small></span><select id="cs-display"><option value="bars">保持比例 · 黑边</option><option value="stretch">拉伸至全屏</option></select></label>
-            <p class="group-hint" ${mobileDevice() ? '' : 'hidden'}>移动端自动适配原生屏幕比例（横屏/竖屏零拉伸），无需手动设置 4:3 拉伸。</p>
             <label class="config-row"><span><strong>雷达方向</strong><small>小地图随视角旋转或保持固定北向</small></span><select id="cs-radar-direction"><option value="view">跟随视角</option><option value="north">固定北方</option></select></label>
-            <label class="config-row"><span><strong>渲染清晰度比例</strong><small>当前分辨率：<output id="cs-render-dimensions"></output></small></span><select id="cs-flat-render-scale" aria-label="渲染清晰度比例"><option value="0.75">75%</option><option value="1">100% · 原生优先</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label>
+            <label class="config-row"><span><strong>渲染清晰度比例</strong><small>当前分辨率：<output id="cs-render-dimensions"></output></small></span><select id="cs-flat-render-scale" aria-label="渲染清晰度比例"><option value="auto">自动 · 优先保持流畅</option><option value="0.75">75%</option><option value="1">100% · 原生优先</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label>
             <label class="config-row" id="cs-mobile-clarity-row" ${mobileDevice() ? '' : 'hidden'}><span><strong>手机清晰度</strong><small>默认「清晰」兼顾细节与流畅，立即生效</small></span><select id="cs-mobile-clarity"><option value="performance">省电 · 降低分辨率</option><option value="clear">清晰 · 推荐</option><option value="sharp">高清 · 更精细</option></select></label>
           </div>
 
@@ -179,22 +171,23 @@ export function mountSettings({
 
         <section data-panel="mouse" hidden>
           <div class="settings-panel-head">
-            <div><h3>鼠标与瞄准手感</h3><p>沿用 CS 原生 0.022° 灵敏度标尺，支持实时拖动调节与换算参考。</p></div>
+            <div><h3>鼠标与瞄准手感</h3></div>
             <button id="reset-mouse" class="btn-subtle" type="button">恢复默认鼠标</button>
           </div>
           <div class="settings-group">
             <h4>基础灵敏度</h4>
             <div class="slider-control-head">
-              <div><label class="control-title" for="cs-sensitivity">游戏内灵敏度</label><span class="control-sub">范围 0.05 – 100.00（滑块 0.10 – 50.00，高敏 / 触控板可按需调高）</span></div>
+              <div><label class="control-title" for="cs-sensitivity">游戏内灵敏度</label><span class="control-sub">范围 ${MIN_SENSITIVITY}–${MAX_SENSITIVITY} · 默认 ${DEFAULT_SENSITIVITY}</span></div>
               <div class="stepper-box">
                 <button type="button" class="step-btn" data-step-target="sensitivity" data-step-delta="-1" aria-label="降低游戏内灵敏度">−</button>
-                <input id="cs-sensitivity" type="number" min="0.05" max="100" step="0.05">
+                <input id="cs-sensitivity" type="number" min="${MIN_SENSITIVITY}" max="${MAX_SENSITIVITY}" step="0.01">
                 <button type="button" class="step-btn" data-step-target="sensitivity" data-step-delta="1" aria-label="提高游戏内灵敏度">+</button>
               </div>
             </div>
-            <input id="cs-sensitivity-range" class="cs-range" aria-label="游戏内灵敏度滑块" type="range" min="0.1" max="50" step="0.05">
+            <input id="cs-sensitivity-range" class="cs-range" aria-label="游戏内灵敏度滑块" type="range" min="${MIN_SENSITIVITY}" max="${MAX_SENSITIVITY}" step="0.01">
+            <details class="settings-disclosure"><summary>灵敏度预设与 DPI 换算</summary>
             <div class="preset-strip" data-presets="sensitivity">
-              ${SENS_PRESETS.map(p=>`<button type="button" class="preset-chip" data-preset-key="sensitivity" data-preset-value="${p.value}"><b>${p.label}</b><span>${p.tag}</span></button>`).join('')}
+              ${SENS_PRESETS.map(p=>`<button type="button" class="preset-chip" data-preset-key="sensitivity" data-preset-value="${p.value}"><b>${p.value.toFixed(2)}</b><span>${p.tag}</span></button>`).join('')}
             </div>
             <div class="telemetry-strip">
               <div class="telemetry-dpi">
@@ -209,6 +202,7 @@ export function mountSettings({
                 <div><small>手感区间</small><b id="mouse-feel-tag">主流竞技</b></div>
               </div>
             </div>
+            </details>
           </div>
 
           <div class="settings-group">
@@ -222,22 +216,23 @@ export function mountSettings({
               </div>
             </div>
             <input id="cs-zoom-sensitivity-range" class="cs-range" aria-label="开镜灵敏度滑块" type="range" min="0.1" max="5" step="0.05">
+            <details class="settings-disclosure"><summary>开镜倍率预设</summary>
             <div class="preset-strip" data-presets="zoomSensitivity">
               ${ZOOM_PRESETS.map(p=>`<button type="button" class="preset-chip" data-preset-key="zoomSensitivity" data-preset-value="${p.value}"><b>${p.label}</b><span>${p.tag}</span></button>`).join('')}
             </div>
+            </details>
             <label class="config-row" style="margin-top:12px;border-top:1px solid rgba(255,255,255,0.1);padding-top:13px">
-              <span><strong>反转鼠标 Y 轴</strong><small>向上移动鼠标时视角向下俯看（飞行摇杆习惯）</small></span>
+              <span><strong>反转鼠标 Y 轴</strong><small>向上移动鼠标时视角向下</small></span>
               <input id="cs-invert-y" type="checkbox">
             </label>
           </div>
-          <small class="settings-footnote">优先请求浏览器原始鼠标输入（unadjustedMovement）。AWP 右键依次切换 40°、10°、不开镜（4:3 水平视野）。</small>
         </section>
 
         <section data-panel="keys" hidden><div id="keybindings"></div></section>
 
         <section data-panel="crosshair" hidden>
           <div class="settings-panel-head">
-            <div><h3>准星工坊</h3><p>支持实时拖动预览、背景对比测试及 CS2 准星分享代码导入。</p></div>
+            <div><h3>准星工坊</h3></div>
             <button id="reset-crosshair" class="btn-subtle" type="button">恢复 donk 准星</button>
           </div>
           <div class="crosshair-preview" data-bg="sand">
@@ -275,8 +270,31 @@ export function mountSettings({
   let referenceDpi = readStoredDpi();
   const tabHooks = new Map();
 
+  const sectionPicker = select('[data-settings-section]');
+  function refreshSectionPicker() {
+    const groups = [...modal.querySelectorAll('.nav-section:not([hidden])')].map(section => {
+      const group = document.createElement('optgroup');
+      group.label = section.querySelector('.nav-section-title').textContent;
+      for (const button of section.querySelectorAll('[data-tab]')) {
+        const option = new Option(button.textContent.trim(), button.dataset.tab);
+        option.selected = button.classList.contains('selected');
+        group.append(option);
+      }
+      return group;
+    });
+    sectionPicker.replaceChildren(...groups);
+  }
+  refreshSectionPicker();
+  sectionPicker.onchange = () => activateTab(sectionPicker.value);
+
   function activateTab(name) {
-    modal.querySelectorAll('.config-tabs [data-tab]').forEach(b => b.classList.toggle('selected', b.dataset.tab === name));
+    sectionPicker.value = name;
+    select('.config-scroll').scrollTop = 0;
+    modal.querySelectorAll('.config-tabs [data-tab]').forEach(button => {
+      const selected = button.dataset.tab === name;
+      button.classList.toggle('selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
     modal.querySelectorAll('.config-scroll [data-panel]').forEach(p => { p.hidden = p.dataset.panel !== name; });
     if (name === 'crosshair') preview.refreshLayout();
     if (name === 'video') videoRefresh();
@@ -288,11 +306,13 @@ export function mountSettings({
     if (navGroup.hasAttribute('hidden')) navGroup.hidden = false;
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.setAttribute('aria-pressed', 'false');
     btn.dataset.tab = id;
     const svg = icon || TAB_ICONS[id] || '';
     btn.innerHTML = `${svg ? `<i class="tab-icon" aria-hidden="true">${svg}</i>` : ''}<span>${label}</span>`;
     btn.onclick = () => activateTab(id);
     navGroup.append(btn);
+    refreshSectionPicker();
     if (panel) {
       panel.dataset.panel = id;
       panel.hidden = true;
@@ -302,10 +322,11 @@ export function mountSettings({
     return btn;
   }
 
-  function close() { modal.hidden = true; controls.clear(); returnFocus?.focus(); }
+  function close() { if (modal.hidden) return; modal.hidden = true; controls.clear(); returnFocus?.focus(); }
   select('#close-settings').onclick = close;
   modal.addEventListener('keydown', e => { if (e.code === 'Escape' && !e.defaultPrevented) { close(); e.preventDefault(); } });
   modal.querySelectorAll('.config-tabs [data-tab]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.classList.contains('selected')));
     button.onclick = () => activateTab(button.dataset.tab);
   });
 
@@ -320,12 +341,12 @@ export function mountSettings({
 
   function syncMouse() {
     const s = getSettings();
-    const sens = Number(s.sensitivity) || DEFAULT_SENSITIVITY;
-    const zoom = Number(s.zoomSensitivity) || 1;
+    const sens = normalizeMouseSensitivity(s.sensitivity);
+    const zoom = Number(s.zoomSensitivity) || DEFAULT_ZOOM_SENSITIVITY;
     const sensNum = select('#cs-sensitivity'), sensRange = select('#cs-sensitivity-range');
     const zoomNum = select('#cs-zoom-sensitivity'), zoomRange = select('#cs-zoom-sensitivity-range');
     if (document.activeElement !== sensNum) sensNum.value = sens.toFixed(2).replace(/\.?0+$/, '') || String(sens);
-    sensRange.value = String(clampNumber(sens, 0.1, 50));
+    sensRange.value = String(sens);
     setRangeFill(sensRange);
     if (document.activeElement !== zoomNum) zoomNum.value = zoom.toFixed(2).replace(/\.?0+$/, '') || String(zoom);
     zoomRange.value = String(clampNumber(zoom, 0.1, 5));
@@ -339,14 +360,16 @@ export function mountSettings({
   }
 
   function setMouseValue(key, rawValue, commit = true) {
-    const max = key === 'sensitivity' ? 100 : 10;
+    const isSensitivity = key === 'sensitivity';
+    const field = select(isSensitivity ? '#cs-sensitivity' : '#cs-zoom-sensitivity');
     const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 0.05 || n > max) {
-      if (commit) syncMouse();
+    if (rawValue !== '' && Number.isFinite(n) && (isSensitivity || (n >= Number(field.min) && n <= Number(field.max)))) {
+      const value = isSensitivity ? normalizeMouseSensitivity(n) : n;
+      onSettings({ [key]: Math.round(value * 100) / 100 });
+    } else if (!commit) {
       return;
     }
-    const rounded = Math.round(n * 100) / 100;
-    onSettings({ [key]: rounded });
+    if (commit) field.value = String(getSettings()[key]);
     syncMouse();
   }
 
@@ -356,21 +379,17 @@ export function mountSettings({
     range.addEventListener('change', () => setMouseValue(key, range.value, true));
     num.addEventListener('input', () => {
       const n = Number(num.value);
-      if (Number.isFinite(n) && n >= 0.05 && n <= (key === 'sensitivity' ? 100 : 10)) {
-        onSettings({ [key]: n });
-        range.value = String(clampNumber(n, Number(range.min), Number(range.max)));
-        setRangeFill(range);
-        if (key === 'sensitivity') updateMouseTelemetry(n);
-      }
+      if (n >= Number(num.min) && n <= Number(num.max)) setMouseValue(key, num.value, false);
     });
     num.addEventListener('change', () => setMouseValue(key, num.value, true));
   }
   modal.querySelectorAll('[data-step-target]').forEach(btn => {
     btn.onclick = () => {
       const key = btn.dataset.stepTarget, rawDelta = Number(btn.dataset.stepDelta);
-      const cur = Number(getSettings()[key]) || 1;
-      const step = key === 'sensitivity' ? (cur >= 10 ? 1 : cur >= 3 ? 0.25 : 0.1) * Math.sign(rawDelta) : rawDelta;
-      setMouseValue(key, clampNumber(Math.round((cur + step) * 100) / 100, 0.05, key === 'sensitivity' ? 100 : 10), true);
+      const isSensitivity = key === 'sensitivity';
+      const cur = isSensitivity ? normalizeMouseSensitivity(getSettings()[key]) : Number(getSettings()[key]) || DEFAULT_ZOOM_SENSITIVITY;
+      const step = isSensitivity ? (cur >= 3 ? 0.25 : 0.1) * Math.sign(rawDelta) : rawDelta;
+      setMouseValue(key, isSensitivity ? cur + step : clampNumber(cur + step, 0.05, 10));
     };
   });
   modal.querySelectorAll('[data-preset-key]').forEach(btn => {
@@ -380,18 +399,18 @@ export function mountSettings({
     btn.onclick = () => {
       referenceDpi = Number(btn.dataset.dpi);
       try { preferences.setItem('dust2.mouse-dpi', String(referenceDpi)); } catch {}
-      updateMouseTelemetry(Number(getSettings().sensitivity) || DEFAULT_SENSITIVITY);
+      updateMouseTelemetry(normalizeMouseSensitivity(getSettings().sensitivity));
     };
   });
   select('#cs-invert-y').onchange = e => onSettings({ invertY: e.target.checked });
   select('#reset-mouse').onclick = () => {
-    onSettings({ sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: 1, invertY: false });
+    onSettings({ sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: DEFAULT_ZOOM_SENSITIVITY, invertY: false });
     syncMouse();
   };
 
   for (const key of ['aspect', 'display']) select('#cs-' + key).onchange = e => onSettings({ [key]: e.target.value });
   select('#cs-radar-direction').onchange = e => onSettings({ radarRotate: e.target.value === 'view' });
-  select('#cs-flat-render-scale').onchange = e => { onSettings({ flatRenderScale: Number(e.target.value) }); videoRefresh(); };
+  select('#cs-flat-render-scale').onchange = e => { onSettings({ flatRenderScale: e.target.value==='auto'?'auto':Number(e.target.value) }); videoRefresh(); };
   select('#cs-mobile-clarity').onchange = e => { onSettings({ mobileClarity: e.target.value }); videoRefresh(); };
 
   modal.querySelectorAll('[data-visual-style]').forEach(btn => {
@@ -404,11 +423,6 @@ export function mountSettings({
   function videoRefresh() {
     const s = getSettings();
     const inMatchNow = Boolean(isInMatch());
-    const ctxBadge = select('#settings-context-badge');
-    if (ctxBadge) {
-      ctxBadge.textContent = inMatchNow ? '对局内设置 · 视觉风格可实时切换' : '大厅全局配置 · 全部可修改';
-      ctxBadge.className = 'settings-badge ' + (inMatchNow ? 'badge-live' : 'badge-ready');
-    }
 
     const activeStyle = normalizeVisualStyle(s.visualStyle);
     modal.querySelectorAll('[data-visual-style]').forEach(btn => {
@@ -428,27 +442,27 @@ export function mountSettings({
     }
 
     select('#cs-radar-direction').value = s.radarRotate === false ? 'north' : 'view';
-    select('#cs-flat-render-scale').value = String(s.flatRenderScale || 1);
+    select('#cs-flat-render-scale').value = String(s.flatRenderScale ?? 'auto');
     select('#cs-mobile-clarity').value = s.mobileClarity || 'clear';
     for (const key of ['aspect', 'display']) select('#cs-' + key).value = s[key];
 
     const qualSelect = select('#cs-quality');
     qualSelect.value = s.quality === 'high' ? 'high' : 'low';
     qualSelect.disabled = inMatchNow;
-    qualSelect._tacticalControl?.sync?.();
     select('#cs-quality-row')?.classList.toggle('is-locked', inMatchNow);
 
     const qualBadge = select('#cs-quality-badge');
     if (qualBadge) {
-      qualBadge.textContent = inMatchNow ? '🔒 仅限对局外切换' : '✓ 对局外可切换';
+      qualBadge.hidden = !inMatchNow;
+      qualBadge.textContent = '对局中已锁定';
       qualBadge.className = 'settings-badge ' + (inMatchNow ? 'badge-locked' : 'badge-ready');
     }
     const descEl = select('#cs-quality-desc');
     if (descEl) {
       if (inMatchNow) {
-        descEl.textContent = '原版贴图仅支持在对局外切换；退出当前战局返回大厅设置修改，开局即直接载入对应贴图。';
+        descEl.textContent = '返回大厅后可以更换贴图。';
       } else {
-        descEl.textContent = '选择开局加载的地图贴图源：性能重制 PBR 全 9 图极速秒进；原版贴图为支持地图载入 CS2 原版完整材质。';
+        descEl.textContent = '重制贴图加载更快，原版贴图仅适用于部分地图。';
       }
     }
 
@@ -470,7 +484,7 @@ export function mountSettings({
   select('#reset-video').onclick = () => {
     const patch = {
       radarRotate: true,
-      flatRenderScale: 1,
+      flatRenderScale: 'auto',
       mobileClarity: 'clear',
       visualStyle: 'cinematic',
       brightness: 100,

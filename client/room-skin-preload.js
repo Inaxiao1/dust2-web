@@ -29,11 +29,11 @@ export function reserveWarmIds(carried,active,mobile) {
   return chosen;
 }
 
-export function queryRoomAppearance(url,room,{signal, Socket=WebSocket}={}) {
+export function queryRoomAppearance(url,room,{signal,Socket=WebSocket,timeoutMs=10000}={}) {
   signal?.throwIfAborted();
   return new Promise((resolve,reject) => {
     const socket = new Socket(url);
-    const timer = setTimeout(() => finish(new Error('获取房间外观清单超时，请重试。')),10000);
+    const timer = setTimeout(() => finish(new Error('获取房间外观清单超时，请重试。')),timeoutMs);
     let settled = false;
     const cancel = () => finish(signal.reason);
     function finish(error,ids) {
@@ -91,7 +91,7 @@ export function takePreloadedSkin(item) {
   return entry.response;
 }
 
-export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAssetSaved,fetchAsset=fetchCachedAsset,pageURL=document.baseURI,readyHashes}={}) {
+export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAssetSaved,fetchAsset=fetchCachedAsset,pageURL=document.baseURI,readyHashes,concurrency=4,reuseDownloaded=false}={}) {
   const items = skinResources(ids).filter(item=>!readyHashes?.has(item.sha256));
   const stats = {done:0,total:items.length,cached:0,downloadBytes:0};
   let next = 0;
@@ -110,14 +110,15 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
           onProgress:p => {persistent=p.cached; fromCache=p.fromCache;},
         });
         if (!response.ok) throw new Error('房间外观资源下载失败');
-        if (!persistent) remember(item,response);
+        if (!persistent||reuseDownloaded) remember(item,response);
         if (fromCache) stats.cached++; else stats.downloadBytes += item.bytes;
       }
       stats.done++;
       onProgress({...stats});
     }
   }
-  const workers = Array.from({length:Math.min(4,items.length)},worker);
+  const workerCount=Math.min(items.length,Math.max(1,Math.min(4,Math.floor(concurrency)||1)));
+  const workers = Array.from({length:workerCount},worker);
   try {
     onProgress({...stats});
     await Promise.all(workers);

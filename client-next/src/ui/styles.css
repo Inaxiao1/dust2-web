@@ -247,7 +247,7 @@ button.secondary {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: 14px;
   color: #c7d5e4;
 }
 
@@ -267,7 +267,7 @@ button.secondary {
 
 .radar-toggle {
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: 14px;
 }
 
 .modal-backdrop,
@@ -308,7 +308,7 @@ button.secondary {
 
 .buy-column h3 {
   margin: 0 0 4px;
-  font-size: 12px;
+  font-size: 15px;
   color: #9cb2c8;
   text-transform: uppercase;
 }
@@ -319,12 +319,25 @@ button.secondary {
   align-items: center;
   padding: 8px 10px;
   text-align: left;
-  font-size: 12px;
+  font-size: 15px;
 }
 
 .buy-item .price {
   color: #82e3b3;
 }
+
+.match-stage kbd {
+  display:inline-block; min-width:1.5em; padding:2px 5px; border:1px solid #75859a;
+  border-bottom-width:3px; border-radius:4px; background:#243340; color:#f3f5f8;
+  font:600 14px/1.15 system-ui, sans-serif; text-align:center;
+}
+.match-stage.touch-mode kbd { display:none; }
+.pointer-hint { align-self:center; display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:8px 14px; }
+.pointer-hint span { white-space:nowrap; }
+.hud-card { font-size:15px; }
+.hud-diagnostics { pointer-events:auto; align-self:flex-end; max-width:min(300px,90vw); }
+.hud-diagnostics summary { cursor:pointer; }
+.hud-diagnostics[open] .events-feed { margin-top:6px; }
 
 .scoreboard-teams {
   display: grid;

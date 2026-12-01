@@ -7,17 +7,18 @@ import * as THREE from 'three';
 import { decodeCompactMapMesh, decodePackedPhysics } from '../client/compact-map-codec.js';
 import { decodePrivateMapCollision } from '../shared/private-map-collision.js';
 import { initPhysics, raycastWorld, raycastGrenadeWorld, floorHeight } from '../shared/physics.js';
+import {readFileOrCompressed} from '../scripts/maps/load-private-physics.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const MAPS_ROOT = path.join(ROOT, 'artifacts/performance-maps/maps-v1');
+const MAPS_ROOT = path.resolve(process.env.PERF_MAP_ROOT||path.join(ROOT,'artifacts/performance-maps/maps-v1'));
 const DUST2 = path.join(MAPS_ROOT, 'de_dust2');
 
 test('PVX1 compact physics decodes bit-for-bit identically to physics.f32 across optimized maps', () => {
-  const maps = fs.readdirSync(MAPS_ROOT).filter((d) => fs.existsSync(path.join(MAPS_ROOT, d, 'compiled/physics.vidx'))).sort();
+  const maps = fs.readdirSync(MAPS_ROOT).filter(d=>['','.br','.gz'].some(ext=>fs.existsSync(path.join(MAPS_ROOT,d,'compiled/physics.vidx'+ext)))).sort();
   assert.ok(maps.includes('de_dust2'), 'expected de_dust2 PVX1');
   for (const mapId of maps) {
     const dir = path.join(MAPS_ROOT, mapId);
-    const decoded = decodePackedPhysics(fs.readFileSync(path.join(dir, 'compiled/physics.vidx')));
+    const decoded = decodePackedPhysics(readFileOrCompressed(path.join(dir,'compiled/physics.vidx')));
     const orig = fs.readFileSync(path.join(dir, 'compiled/physics.f32'));
     assert.equal(decoded.byteLength, orig.byteLength, mapId);
     const decHash = crypto.createHash('sha256').update(Buffer.from(decoded)).digest('hex');

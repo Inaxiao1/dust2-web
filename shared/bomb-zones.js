@@ -12,11 +12,17 @@ function overlapsBrush(intervals,p,radius,height){
   return true;
 }
 
-export function bombSiteAt(map,player){
+export function sourceBombSites(map){
   const source=BOMB_ZONES[map.id];
-  if(source&&(map.sourceSha256===source.source||(!map.private&&source.compatibleSourceBuild&&map.sourceBuild===source.compatibleSourceBuild))){
+  if(source&&(map.sourceSha256===source.source||(!map.private&&source.compatibleSourceBuild&&map.sourceBuild===source.compatibleSourceBuild)))return source.sites;
+  return null;
+}
+
+export function bombSiteAt(map,player){
+  const sites=sourceBombSites(map);
+  if(sites){
     const height=player.crouch?CROUCH_HEIGHT:STAND_HEIGHT;
-    for(const [site,definition] of Object.entries(source.sites)){
+    for(const [site,definition] of Object.entries(sites)){
       if(definition.hulls.some(hull=>overlapsBrush(hull,player,PLAYER_RADIUS,height)))return site;
     }
     return null;

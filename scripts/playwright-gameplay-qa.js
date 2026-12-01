@@ -9,7 +9,6 @@ async(page)=>{
  const held=await page.evaluate(()=>({score:!document.getElementById('scoreboard').hidden,focus:document.activeElement.id,lock:document.pointerLockElement?.id}));
  if(!held.score||held.focus!=='game-canvas'||!held.lock)throw Error('Held Tab moved browser focus '+JSON.stringify(held));
  await page.screenshot({path:'output/playwright/gameplay-scoreboard.png'});await page.keyboard.up('Tab');if(await page.locator('#scoreboard').isVisible())throw Error('Tab release left scoreboard visible');
- await page.keyboard.press('Escape');await page.locator('#host-bots').selectOption('2');await page.locator('#host-bots-apply').click();await page.waitForFunction(()=>window.__dust2.getStatus().players.filter(p=>p.bot).length===2);await lock();
  const throws=[];
  for(const kind of ['full','drop','lob']){
   await buy('hegrenade');const before=(await status()).player.utilityCounts.hegrenade;

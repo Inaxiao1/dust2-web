@@ -212,9 +212,17 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
       const key='physics.vidx';
       progress.plan(key,config.compactPhysics.bytes);progress.begin(key);
       const onBytes=(loaded,total)=>progress.bytes(key,loaded,total);
-      const packed=await readPrivateResource(new URL(config.compactPhysics.url,location.href),{signal,bytes:config.compactPhysics.bytes,onBytes,maxBytes:64*1024*1024,fetcher});
-      progress.done(key);
-      return decodePackedPhysics(packed);
+      try{
+        const packed=await readPrivateResource(new URL(config.compactPhysics.url,location.href),{signal,bytes:config.compactPhysics.bytes,onBytes,maxBytes:64*1024*1024,fetcher});
+        if(await hashBytes(packed)!==config.compactPhysics.sha256)throw Error('压缩碰撞文件与清单不一致');
+        const result=decodePackedPhysics(packed,MAP.physics.triangles*36);
+        progress.done(key);
+        return result;
+      }catch{
+        signal.throwIfAborted();
+        // Older CDN mirrors may only carry the original, SHA-verified physics.f32.
+        progress.files.delete(key);
+      }
     }
     const key=new URL(url).pathname.split('/').pop(),path=key==='entity-collision-policy.json'?key:'compiled/'+key,expected=url===config.physicsUrl?MAP.physics.triangles*36:url===config.maskUrl?MAP.physics.triangles:0,entry=transport?.file(path);if(entry&&expected&&entry.bytes!==expected)throw Error('加速碰撞长度与原图不一致');progress.plan(key,transport?.bytes(path,expected)||expected);progress.begin(key);const onBytes=(loaded,total)=>progress.bytes(key,loaded,total);const bytes=entry?await transport.read(path,{onBytes}):await readPrivateResource(url,{signal,bytes:expected,onBytes,maxBytes:expected||(url===config.groupsUrl?16:4)*1024*1024,cache:'no-store',fetcher});progress.done(key);return binary?bytes:new TextDecoder().decode(bytes);
   };

@@ -69,6 +69,7 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
     isMatchActive: () => matchActive,
     onWindowedCtrlHint: () => { hints++; },
   });
+  assert.equal(guard.getState().autoFullscreen, true);
 
   // Windowed mode: Ctrl+W prevents default and warns once.
   const ctrlW = dispatch(env.win, 'keydown', { code: 'KeyW', ctrlKey: true });
@@ -99,6 +100,10 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   assert.ok(env.getUnlockCalls() >= 1);
 
   // Auto-fullscreen preference persists across instances.
+  env.storage.setItem('dust2.fullscreen.v1', JSON.stringify({ automatic: false }));
+  const migrated = new DesktopShortcutGuard(env);
+  assert.equal(migrated.getState().autoFullscreen, false);
+  migrated.destroy();
   guard.setAutoFullscreen(true);
   const reloaded = new DesktopShortcutGuard({ ...env, isMatchActive: () => false });
   assert.equal(reloaded.getState().autoFullscreen, true);

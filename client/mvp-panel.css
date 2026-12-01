@@ -55,3 +55,20 @@
   .match-result-panel.has-mvp button {padding:5px 14px;}
 }
 
+.side-swap-panel :is(.swap-label, p, small), .match-result-panel > header small,
+.match-result-heading > p, .match-personal, .result-player > :is(small,span),
+.mvp-award :is(small,.award-reason,.award-music), .round-result-panel header span {
+  font-size:14px; line-height:1.4; letter-spacing:normal;
+}
+.result-player > b, .match-result-panel button { font-size:16px; }
+@media (max-width:650px), (max-height:500px) {
+  .match-result-panel.has-mvp { display:flex; overflow-y:auto; min-height:0; }
+  .match-result-panel.has-mvp > :is(header,footer) { position:static; }
+  .has-mvp .match-winners { flex:0 0 auto; align-self:center; }
+  .match-result-panel .mvp-award { align-self:center; }
+  .match-result-panel.has-mvp > footer { margin-top:auto; flex-wrap:wrap; }
+  .match-winners { flex-wrap:wrap; }
+  .result-player { width:auto; flex:1 1 95px; min-width:0; }
+  .result-player > span { text-wrap:balance; }
+}
+

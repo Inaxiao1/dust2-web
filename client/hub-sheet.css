@@ -1,0 +1,143 @@
+.overlay .hub-sheet {
+  --sheet-bg: #142026;
+  --sheet-edge: #34454d;
+  --sheet-ink: #edf2ef;
+  --sheet-muted: #b3c4c9;
+  --sheet-gold: #e3bd6b;
+  --sheet-pad: clamp(14px, 2.2vw, 30px);
+  box-sizing: border-box;
+  color: var(--sheet-ink);
+  font-family: CS2Stratum, "Microsoft YaHei", sans-serif;
+  border: 1px solid var(--sheet-edge);
+  background: var(--sheet-bg);
+  box-shadow: 0 22px 90px #03090bab;
+  min-width: 0;
+}
+.overlay .hub-sheet *, .overlay .hub-sheet *::before, .overlay .hub-sheet *::after { box-sizing: border-box; }
+.overlay .hub-sheet > .hub-heading, #settings-menu .config-card > header.hub-heading {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 0 0 12px;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--sheet-edge);
+  background: transparent;
+}
+.overlay .hub-heading h2, #settings-menu .config-card > header.hub-heading h2 {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 30px);
+  line-height: 1.2;
+  letter-spacing: 0;
+}
+.hub-heading .collection-count {
+  padding-left: 12px;
+  border-left: 1px solid #586970;
+  color: var(--sheet-muted);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.overlay .hub-sheet .hub-heading .hub-dismiss, #settings-menu #close-settings.hub-dismiss {
+  position: relative;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  min-height: 0;
+  padding: 0;
+  margin-left: auto;
+  color: #c7d4d8;
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.overlay .hub-dismiss::before, .overlay .hub-dismiss::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 2px;
+  width: 19px;
+  background: currentColor;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.overlay .hub-dismiss::after { transform: translate(-50%, -50%) rotate(-45deg); }
+.overlay .hub-sheet .hub-heading .hub-dismiss:hover, #settings-menu #close-settings.hub-dismiss:hover {
+  color: white;
+  background: #293a42;
+  border-color: #43565f;
+}
+.overlay .hub-sheet :is(button, select, input, summary):focus-visible {
+  outline: 2px solid #f5cb76;
+  outline-offset: -2px;
+}
+.hub-sheet :is(input, button, select, summary) { font-family: inherit; }
+.loadout-factions, .prog-switch { display: flex; align-items: center; gap: 20px; }
+.loadout-factions button, .prog-switch button {
+  appearance: none; padding: 8px 0; border: 0; border-bottom: 2px solid transparent;
+  color: #b7c6cc; background: transparent; font-weight: 650; font-size: 16px; cursor: pointer;
+}
+
+.hub-sheet select, .skin-search input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  background: #101a20;
+  color: #e1eaec;
+  color-scheme: dark;
+  font-size: 15px;
+  border: 1px solid #43565e;
+  border-radius: 0;
+}
+#settings-menu .config-card > header.hub-heading { padding: 12px var(--sheet-pad); }
+#settings-menu .settings-section-picker { display: none; }
+#settings-menu .nav-section-title { color: #a7b8be; font-size: 14px; letter-spacing: .02em; }
+#settings-menu .config-tabs [data-tab] { font-size: 16px; }
+#settings-menu .config-scroll h4 { font-size: 17px; color: #e2ebe9; letter-spacing: 0; }
+#settings-menu .config-scroll h4::before { display: none; }
+#settings-menu .settings-group {
+  background: transparent;
+  padding: 0 0 18px;
+  border: 0;
+  border-bottom: 1px solid var(--sheet-edge);
+  margin-bottom: 20px;
+}
+#settings-menu .settings-group:last-child { border-bottom: 0; }
+#settings-menu .settings-panel-head { align-items: center; border-bottom: 0; padding-bottom: 0; }
+#settings-menu .settings-panel-head h3 { font-size: 23px; }
+#settings-menu .settings-disclosure { margin-top: 14px; }
+#settings-menu .settings-disclosure summary { cursor: pointer; color: #bcd7e2; font-size: 15px; padding-block: 5px; }
+#settings-menu .settings-badge[hidden] { display: none; }
+#settings-menu .ch-slider-row input[type=number] { width: 100%; min-width: 0; font-size: 14px; }
+#settings-menu .ch-slider-row label { font-size: 14px; }
+#settings-menu .config-row > span > strong, #settings-menu .control-title { font-size: 16px; }
+#settings-menu .config-row > span > small, #settings-menu .control-sub { font-size: 14px; }
+#settings-menu .config-row select { flex: 0 1 220px; width: 220px; max-width: 100%; font-size: 15px; }
+#settings-menu .config-row:has(select) { display: grid; grid-template-columns: minmax(0,1fr) minmax(140px,220px); }
+#settings-menu .config-row[hidden] { display: none; }
+@media (max-width: 560px) {
+  #settings-menu .config-row:has(select) { grid-template-columns: minmax(0,1fr); gap: 7px; }
+  #settings-menu .config-row select { width: 100%; }
+}
+@media (max-width: 760px), (max-height: 540px) {
+  #settings-menu .config-card .config-body { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
+  #settings-menu .config-body .config-tabs { display: none; }
+  #settings-menu .settings-section-picker {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px var(--sheet-pad);
+    border-bottom: 1px solid var(--sheet-edge);
+    color: var(--sheet-muted);
+    font-size: 15px;
+  }
+  #settings-menu .settings-section-picker select { flex: 1; }
+  #settings-menu .config-body .config-scroll { min-width: 0; padding: 14px; }
+}
+@media (max-width: 520px) {
+  .hub-heading .collection-count { font-size: 14px; }
+  .overlay .hub-sheet > .hub-heading { padding-bottom: 6px; }
+}

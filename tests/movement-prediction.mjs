@@ -35,6 +35,22 @@ test('144 Hz camera positions interpolate fixed simulation ticks without repeate
  }
  assert.ok(min>.03,`walking repeats/backs up: ${min}`);assert.ok(max-min<.001,`${min}..${max}`);
 });
+test('a buffered landing turn replays on the server with the same direction and takeoff',()=>{
+ initPhysics(box(0,-.25,0,100,.5,100),null,{airMovement:'source'});
+ const client={...createPlayerState({y:.32}),lifeId:1,vx:6,vy:-2},server={...client};
+ const prediction=new MovementPrediction(),stream=new MovementStream(1);
+ prediction.reset(client);
+ for(let frame=0;frame<8;frame++){
+  prediction.step(client,{...input(0),right:0,forward:frame<4?1:-1,jumpId:1});
+  if(frame%2===1){
+   stream.receive(sanitizeMoves(prediction.packet()));
+   stream.advance(server,1/30);
+   assert.deepEqual(movementState(server),movementState(client));
+  }
+ }
+ assert.ok(client.vy>0&&client.vz>2);
+ assert.ok(Math.abs(client.vx)<1e-8);
+});
 test('movement budget, queue, deduplication and life IDs bound malformed or forged commands',()=>{
  init();const p=spawn(),stream=new MovementStream(1);
  assert.deepEqual(sanitizeMoves(Array(9).fill({...input(0),id:1,lifeId:1})),[]);

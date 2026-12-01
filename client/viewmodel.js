@@ -1,6 +1,6 @@
 import {alignC4Viewmodel,c4Display,c4KeypadText} from './c4-display.js';
 import * as THREE from 'three';
-import {gameGLTFLoader} from './gltf-loader.js';
+import {prepareViewLibrary,requestWeaponClips,weaponClips} from './viewmodel-clips.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { UTILITY_IDS } from '../shared/equipment.js';
 import { WEAPONS, getWeapon } from '../shared/weapons.js';
@@ -12,17 +12,17 @@ import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-l
 import {DEFAULT_AGENT_IDS,getAgent} from '../shared/agents.js';
 import {loadAgentArms,loadedAgentArms,requestAgentArms,retainAgentArms,releaseAgentArms} from './agent-arms.js';
 import {playWeaponAction,beginWeaponInspect,cancelWeaponInspect} from './viewmodel-animation.js';
+import {tracksForBones} from './player-animation-clips.js';
 
-const loader = gameGLTFLoader();
-let animationSource;
 const weaponSources = {};
 const sourceBasisInverse = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(-.5, -.5, -.5, .5)).invert();
 const weaponKeys = { ak47:'rifle', m4a1:'m4a1', awp:'sniper', pistol:'pistol', usp:'usp', knife:'knife' };
 
-export async function loadViewModels(library) {
+export async function loadViewModels(library,signal) {
   Object.assign(weaponSources, library);
-  const results=await Promise.all([loader.loadAsync('assets/viewmodel/animations.glb'),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
-  animationSource=results[0];
+  const results=await Promise.allSettled([prepareViewLibrary(signal),loadAgentArms('ct-sas',{signal}),loadAgentArms('t-phoenix',{signal})]);
+  const failure=results.find(result=>result.status==='rejected');
+  if(failure)throw failure.reason;
 }
 
 const BASE_VIEWMODEL_FOV = cs2FovToVertical(68);
@@ -53,7 +53,6 @@ export class ViewWeapon {
     this.flashTime = 0;
     this.slash = 0;
     this.reloadActive = false;
-    if (!animationSource) throw new Error('The original CS2 viewmodel assets have not loaded.');
 
   }
 
@@ -89,13 +88,12 @@ export class ViewWeapon {
     });
     const mixer = new THREE.AnimationMixer(root), actions = {};
     const family=getSkin(skinId)?.animationFamily||id;
-    for (const original of (getSkin(skinId)?.animation?source:family===id?animationSource:source).animations) {
+    const bound=tracksForBones(names);
+    for (const original of weaponClips(id,skinId,source)) {
       if (!original.name.startsWith(`${family}/`)) continue;
-      const clip = original.clone();
-      clip.tracks = clip.tracks.filter(track => names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
       // Authored static idle poses have a single frame; Three's repeat loop
       // requires a positive duration, otherwise modulo zero produces NaN.
-      clip.duration = Math.max(.1, clip.duration);
+      const clip=new THREE.AnimationClip(original.name,Math.max(.1,original.duration),original.tracks.filter(bound),original.blendMode);
       actions[original.name.split('/')[1]] = mixer.clipAction(clip);
     }
     const wpn = arms.getObjectByName('wpn');
@@ -139,8 +137,13 @@ export class ViewWeapon {
     requestSkin(skinId);
     const fallbackSkin=loadedSkin(STARTER_SKINS[id])?STARTER_SKINS[id]:DEFAULT_SKINS[id];
     const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin+':'+visibleAgent;
-    if(!loadedSkin(visibleSkin)||!loadedAgentArms(visibleAgent)){this.waiting=true;this.rig.visible=false;return;}this.waiting=false;this.rig.visible=true;
-    if (id === this.id && this.skinId===visibleSkin && this.agentId===visibleAgent) return;
+    if(id===this.id&&this.skinId===visibleSkin&&this.agentId===visibleAgent){
+      this.waiting=false;this.rig.visible=true;return;
+    }
+    const source=loadedSkin(visibleSkin);
+    const clips=weaponClips(id,visibleSkin,source);
+    if(!clips)requestWeaponClips(id,visibleSkin);
+    if(!clips||!source||!loadedAgentArms(visibleAgent)){this.waiting=true;this.rig.visible=false;return;}this.waiting=false;this.rig.visible=true;
     if (this.active) { this.rig.remove(this.active.root); this.active.flash.visible=false; this.active.light.intensity=0; }
     this.id=id;this.skinId=visibleSkin;this.agentId=visibleAgent;
     if (!this.cache.has(cacheKey)) this.cache.set(cacheKey,this.build(id,visibleSkin,visibleAgent));

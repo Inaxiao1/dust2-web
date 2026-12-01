@@ -1,14 +1,45 @@
-import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, readdir, rename, stat, mkdir } from 'node:fs/promises';
+import {splitViewmodelAnimations} from './split-viewmodel-animations.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzip,brotliCompress,constants } from 'node:zlib';
+import {AGENT_ASSETS} from '../shared/agent-assets.js';
+import {AGENT_ARM_ASSETS} from '../shared/agent-arm-assets.js';
+import {getSkin,DEFAULT_SKINS} from '../shared/skins.js';
+import {STARTER_SKINS} from '../shared/progression.js';
 
 const root = path.resolve('public');
 const files = new Set();
+const compress = promisify(gzip);
+const brotli=promisify(brotliCompress);
+async function compressEntry(relative){
+  const source=path.join(root,relative);
+  let content;
+  try{content=await readFile(source);}catch(error){if(error.code==='ENOENT')return;throw error;}
+  for(const [suffix,encode] of [['.gz',compress],['.br',data=>brotli(data,{params:{[constants.BROTLI_PARAM_QUALITY]:6}})]]){
+    const packed=await encode(content);
+    const temporary=source+suffix+'.'+process.pid+'.tmp';
+    await writeFile(temporary,packed);
+    await rename(temporary,source+suffix);
+  }
+}
 async function add(relative, group) {
   if (files.has(relative)) return;
   files.add(relative);
   const content = await readFile(path.join(root, relative));
   entries.push({ path: relative.replaceAll('\\', '/'), bytes: content.length, sha256: createHash('sha256').update(content).digest('hex'), group });
+  if(relative==='assets/viewmodel/animations.glb'){
+    const families={};
+    const dir='assets/viewmodel/optional/clips';
+    await mkdir(path.join(root,dir),{recursive:true});
+    for(const [id,packed] of splitViewmodelAnimations(content)){
+      const file=dir+'/'+id+'.glb',destination=path.join(root,file),tmp=destination+'.'+process.pid+'.tmp';
+      await writeFile(tmp,packed);await rename(tmp,destination);await compressEntry(file);
+      families[id]={bytes:packed.length,sha256:createHash('sha256').update(packed).digest('hex')};
+    }
+    entries.at(-1).families=families;
+  }
   if (relative.endsWith('.gltf')) {
     const gltf = JSON.parse(content);
     for (const item of [...gltf.buffers || [], ...gltf.images || []]) if (item.uri && !item.uri.startsWith('data:')) {
@@ -26,6 +57,15 @@ async function walk(dir, group) {
   }
 }
 let entries = [];
+const startupFiles=new Set(['assets/characters-cs2/animations.glb','assets/viewmodel/animations.glb']);
+for(const id of ['ct-sas','t-phoenix']){startupFiles.add(AGENT_ASSETS[id].model);startupFiles.add(AGENT_ARM_ASSETS[id].model);}
+for(const loadout of [STARTER_SKINS,DEFAULT_SKINS]){
+  for(const weapon of ['m4a1','ak47','pistol','usp','knife']){
+    const skin=getSkin(loadout[weapon]);
+    if(skin){startupFiles.add(skin.model);if(skin.animation)startupFiles.add(skin.animation.model);}
+  }
+}
+for(const file of startupFiles)await compressEntry(file);
 await add('assets/map-cs2/dust2-web.gltf', 'map');
 await add('assets/map/positions.f32', 'collision');
 await walk('assets/audio', 'audio');

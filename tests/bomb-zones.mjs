@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {Group,Mesh,PlaneGeometry,Raycaster,Vector3} from 'three';
+import {createBombSiteHighlights} from '../client/bomb-site-highlights.js';
 import {BOMB_ZONES} from '../shared/bomb-zones-data.js';
 import {bombSiteAt,legacyBombSiteAt,plantedBombPosition} from '../shared/bomb-zones.js';
+import {initPhysics} from '../shared/physics.js';
 import {MAP} from '../shared/map-data.js';
 import {snapshotForSide} from '../server/snapshot-view.js';
 
@@ -28,6 +31,32 @@ test('Nuke checks the level and contour within overlapping XZ ranges',()=>{
   assert.equal(bombSiteAt(m,{x:18,y:-19.5,z:21}),'B');
   assert.equal(bombSiteAt(m,{x:18,y:-15,z:21}),null);
   assert.equal(bombSiteAt(m,{x:8.33,y:-19,z:28.08}),null);
+});
+
+test('floor highlights are clipped to the plant brushes and remain on the correct levels',()=>{
+  const floor=(x,y,z)=>new PlaneGeometry(12,12).rotateX(-Math.PI/2).translate(x,y,z).toNonIndexed();
+  const highlights=(mapId,floors)=>{
+    const root=new Group();
+    root.add(...floors.map(geometry=>new Mesh(geometry)));
+    const positions=new Float32Array(floors.flatMap(geometry=>[...geometry.attributes.position.array]));
+    initPhysics(positions,null,{mapPatches:false});
+    return createBombSiteHighlights(map(mapId),root);
+  };
+  const hits=(group,site,x,y,z)=>{
+    const highlight=group.getObjectByName(`${site} bombsite floor highlight`);
+    const ray=new Raycaster(new Vector3(x,y+.2,z),new Vector3(0,-1,0),0,.25);
+    return ray.intersectObject(new Mesh(highlight.geometry,highlight.material)).length>0;
+  };
+  const dust=highlights('de_dust2',[floor(28,3.66,-63)]);
+  assert.ok(hits(dust,'A',29,3.66,-63));
+  assert.equal(hits(dust,'A',25,3.66,-66.44),false);
+
+  const nuke=highlights('de_nuke',[-10.5,-15,-19.5].map(y=>floor(18,y,22)));
+  assert.ok(hits(nuke,'A',18,-10.5,22));
+  assert.ok(hits(nuke,'B',18,-19.5,22));
+  assert.equal(hits(nuke,'B',18,-10.5,22),false);
+  assert.equal(hits(nuke,'A',18,-15,22),false);
+  assert.equal(hits(nuke,'B',18,-15,22),false);
 });
 
 test('a different source revision uses its own supplied metadata',()=>{

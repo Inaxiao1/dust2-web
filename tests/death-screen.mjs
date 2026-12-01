@@ -32,8 +32,9 @@ test('missing or unrelated kill does not identify an invented killer', () => {
 
 test('defuse waits for the round, reports teammates and only describes allied living spectators', () => {
   const match = { ...snapshot, mode: 'defuse' };
-  const state = describeDeath(match, self, { event, spectating: teammate });
+  const state = describeDeath(match, self, { event, spectating: {...teammate,health:73,weapon:'usp'} });
   assert.equal(state.clock, ''); assert.equal(state.statusTitle, '正在观战 队友'); assert.equal(state.teamAlive, 1);
+  assert.equal(state.observedHealth, 73); assert.equal(state.observedWeaponIcon, 'usp'); assert.equal(state.observedWeapon, 'USP-S');
   assert.equal(describeDeath(match, self, { spectating: opponent }).observedName, '');
   assert.equal(describeDeath(match, self, { spectating: { ...teammate, alive: false } }).observedName, '');
   const ended = describeDeath({ ...match, round: { phase: 'ended', winner: 'CT', timeLeft: 4.6 } }, self, { elapsed: 1.8 });

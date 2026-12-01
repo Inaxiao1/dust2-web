@@ -23,12 +23,13 @@ export function mountMobileShell({settingsUI,storage,onStatus=()=>{}}){
     }
   };
   initOffline({onStatus:s=>{offline=s;update();}}).catch(()=>{});matchMedia('(pointer: coarse)').addEventListener('change',update);update();
-  const enter=(explicit=false)=>{
+  const enter=({explicit=false,match=false}={})=>{
     if(pending)return pending;
-    if(!explicit&&(!automatic||!matchMedia('(pointer: coarse)').matches))return Promise.resolve({fullscreen:false,reason:'disabled'});
-    pending=requestGameFullscreen().then(result=>{if(explicit&&!result.fullscreen)status('浏览器未允许全屏。可下载安卓客户端，或在浏览器菜单中安装到主屏幕。');return result;}).finally(()=>{pending=null;});return pending;
+    const landscape=matchMedia('(pointer: coarse)').matches;
+    if(!explicit&&(!automatic||(!match&&!landscape)))return Promise.resolve({fullscreen:false,reason:'disabled'});
+    pending=requestGameFullscreen({landscape}).then(result=>{if(explicit&&!result.fullscreen)status('浏览器未允许全屏。可下载安卓客户端，或在浏览器菜单中安装到主屏幕。');return result;}).finally(()=>{pending=null;});return pending;
   };
-  install.querySelector('[data-mobile-fullscreen]').onclick=()=>enter(true);
+  install.querySelector('[data-mobile-fullscreen]').onclick=()=>enter({explicit:true});
   install.querySelector('[data-mobile-install]').onclick=async()=>{try{const result=await installApp();status(result.outcome==='accepted'?'安装后请从桌面图标打开。':'打开浏览器菜单，选择「安装应用」或「添加到主屏幕」，再从桌面图标启动。');}catch{status('请从浏览器菜单选择安装应用，或下载安卓 APK。');}};
   return {enter,status:()=>({native,automatic,installed:!!offline.installed,fullscreen:native||!!document.fullscreenElement})};
 }

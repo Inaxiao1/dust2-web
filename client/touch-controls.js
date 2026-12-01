@@ -39,7 +39,7 @@ export class TouchControls {
      <button type="button" data-action="drop" data-layout-id="drop">丢枪</button>
    </div>
    <div class="touch-throw" hidden><span>按住准备 · 松手投出</span><button type="button" data-throw="full">远投</button><button type="button" data-throw="lob">中投</button><button type="button" data-throw="drop">近投</button><button type="button" data-touch-command="cancel">取消</button></div>
-   <div class="touch-portrait-note">建议横屏游玩 · 右侧滑屏瞄准 · 左上可点射</div>`;
+   <div class="touch-portrait-note">右侧滑动瞄准</div>`;
   document.body.append(this.element);
   this.buttons=[...this.element.querySelectorAll('[data-action]')];
   this.stick=this.element.querySelector('.touch-joystick');
@@ -87,7 +87,14 @@ export class TouchControls {
   this.element.hidden=!enabled||!this.active;
  }
  configure(values){this.settings=normalizeTouch({...this.settings,...values});this.storage.setItem('dust2.touch.v1',JSON.stringify(this.settings));this.refreshMode();}
- setActive(active){if(this.previewOnly){this.active=false;this.element.hidden=true;return;}active=!!active;if(this.active&&!active)this.clear();this.active=active;this.element.hidden=!this.enabled||!active;if(active&&this.enabled)this._applyCustomLayout?.();}
+ setActive(active){
+  const next=Boolean(active&&this.enabled&&!this.previewOnly);
+  if(this.active===next)return;
+  if(!next)this.clear();
+  this.active=next;
+  this.element.hidden=!next;
+  if(next)this._applyCustomLayout?.();
+ }
  clear(){this.input?.clear();this.drawStick();this.element?.querySelectorAll('.pressed').forEach(b=>b.classList.remove('pressed'));}
  drawStick(){if(!this.input)return;const {right,forward}=this.input.axes;const travel=Math.max(22,(this.stick?.offsetWidth||112)*0.3);this.knob.style.transform=`translate(${right*travel}px,${-forward*travel}px)`;}
  drawHeld(){this.buttons.forEach(b=>b.classList.toggle('pressed',this.controls.down(b.dataset.action)));}
@@ -107,7 +114,7 @@ export class TouchControls {
   if(leftFire)leftFire.textContent=leftFireLabel;
   this.element.querySelector('.touch-alt').textContent=state.spectator?'上一位':state.slot===3?'重刀':state.weapon==='revolver'?'扳锤':state.burstWeapon?'切模式':'开镜';
   this.element.querySelector('.touch-alt').disabled||=state.slot===4;
-  this.element.querySelector('.touch-use').textContent=state.canTakeBot?'控制人机':state.hasBomb?'下包':state.planted?'拆包':'拾取';
+  this.element.querySelector('.touch-use').textContent=state.canTakeBot?'控制人机':state.hasBomb?'安装':state.planted?'拆除':'拾取';
   this.element.querySelector('.touch-throw').hidden=state.slot!==4||!state.alive;
  }
  get axes(){return this.input.axes;}
@@ -117,14 +124,12 @@ export function mountTouchSettings(settingsUI,touch){
  const modal=settingsUI.element,panel=document.createElement('section');
  panel.innerHTML=`
   <div class="settings-panel-head">
-   <div><h3>移动端触屏与按键布局</h3><p>左侧摇杆上方已新增独立开火键，支持自由拖动每个按键位置，并内置双指 / 三指 / 四指预设。</p></div>
+   <h3>触屏与按键布局</h3>
   </div>
   <div class="settings-group" data-touch-layout-group>
    <div class="group-header-row">
-    <h4>自定义按键位置（支持 2 / 3 / 4 指）</h4>
-    <span class="settings-badge badge-live">大厅与局内同步</span>
+    <h4>按键位置</h4>
    </div>
-   <p class="group-hint" style="margin:0 0 12px">左开火键仅触发射击不抢视角，适合右手滑动瞄准 + 左手点射/扫射，或三指/四指玩家拖到左上角操作。</p>
    <div class="touch-layout-launcher" data-layout-launcher></div>
   </div>
   <div class="settings-group">

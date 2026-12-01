@@ -28,8 +28,6 @@
 .touch-device .loading-step-row { gap: 12px; margin-top: 12px; padding-top: 10px; font-size: 9px; letter-spacing: 0; }
 .touch-device .menu-screen { height: var(--app-height, 100dvh); min-height: 0; overflow: auto; }
 .touch-device .overlay { max-height: var(--app-height, 100dvh); padding: 6px 8px; align-items: center; }
-.touch-device .death-screen-card { max-width: 94vw; padding: 10px 12px; gap: 10px; }
-.touch-device .death-screen-keys { color: #efd394; line-height: 1.6; }
 
 @media (orientation: landscape) and (max-height: 480px) {
   .touch-device .loading-header { padding-top: 3px; padding-bottom: 3px; }
@@ -39,7 +37,6 @@
   .touch-device .loading-step-row { margin-top: 7px; padding-top: 7px; }
   .touch-device .loading-footer { padding-top: 8px; padding-bottom: 8px; }
   .touch-device .loading-screen .load-track { margin: 9px 0; }
-  .touch-device .death-screen-card { bottom: 28%; font-size: 10px; }
 }
 @media (orientation: portrait) {
   .touch-device .loading-main { flex-direction: column; justify-content: center; align-items: flex-start; gap: 14px; }
@@ -48,7 +45,6 @@
   .touch-device .loading-step-row { flex-wrap: wrap; }
   .touch-device .loading-header > span { display: none; }
   .touch-device .loading-stage-row strong { font-size: 18px; }
-  .touch-device .death-screen-card { bottom: 40%; flex-wrap: wrap; }
 }
 
 /* =========================================================================
@@ -76,9 +72,16 @@
   left: 50% !important;
   right: auto !important;
   top: max(5px, env(safe-area-inset-top)) !important;
-  transform: translateX(-50%) scale(0.58) !important;
+  transform: translateX(-50%) !important;
   transform-origin: top center !important;
 }
+.touch-device #hud .top-score { width:max-content; min-width:0; }
+.touch-device #hud .round-center { padding:3px 5px; min-width:48px; }
+.touch-device #hud .round-center > span { display:none; }
+.touch-device #hud .top-score :is(.ct-score,.t-score) { min-width:24px; padding:3px; }
+.touch-device #hud .top-score :is(.ct-score,.t-score) small { display:none; }
+.touch-device #hud .top-score .round-center > b { font-size:18px; }
+.touch-device #hud #round-state { top:100%; max-width:70vw; font-size:14px; }
 
 .touch-device #kill-feed {
   position: fixed !important;
@@ -87,7 +90,7 @@
   max-width: 205px !important;
 }
 .touch-device .kill-entry {
-  font-size: 8.5px !important;
+  font-size: 13px !important;
   padding: 3px 6px !important;
   min-height: 20px;
   gap: 4px;
@@ -129,12 +132,12 @@
 
 .touch-device #toast {
   top: 42px !important;
-  font-size: 9.5px !important;
+  font-size: 14px;
   max-width: 48vw;
   padding: 4px 8px !important;
   white-space: normal;
   line-height: 1.35;
-  background: rgba(24, 42, 50, 0.72) !important;
+  background: #14212aee;
   border: 0 !important;
 }
 .touch-spectator #toast { display: none; }
@@ -144,31 +147,9 @@
   bottom: 44px !important;
 }
 .touch-device #hud #kill-confirm { bottom: 116px; }
-.touch-device #interact-prompt { bottom: 22%; max-width: 200px; }
-.touch-device #center-message { font-size: 12px; top: 24%; }
+.touch-device #hud #interact-prompt { max-width:min(62vw,390px); bottom:auto; }
+.touch-device #hud #toast { bottom:auto; }
 
-.touch-device .death-screen-card {
-  top: 56px !important;
-  bottom: auto !important;
-  width: min(350px, 72vw) !important;
-  max-width: 72vw;
-  padding: 7px 10px !important;
-  gap: 8px !important;
-  box-shadow: none;
-  animation: none;
-  background: rgba(24, 42, 50, 0.78);
-}
-.touch-device .death-screen-shade { background: linear-gradient(0deg, rgba(20, 35, 44, 0.1), transparent 50%); }
-.touch-device .death-screen-mark,
-.touch-device .death-screen-eyebrow,
-.touch-device .death-screen-weapon { display: none; }
-.touch-device .death-screen-kill { flex: 0 1 100px; }
-.touch-device .death-screen-killer { font-size: 10px !important; }
-.touch-device .death-screen-status { padding-left: 8px !important; gap: 3px !important; }
-.touch-device .death-screen-status > b { font-size: 10px !important; }
-.touch-device .death-screen-status > span { font-size: 8px !important; }
-.touch-device .death-screen-keys { font-size: 8px !important; line-height: 1.4; }
-.touch-device .death-screen-clock strong { font-size: 18px; }
 
 /* Spectator mode: hide combat controls including left fire button */
 .touch-spectator #touch-controls .touch-joystick,
@@ -197,7 +178,6 @@
 @media (orientation: portrait) {
   .touch-device #toast { top: calc(max(6px, env(safe-area-inset-top)) + 108px) !important; max-width: 82vw; }
   .touch-device #kill-feed { top: calc(max(6px, env(safe-area-inset-top)) + 106px) !important; }
-  .touch-device .death-screen-card { top: 124px !important; max-width: 92vw; width: 92vw !important; }
   .touch-spectator #touch-controls .touch-combat { bottom: 16px; }
 }
 

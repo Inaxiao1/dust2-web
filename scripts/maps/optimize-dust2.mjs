@@ -27,14 +27,16 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
+import {decodePackedPhysics} from '../../client/compact-map-codec.js';
+import {readFileOrCompressed} from './load-private-physics.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const MAPS_ROOT = path.join(ROOT, 'artifacts/performance-maps/maps-v1');
+const MAPS_ROOT = path.resolve(process.env.PERF_MAP_ROOT||path.join(ROOT,'artifacts/performance-maps/maps-v1'));
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
-function writeWithCompressed(filePath, buf) {
-  fs.writeFileSync(filePath, buf);
+function writeWithCompressed(filePath, buf,writeRaw=true) {
+  if(writeRaw)fs.writeFileSync(filePath, buf);
   const gz = zlib.gzipSync(buf, { level: 9 });
   const br = zlib.brotliCompressSync(buf, {
     params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
@@ -54,10 +56,11 @@ function writeVarint(arr, v) {
 }
 
 /** 1. Build bit-exact lossless PVX1 physics package */
-function buildPackedPhysics(mapDir) {
+function buildPackedPhysics(mapDir,expectedHash,writeRaw=true) {
   const physPath = path.join(mapDir, 'compiled/physics.f32');
   const phys = fs.readFileSync(physPath);
   const origHash = sha256(phys);
+  if(expectedHash&&origHash!==expectedHash)throw Error('Installed collision data does not match READY.json: '+mapDir);
   const u32 = new Uint32Array(phys.buffer, phys.byteOffset, phys.byteLength / 4);
   const cornerCount = u32.length / 3;
 
@@ -127,7 +130,7 @@ function buildPackedPhysics(mapDir) {
   const verifyHash = sha256(Buffer.from(outU32.buffer));
   if (verifyHash !== origHash) throw Error('PVX1 roundtrip hash mismatch!');
 
-  const stats = writeWithCompressed(path.join(mapDir, 'compiled/physics.vidx'), packed);
+  const stats = writeWithCompressed(path.join(mapDir, 'compiled/physics.vidx'), packed,writeRaw);
   return {
     origRaw: phys.length,
     origGz: fs.existsSync(physPath + '.gz') ? fs.statSync(physPath + '.gz').size : phys.length,
@@ -1027,6 +1030,24 @@ function precompressBrotliExtras(mapDir) {
 async function optimizeMap(mapId, opts = {}) {
   const mapDir = path.join(MAPS_ROOT, mapId);
   const t0 = Date.now();
+  const manifestPath=path.join(mapDir,'compact-manifest.json');
+  if(opts.physicsOnly){
+    const manifest=fs.existsSync(manifestPath)?JSON.parse(fs.readFileSync(manifestPath,'utf8')):{schemaVersion:2,id:mapId};
+    // Release packs can already contain an authoritative compact representation.
+    const packedPath=path.join(mapDir,'compiled/physics.vidx');
+    const expected=JSON.parse(fs.readFileSync(path.join(mapDir,'READY.json'),'utf8')).gameplayHashes?.['physics.f32'];
+    if(manifest.physics&&['','.gz','.br'].some(suffix=>fs.existsSync(packedPath+suffix))){
+      const existing=readFileOrCompressed(packedPath);
+      if(sha256(existing)===manifest.physics.sha256&&(!expected||sha256(Buffer.from(decodePackedPhysics(existing)))===expected))return;
+    }
+    const stats=buildPackedPhysics(mapDir,expected,fs.existsSync(packedPath));
+    manifest.physics={path:'compiled/physics.vidx',bytes:stats.raw,gzBytes:stats.gz,brBytes:stats.br,sha256:stats.sha256};
+    const temporary=manifestPath+'.'+process.pid+'.tmp';
+    fs.writeFileSync(temporary,JSON.stringify(manifest,null,2));
+    fs.renameSync(temporary,manifestPath);
+    console.log(`${mapId} physics: ${stats.origGz} gzip bytes -> ${stats.gz} gzip / ${stats.br} Brotli bytes (verified)`);
+    return;
+  }
   const physStats = buildPackedPhysics(mapDir);
   const meshStats = await buildCompactMesh(mapId, mapDir, opts);
   const extras = precompressBrotliExtras(mapDir);
@@ -1095,5 +1116,5 @@ const targets =
     : mapArgs.length ? mapArgs : ['de_dust2'];
 
 for (const mapId of targets) {
-  await optimizeMap(mapId, { noSimplify });
+  await optimizeMap(mapId, { noSimplify,physicsOnly:rawArgs.includes('--physics-only') });
 }

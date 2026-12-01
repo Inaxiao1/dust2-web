@@ -23,8 +23,10 @@ test('CS reference FOV is horizontal 4:3, while Three receives vertical degrees'
 test('CS mouse counts retain .022 degree base, and use linear engine FOV zoom ratio', () => {
   near(mouseRadiansPerCount(1) * 180 / Math.PI, 0.022);
   near(mouseRadiansPerCount(2, 'pitch'), 2 * mouseRadiansPerCount(1));
-  near(mouseRadiansPerCount(50, 'yaw'), 50 * mouseRadiansPerCount(1));
-  near(mouseRadiansPerCount(100, 'yaw'), 100 * mouseRadiansPerCount(1));
+  near(mouseRadiansPerCount(), DEFAULT_SENSITIVITY * mouseRadiansPerCount(1));
+  near(mouseRadiansPerCount(0.001), 0.05 * mouseRadiansPerCount(1));
+  near(mouseRadiansPerCount(50), 50 * mouseRadiansPerCount(1));
+  near(mouseRadiansPerCount(101), 100 * mouseRadiansPerCount(1));
   near(mouseRadiansPerCount(1, 'yaw', 40) / mouseRadiansPerCount(1), 40 / 90);
   near(mouseRadiansPerCount(1, 'yaw', 10, 0.818933) / mouseRadiansPerCount(1), 10 / 90 * 0.818933);
   near(mouseRadiansPerCount(1, 'yaw', CS2_BASE_FOV, 0.5), mouseRadiansPerCount(1));
@@ -69,6 +71,10 @@ test('persisted/UI settings preserve zero, reject markup and clamp nonfinite val
   assert.equal(DEFAULT_SENSITIVITY, 8);
   assert.deepEqual(normalizeAimSettings({ sensitivity: NaN, zoomSensitivity: -100, invertY: '0' }),
     { sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: 0.01, invertY: false });
+  assert.equal(normalizeAimSettings().sensitivity, DEFAULT_SENSITIVITY);
+  assert.equal(normalizeAimSettings({ sensitivity: '0' }).sensitivity, 0.05);
+  assert.equal(normalizeAimSettings({ sensitivity: '101' }).sensitivity, 100);
+  assert.equal(normalizeAimSettings({ sensitivity: '2.75' }).sensitivity, 2.75);
 });
 
 test('style 4 never widens on movement; classic dynamic style and preview options work', () => {

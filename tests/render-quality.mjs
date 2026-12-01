@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeClarity,renderPixelRatio} from '../shared/render-quality.js';
+import {AdaptiveFlatResolution,flatDrawingBuffer,normalizeFlatScale,normalizeClarity,renderPixelRatio} from '../shared/render-quality.js';
 import {entryRenderQuality,flatMapSelected} from '../client/map-style.js';
 import {preferences} from '../client/persistence.js';
 
@@ -51,6 +51,28 @@ test('desktop keeps its existing pixel budget independently of phone clarity',()
     assert.equal(renderPixelRatio({width:1280,height:720,dpr:2,clarity}),1);
     assert.equal(renderPixelRatio({width:1280,height:720,dpr:2,quality:'high',clarity}),1.5);
   }
+});
+
+test('automatic resolution reacts to sustained slow frames and restores detail gradually',()=>{
+  const resolution=new AdaptiveFlatResolution();
+  const sample=(count,ms,limit=60)=>{for(let i=0;i<count;i++)resolution.sample(ms,limit);};
+  sample(100,1000/60);
+  sample(1,110);
+  assert.equal(resolution.scale,1);
+  sample(210,32);
+  assert.equal(resolution.scale,.65);
+  sample(600,1000/60);
+  assert.equal(resolution.scale,.75);
+  resolution.resetSamples();
+  sample(8,34,30);
+  sample(1,4000,30);
+  assert.equal(resolution.scale,.75);
+  sample(1000,1000/30,30);
+  assert.equal(resolution.scale,1);
+  const view={displayWidth:800,displayHeight:600};
+  assert.equal(normalizeFlatScale(undefined),'auto');
+  assert.equal(flatDrawingBuffer(view,{scale:'auto',automaticScale:.65}).ratio,.65);
+  assert.equal(flatDrawingBuffer(view,{scale:1.25,automaticScale:.65}).ratio,1.25);
 });
 
 test('flat preset renders the destination pixels independently of camera aspect and never exceeds device limits',async()=>{

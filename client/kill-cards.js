@@ -12,20 +12,25 @@ export class KillCards {
  update(snapshot,self){
   if(!snapshot||!self)return;
   const state=killCardState(snapshot,self),signature=JSON.stringify(state);if(this.signature===signature)return;
-  const previous=this.state,newRound=previous?.key!==state.key;
+  const newRound=this.state?.key!==state.key;
   this.signature=signature;this.state=state;this.element.dataset.count=state.count;this.element.dataset.team=state.team;
   this.element.setAttribute('aria-label',`${state.label} ${state.count}`);this.label.textContent=state.label;this.total.textContent=String(state.count);
   if(newRound)this.fan.replaceChildren();
   const count=Math.min(5,state.count);
+  while(this.fan.children.length>count)this.fan.lastElementChild.remove();
   for(let i=0;i<count;i++){
-   let card=this.fan.children[i];if(card)continue;
-   card=document.createElement('div');card.className='kill-card';
    const detail=state.cards[i]||{},icon=detail.headshot?'killHeadshot':detail.weapon==='knife'?'killPipslash':detail.weapon==='hegrenade'?'killPipblast':['molotov','incgrenade'].includes(detail.weapon)?'killPipburn':'kill';
-   card.dataset.kind=icon;card.setAttribute('aria-label',`第 ${i+1} 次击杀${detail.headshot?' · 爆头':detail.weapon==='knife'?' · 近战':''}`);
-   // Panorama overlays the original number-card and kill-type pip at identical
-   // bounds. These are original SVG paths, not a newly drawn playing card.
-   card.append(uiIcon(`killCard${i+1}`,'','kill-card-original'),uiIcon(icon,'','kill-card-pip'));this.fan.append(card);
-   if(!newRound&&i>=(previous?.count||0)){card.classList.add('earned');card.style.animationDelay=`${Math.max(0,i-previous.count)*90}ms`;}
+   let card=this.fan.children[i];
+   if(!card){
+    card=document.createElement('div');card.className='kill-card';
+    card.append(uiIcon(`killCard${i+1}`,'','kill-card-original'));this.fan.append(card);
+   }
+   if(card.dataset.kind!==icon){
+    card.dataset.kind=icon;
+    card.setAttribute('aria-label',`第 ${i+1} 次击杀${detail.headshot?' · 爆头':detail.weapon==='knife'?' · 近战':''}`);
+    card.querySelector('.kill-card-pip')?.remove();
+    card.append(uiIcon(icon,'','kill-card-pip'));
+   }
   }
   [...this.fan.children].forEach((card,i)=>{card.style.setProperty('--angle',`${(i-(count-1)/2)*12}deg`);card.style.setProperty('--lift',`${(count-1-i)*2}px`);card.style.setProperty('--shift',`${(i-(count-1)/2)*3.5}px`);});
  }

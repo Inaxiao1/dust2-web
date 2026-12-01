@@ -22,7 +22,7 @@ export const VISUAL_STYLE_PRESETS = [
     id: 'cinematic',
     name: '高精电影',
     badge: '默认 · 写实精细',
-    summary: '细腻砖石真法线、深邃接缝与层次光影，与竞技档同帧率零掉帧',
+    summary: '保留砖石纹理与深浅分明的阴影。',
     swatch: 'linear-gradient(125deg, #c9975a 0%, #7d5939 52%, #29384a 100%)',
     // lookA: [texScaleMult, normalStrength, albedoContrast, creviceDepth]
     // lookB: [edgeCrispness, propDetail, colorVariety, sunContrast]
@@ -35,7 +35,7 @@ export const VISUAL_STYLE_PRESETS = [
     id: 'competitive',
     name: '竞技清透',
     badge: '清晰索敌 · 极简噪点',
-    summary: '宽幅顺滑墙面与提亮暗角可读性，轮廓硬朗，人物最易一眼识别',
+    summary: '提亮暗处，简化墙面纹理，突出人物轮廓。',
     swatch: 'linear-gradient(125deg, #dcc498 0%, #98a9b8 55%, #476175 100%)',
     lookA: [0.84, 0.28, 0.38, 0.24],
     lookB: [0.44, 0.26, 0.68, 0.96],

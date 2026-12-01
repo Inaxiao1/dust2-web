@@ -9,6 +9,7 @@ import { Scoreboard } from './Scoreboard.tsx';
 import { TouchControls } from './TouchControls.tsx';
 
 const TICK_DT = 1 / 30;
+const ROUND_PHASE = { waiting: '等待玩家', freeze: '准备阶段', live: '交战中', ended: '回合结束' };
 
 export function Hud(props: { store: MatchStore }) {
   const { store } = props;
@@ -155,7 +156,7 @@ export function Hud(props: { store: MatchStore }) {
   });
 
   return (
-    <div class="match-stage">
+    <div class="match-stage" classList={{ 'touch-mode': touchMode() }}>
       <canvas ref={canvasRef} class="match-canvas" />
       <div class="crosshair" />
 
@@ -174,7 +175,7 @@ export function Hud(props: { store: MatchStore }) {
               </strong>
               <div style="margin-top: 4px; color: #9eb3c9;">
                 CT {store.snapshot()?.scores.CT ?? 0} : {store.snapshot()?.scores.T ?? 0} T ·{' '}
-                阶段 {store.snapshot()?.round.phase ?? 'waiting'} ·{' '}
+                {ROUND_PHASE[store.snapshot()?.round.phase ?? 'waiting']} ·{' '}
                 剩余 {Math.ceil(store.snapshot()?.round.timeLeft ?? 0)}s
               </div>
               <Show when={store.mapLoadStage()}>
@@ -184,12 +185,9 @@ export function Hud(props: { store: MatchStore }) {
           </div>
 
           <div class="hud-card row" style="flex-wrap: wrap;">
-            <span>{store.graphicsBackend().toUpperCase()}</span>
-            <span>{store.socket.isBinaryProtocolActive ? 'BIN v2' : 'JSON v1'}</span>
             <span>{store.pingMs() !== null ? `${store.pingMs()} ms` : '--'}</span>
-            <span>误差 {store.reconcileErrorMeters().toFixed(2)}m</span>
-            <button class="secondary" onClick={() => setBuyOpen(v => !v)}>商店 (B)</button>
-            <button class="secondary" onClick={() => setScoreboardOpen(v => !v)}>战况 (Tab)</button>
+            <button class="secondary" onClick={() => setBuyOpen(v => !v)}><kbd>B</kbd> 商店</button>
+            <button class="secondary" onClick={() => setScoreboardOpen(v => !v)}><kbd>Tab</kbd> 战况</button>
             <button
               class="secondary"
               onClick={() => {
@@ -208,8 +206,9 @@ export function Hud(props: { store: MatchStore }) {
         </div>
 
         <Show when={!pointerLocked() && !buyOpen() && !touchMode()}>
-          <div class="hud-card" style="align-self: center; opacity: 0.85;">
-            点击画面锁定鼠标视角 · WASD 移动 · B 买枪 · Tab 战况 · G 丢枪 · ESC 释放鼠标
+          <div class="hud-card pointer-hint">
+            <strong>点击画面控制视角</strong>
+            <span><kbd>WASD</kbd> 移动</span><span><kbd>G</kbd> 丢枪</span><span><kbd>Esc</kbd> 释放鼠标</span>
           </div>
         </Show>
 
@@ -230,20 +229,22 @@ export function Hud(props: { store: MatchStore }) {
                   <span>武器: <strong>{player().weapon} ({player().ammo}/{player().reserve})</strong></span>
                   <span>金钱: <strong>${player().money}</strong></span>
                   <Show when={canTakeBot()}>
-                    <button onClick={() => store.socket.sendTakeBot()}>接管人机 (E)</button>
+                    <button onClick={() => store.socket.sendTakeBot()}>接管人机</button>
                   </Show>
                 </div>
               )}
             </Show>
           </div>
 
-          <div class="hud-card" style="min-width: 220px;">
+          <details class="hud-card hud-diagnostics">
+            <summary>运行诊断</summary>
             <div class="events-feed">
+              <span>{store.graphicsBackend().toUpperCase()} · {store.socket.isBinaryProtocolActive ? 'BIN v2' : 'JSON v1'} · 位置误差 {store.reconcileErrorMeters().toFixed(2)} m</span>
               <For each={store.events().slice(0, 5)}>
                 {ev => <div>[{ev.type}] #{String(ev.id)}</div>}
               </For>
             </div>
-          </div>
+          </details>
         </div>
       </div>
 

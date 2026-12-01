@@ -11,7 +11,7 @@
  * - Strictly follows Content Checklist §7:
  *   - Zero per-kill network spam and zero setInterval polling
  *   - Batch delta writes ONLY at key lifecycle boundaries (round end, match end, social unlock,
- *     mail claim/read, debounced loadout/settings change, pagehide, or manual sync)
+ *     mail claim/read, debounced loadout/settings change, or pagehide)
  *   - Exponential backoff on 307044 rate-limit errors with clear status feedback
  *   - Monotone merge prevents progress/mail/reward loss across devices or offline sessions
  */
@@ -92,6 +92,7 @@ export class ToyProgressStore extends EventTarget {
     this._cooldownUntil = 0;
     this._consecutiveRateLimits = 0;
     this._debounceTimer = null;
+    this._flushTask = null;
     this._cloudState = {
       status: this.identity.isToy ? 'idle' : 'local',
       message: this.identity.isToy ? '等待连接 Toy 云存档' : '本地存档模式（B站 Toy 内自动开启云存档）',
@@ -338,6 +339,18 @@ export class ToyProgressStore extends EventTarget {
 
   /** Batch delta-write sharded progress + loadout + mailbox + settings to Toy Cloud Storage. */
   async flushCloud({ force = false } = {}) {
+    if (this._flushTask) {
+      const result = await this._flushTask;
+      if (force && this._dirty && ['synced', 'skipped-clean', 'skipped-throttle'].includes(result.status)) {
+        return this.flushCloud({ force });
+      }
+      return result;
+    }
+    this._flushTask = this._writeCloud({ force }).finally(() => { this._flushTask = null; });
+    return this._flushTask;
+  }
+
+  async _writeCloud({ force }) {
     if (!this.identity.isToy) {
       this._dirty = false;
       return { status: 'local' };
@@ -345,11 +358,14 @@ export class ToyProgressStore extends EventTarget {
     if (!force && !this._dirty) return { status: 'skipped-clean' };
     const remaining = this.cooldownRemainingMs;
     if (remaining > 0) {
+      if (this._dirty) this._queueCloudFlush(remaining);
       return { status: 'skipped-cooldown', retryAfterMs: remaining };
     }
     const elapsed = this._now() - this._lastFlushAt;
     if (!force && this._lastFlushAt > 0 && elapsed < this._minSyncIntervalMs) {
-      return { status: 'skipped-throttle', retryAfterMs: this._minSyncIntervalMs - elapsed };
+      const retryAfterMs = this._minSyncIntervalMs - elapsed;
+      this._queueCloudFlush(retryAfterMs);
+      return { status: 'skipped-throttle', retryAfterMs };
     }
 
     try {
@@ -360,6 +376,8 @@ export class ToyProgressStore extends EventTarget {
       const nextEntries = this._buildCloudPayload();
       const { toWrite, toDelete } = diffToyCloudEntries(this._lastCloudSnapshot, nextEntries);
 
+      // Changes made during the request mark a new batch as dirty.
+      this._dirty = false;
       if (Object.keys(toWrite).length > 0) {
         await sdk.setCloudStorage(toWrite);
       }
@@ -373,16 +391,23 @@ export class ToyProgressStore extends EventTarget {
       }
 
       this._lastCloudSnapshot = { ...nextEntries };
-      this._dirty = false;
       this._lastFlushAt = ts;
       this._consecutiveRateLimits = 0;
       this._cooldownUntil = 0;
       const usage = measureToyCloudUsage(nextEntries);
       this._setCloudState('synced', 'Toy 云存档已保存', { lastSyncedAt: ts, usage });
+      if (this._dirty) {
+        if (this._debounceTimer === null) this._queueCloudFlush(this._minSyncIntervalMs);
+      } else if (this._debounceTimer !== null) {
+        clearTimeout(this._debounceTimer);
+        this._debounceTimer = null;
+      }
       return { status: 'synced', writtenKeys: Object.keys(toWrite).length, deletedKeys: toDelete.length, usage };
     } catch (error) {
+      this._dirty = true;
       if (isToyRateLimitError(error)) {
         const retryAfterMs = this._enterRateLimitBackoff();
+        this._queueCloudFlush(retryAfterMs);
         return { status: 'rate-limited', retryAfterMs };
       }
       this._setCloudState('error', '云存档同步失败，进度已安全保存在本地');
@@ -390,13 +415,18 @@ export class ToyProgressStore extends EventTarget {
     }
   }
 
-  _scheduleDebouncedFlush() {
-    this._dirty = true;
-    if (this._debounceTimer) clearTimeout(this._debounceTimer);
+  _queueCloudFlush(delay) {
+    if (!this.isToy) return;
+    if (this._debounceTimer !== null) clearTimeout(this._debounceTimer);
     this._debounceTimer = setTimeout(() => {
       this._debounceTimer = null;
       void this.flushCloud({ force: false });
-    }, 2200);
+    }, delay);
+  }
+
+  _scheduleDebouncedFlush() {
+    this._dirty = true;
+    this._queueCloudFlush(2200);
   }
 
   _applyProgressMutation(mutator, { flush = false, forceFlush = false } = {}) {

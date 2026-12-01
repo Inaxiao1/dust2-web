@@ -1,6 +1,7 @@
 import {WEAPONS, getWeapon} from '../shared/weapons.js';
 import {EQUIPMENT, UTILITY_IDS} from '../shared/equipment.js';
 import {uiIcon, weaponIconId, knifeDisplayName} from './ui-icons.js';
+import {keycap} from './match-shortcuts.js';
 
 /** Render only the local player's authoritative equipment, never opponents'. */
 export function loadoutRows(self, equippedSkins = null) {
@@ -35,21 +36,38 @@ export class HudLoadout {
     this.element.setAttribute('aria-label', '携带装备');
     parent?.append(this.element);
   }
-  update(self, equippedSkins = null) {
-    const rows = loadoutRows(self, equippedSkins), signature = JSON.stringify(rows);
+  update(self, equippedSkins = null, shortcuts = ['1','2','3','4','5']) {
+    const rows = loadoutRows(self, equippedSkins), signature = JSON.stringify([rows, shortcuts]);
     if (signature === this.signature) return;
     this.signature = signature;
-    this.element.replaceChildren(...rows.map(row => {
+    const itemFor = row => {
       const item = document.createElement('div');
       item.className = `hud-loadout-row${row.active ? ' selected' : ''}${row.slot === 4 ? ' grenade' : ''}`;
       item.dataset.slot = row.slot ?? 'kit';
       item.setAttribute('aria-label', `${row.name}${row.count > 1 ? ` × ${row.count}` : ''}${row.active ? ' · 当前装备' : ''}`);
       if (row.active) item.setAttribute('aria-current', 'true');
-      const name = document.createElement('span');name.className = 'hud-loadout-name';name.textContent = row.name;
-      const key = document.createElement('small');key.textContent = row.slot ?? '';
-      const count = document.createElement('b');count.textContent = row.count > 1 ? `×${row.count}` : '';
-      item.append(name, uiIcon(row.iconId || row.id, row.name), count, key);
+      item.append(uiIcon(row.iconId || row.id));
+      if (row.count > 1) {
+        const count = document.createElement('b');count.textContent = `×${row.count}`;
+        item.append(count);
+      }
       return item;
-    }));
+    };
+    const items = [];
+    for (let slot=1; slot<=5; slot++) {
+      const equipment = rows.filter(row => row.slot === slot);
+      if (!equipment.length) continue;
+      const line = document.createElement('div');
+      line.className = 'hud-loadout-line';
+      line.dataset.slot = slot;
+      line.classList.toggle('selected', equipment.some(row => row.active));
+      const icons = document.createElement('div');icons.className = 'hud-loadout-items';
+      icons.append(...equipment.map(itemFor));
+      line.append(icons);
+      const key = keycap(shortcuts[slot-1]);
+      if (key) line.append(key);
+      items.push(line);
+    }
+    this.element.replaceChildren(...items);
   }
 }

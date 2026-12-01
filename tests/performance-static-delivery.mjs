@@ -14,6 +14,7 @@ test('map gateway revalidates static files separately for gzip and identity',asy
   await Promise.all([
     writeFile(path.join(root,'assets/bundle.js'),body),
     writeFile(path.join(root,'assets/bundle.js.gz'),gzipSync(body)),
+    writeFile(path.join(root,'assets/main-DPJt_BBB.js'),body),
     writeFile(path.join(root,'catalog.json'),'{"maps":[]}'),
   ]);
   const child=spawn(process.execPath,['server/performance-maps.js'],{env:{...process.env,PORT:'0',PERF_MAP_ROOT:root,PERF_GAME_DIST:root},stdio:['ignore','pipe','inherit','ipc']});
@@ -25,6 +26,9 @@ test('map gateway revalidates static files separately for gzip and identity',asy
   const compressed=await get('br, gzip');
   assert.equal(compressed.headers.get('content-encoding'),'gzip');
   assert.equal(compressed.headers.get('vary'),'Accept-Encoding');
+  assert.equal(compressed.headers.get('cache-control'),'no-cache');
+  const versioned=await fetch(new URL('main-DPJt_BBB.js',url),{method:'HEAD'});
+  assert.equal(versioned.headers.get('cache-control'),'public, max-age=31536000, immutable');
   assert.equal(await compressed.text(),body);
   const etag=compressed.headers.get('etag');
   const hit=await get('gzip',etag);

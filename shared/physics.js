@@ -14,7 +14,7 @@ export const CROUCH_HEIGHT = 1.10;
 export const GRAVITY = 800 * .0254;
 export const JUMP_SPEED = 301.993378 * .0254;
 export const STEP_HEIGHT = .46;
-export const JUMP_BUFFER_TIME = .05;
+export const JUMP_BUFFER_TIME = .12;
 // Keep the existing prototype hitbox heights, but cap aerial leg retraction at
 // CS's 18-unit standing/crouched hull difference rather than granting 0.70 m.
 export const CROUCH_JUMP_LIFT = 18 * .0254;
@@ -63,7 +63,15 @@ class MapCollision {
     return (!mask||(mask[orig]&this.channelBit)!==0)&&(!en||en(orig));
   }
   hitEnabled(hit){return this.origEnabled(Math.floor(hit.face.a/3));}
-  rayIntersect(r){const first=this.bvh.raycastFirst(r,DoubleSide);if(!first||this.hitEnabled(first))return first;return this.bvh.raycast(r,DoubleSide).filter(h=>this.hitEnabled(h)).sort((a,b)=>a.distance-b.distance)[0]||null;}
+  rayIntersect(r,maxDistance){
+    const first=this.bvh.raycastFirst(r,DoubleSide,0,maxDistance);
+    if(!first||this.hitEnabled(first))return first;
+    let nearest=null;
+    for(const hit of this.bvh.raycast(r,DoubleSide,0,maxDistance)){
+      if((!nearest||hit.distance<nearest.distance)&&this.hitEnabled(hit))nearest=hit;
+    }
+    return nearest;
+  }
   sweepDown(c,maxDrop){
     const cMinX=c.min.x,cMinY=c.min.y,cMinZ=c.min.z;
     const cMaxX=c.max.x,cMaxY=c.max.y,cMaxZ=c.max.z;
@@ -229,7 +237,7 @@ export function sightBlocked(origin,direction,distance,transparentTriangle){
 /** First enabled bullet collider, retaining its original channel triangle ID. */
 export function raycastWorldHit(origin,direction,maxDistance=300){
   const collision=bulletWorld||world;if(!collision)return null;
-  const r=new Ray(new Vector3(origin.x,origin.y,origin.z),new Vector3(direction.x,direction.y,direction.z).normalize()),hit=collision.rayIntersect(r);
+  const r=new Ray(new Vector3(origin.x,origin.y,origin.z),new Vector3(direction.x,direction.y,direction.z).normalize()),hit=collision.rayIntersect(r,maxDistance);
   if(!hit||hit.distance>maxDistance)return null;
   return {distance:hit.distance,triangle:Math.floor(hit.face.a/3),point:{x:hit.point.x,y:hit.point.y,z:hit.point.z}};
 }
@@ -237,7 +245,7 @@ function raycastChannel(collision,origin,direction,maxDistance){
   if (!collision) return null;
   ray.origin.set(origin.x,origin.y,origin.z);
   ray.direction.set(direction.x,direction.y,direction.z).normalize();
-  const hit=collision.rayIntersect(ray);
+  const hit=collision.rayIntersect(ray,maxDistance);
   return hit && hit.distance<=maxDistance ? hit.distance : null;
 }
 
@@ -245,7 +253,7 @@ function raycastChannel(collision,origin,direction,maxDistance){
 export function raycastWorldSurfaces(origin,direction,maxDistance=300) {
   const collision=bulletWorld||world;if(!collision)return [];
   const r=new Ray(new Vector3(origin.x,origin.y,origin.z),new Vector3(direction.x,direction.y,direction.z).normalize());
-  const hits=collision.bvh.raycast(r,DoubleSide).filter(h=>h.distance<=maxDistance&&collision.hitEnabled(h)).sort((a,b)=>a.distance-b.distance);
+  const hits=collision.bvh.raycast(r,DoubleSide,0,maxDistance).filter(h=>collision.hitEnabled(h)).sort((a,b)=>a.distance-b.distance);
   const result=[];
   for(const h of hits){
     if(result.length&&h.distance-result.at(-1).distance<.002)continue;
@@ -302,7 +310,7 @@ function sweepDown(hull,maxDrop){
 export function raycastWorldContact(origin,direction,maxDistance=300){
   const collision=grenadeWorld||world;if(!collision)return null;
   ray.origin.set(origin.x,origin.y,origin.z);ray.direction.set(direction.x,direction.y,direction.z).normalize();
-  const hit=collision.rayIntersect(ray);if(!hit||hit.distance>maxDistance)return null;
+  const hit=collision.rayIntersect(ray,maxDistance);if(!hit||hit.distance>maxDistance)return null;
   const normal=hit.face.normal.clone();if(normal.dot(ray.direction)>0)normal.negate();
   return {distance:hit.distance,normal:{x:normal.x,y:normal.y,z:normal.z}};
 }
@@ -356,6 +364,7 @@ export function stepPlayer(p,input={},dt=1/60) {
   const len=Math.max(1,Math.hypot(forward,right));
   const mx=(-Math.sin(p.yaw)*forward+Math.cos(p.yaw)*right)/len;
   const mz=(-Math.cos(p.yaw)*forward-Math.sin(p.yaw)*right)/len;
+  const wishMagnitude=Math.hypot(mx,mz);
   if(stepLadder(p,input,dt,ladders,ladderIO,mx,mz))return p;
   tryJump();
   const speed=(p.crouch?2.15:input.walk?2.7:6.0)*(input.speedScale||1);
@@ -368,9 +377,8 @@ export function stepPlayer(p,input={},dt=1/60) {
     // must not apply ground friction to an already airborne player's momentum.
     // Total horizontal speed is hard-capped to prevent uncapped bunny-hop acceleration.
     const speedScale=input.speedScale||1;
-    const magnitude=Math.hypot(mx,mz);
-    if(magnitude>0){
-      const dx=mx/magnitude,dz=mz/magnitude,wishSpeed=6.0*speedScale*magnitude;
+    if(wishMagnitude>0){
+      const dx=mx/wishMagnitude,dz=mz/wishMagnitude,wishSpeed=6.0*speedScale*wishMagnitude;
       const add=Math.min(wishSpeed,AIR_WISH_SPEED)-(p.vx*dx+p.vz*dz);
       if(add>0){const amount=Math.min(add,AIR_ACCELERATION*wishSpeed*dt);p.vx+=dx*amount;p.vz+=dz*amount;}
     }
@@ -391,6 +399,7 @@ export function stepPlayer(p,input={},dt=1/60) {
     const wasGrounded=p.grounded;
     const horizontalSpeed=Math.hypot(p.vx,p.vz);
     p.vy-=GRAVITY*h*.5;
+    const falling=p.vy<-.1;
     const c=stepHull;
     c.min.set(p.x-PLAYER_RADIUS,p.y,p.z-PLAYER_RADIUS);
     c.max.set(p.x+PLAYER_RADIUS,p.y+height,p.z+PLAYER_RADIUS);
@@ -415,6 +424,7 @@ export function stepPlayer(p,input={},dt=1/60) {
     }
     p.x=(c.min.x+c.max.x)/2;p.y=c.min.y;p.z=(c.min.z+c.max.z)/2;
     p.grounded=ground;
+    const justLanded=ground&&!wasGrounded;
     if(ground){
       p.vy=0;
       // At seams a hull can touch a steep decorative triangle immediately
@@ -422,8 +432,18 @@ export function stepPlayer(p,input={},dt=1/60) {
       // horizontal energy even when those contacts arrive in separate passes.
       const afterSpeed=Math.hypot(p.vx,p.vz);
       if(afterSpeed>horizontalSpeed&&afterSpeed>0){const scale=horizontalSpeed/afterSpeed;p.vx*=scale;p.vz*=scale;}
+      if(justLanded&&falling&&wishMagnitude>0){
+        // Keep aligned momentum and give turns a bounded amount of carry.
+        // A buffered hop takes off with this direction, even on the last substep.
+        const dx=mx/wishMagnitude,dz=mz/wishMagnitude;
+        const along=p.vx*dx+p.vz*dz;
+        const carry=Math.min(afterSpeed,horizontalSpeed,speed*wishMagnitude)*.65;
+        const landingSpeed=Math.max(along,carry);
+        p.vx=dx*landingSpeed;p.vz=dz*landingSpeed;
+      }
     }else p.vy-=GRAVITY*h*.5;
     p.jumpBufferRemaining=Math.max(0,p.jumpBufferRemaining-h);
+    if(justLanded)tryJump();
   }
   if(p.grounded){
     const speed=Math.hypot(p.vx,p.vz);

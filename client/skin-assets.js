@@ -3,6 +3,7 @@ import {gameGLTFLoader} from './gltf-loader.js';
 import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { fetchCachedAsset,isAssetSaved } from './loading.js';
 import { takePreloadedSkin } from './room-skin-preload.js';
+import {prepareWeaponClips} from './viewmodel-clips.js';
 
 const models=new Map(),pending=new Map(),references=new Map(),pinned=new Set();
 const animations=new Map(),roomHands=new Set();
@@ -52,7 +53,7 @@ export async function loadSkin(id,{onProgress,signal}={}){id=getSkin(id)?.id??id
 // Keep the visible sources alive until the first rendered snapshot has created
 // its own actor/viewmodel references. Room changes and failures also release them.
 export async function warmRoomSkin(id,signal,renderer){
-  const source=await loadSkin(id,{signal});
+  const [source]=await Promise.all([loadSkin(id,{signal}),prepareWeaponClips(getSkin(id)?.weapon||id,id,signal)]);
   signal.throwIfAborted();
   if(roomHands.has(id))return;
   retainSkin(id);roomHands.add(id);

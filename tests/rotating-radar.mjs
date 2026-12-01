@@ -57,7 +57,7 @@ test('team sharing and round transitions govern stationary C4, including smoked,
 
 const fixtureMap={id:'de_mirage',metersPerSourceUnit:.0254,overview:{scale:5,size:1024,pos_x:-2250,pos_y:1900},sites:{A:{x:23,y:4,z:-4},B:{x:-65,y:0,z:48}}};
 
-function renderFixture({snapshot,viewer,focus,bombCamera=false,rotate=true,overview=fixtureMap.overview}) {
+function renderFixture({snapshot,viewer,focus,bombCamera=false,rotate=true,overview=fixtureMap.overview,sites=fixtureMap.sites}) {
   // Canvas commands, not screenshots, keep the regression runnable on a clean CI checkout.
 
   const operations=[];
@@ -68,10 +68,59 @@ function renderFixture({snapshot,viewer,focus,bombCamera=false,rotate=true,overv
       return (...args)=>{operations.push([key,...args]);};
     }
   });
-  renderMatchRadar({canvas:{width:260,height:260},ctx,map:{...fixtureMap,overview},image:{id:'overview'},snapshot,viewer,focus,
+  renderMatchRadar({canvas:{width:260,height:260},ctx,map:{...fixtureMap,overview,sites},image:{id:'overview'},snapshot,viewer,focus,
     time:5000,receivedAt:5000,revealed:new Map(),rotate,bombCamera});
   return operations;
 }
+
+test('both teams see upright A/B landmarks before planting, using the current map and radar heading',()=>{
+  const focus={id:'me',alive:true,x:15,y:1,z:6,yaw:Math.PI/2};
+  const snapshot={mode:'defuse',time:5000,players:[]};
+  const letters=ops=>ops.filter(([op,s])=>op==='fillText'&&(s==='A'||s==='B'));
+  for(const team of ['CT','T'])for(const rotate of [false,true]){
+    const viewer={...focus,team};
+    const ops=renderFixture({viewer,focus,snapshot,rotate});
+    const view=createRadarView({width:260,height:260,overview:fixtureMap.overview,focus,yaw:rotate?focus.yaw:0});
+    const landmarks=letters(ops);
+    assert.equal(landmarks.length,2);
+    for(const [,site,x,y] of landmarks){
+      const p=view.edge(fixtureMap.sites[site],22,-14);
+      assert.equal(x,p.x);assert.equal(y,p.y);
+      assert(Math.hypot(x-view.cx,y-view.cy)<view.radius-9);
+    }
+    assert.deepEqual(letters(renderFixture({viewer,focus,snapshot:{...snapshot,mode:'deathmatch'},rotate})),[]);
+  }
+});
+
+test('stacked and off-screen sites remain separately readable, including a CT plant announcement',()=>{
+  const viewer={id:'me',alive:true,team:'CT',x:0,y:0,z:0,yaw:0};
+  for(const z of [-15,-500]){
+    const sites={A:{x:0,y:0,z},B:{x:0,y:-10,z}};
+    const snapshot={mode:'defuse',time:5000,players:[],bomb:{state:'planted',site:'B',x:0,y:-10,z:z+4}};
+    const ops=renderFixture({viewer,focus:viewer,snapshot,sites});
+    const glyphs=ops.filter(([op])=>op==='fillText');
+    assert.deepEqual(glyphs.map(g=>g[1]),['A','B']);
+    const [a,b]=glyphs;
+    assert(Math.hypot(a[2]-b[2],a[3]-b[3])>=23.99);
+    for(const [,,x,y] of glyphs)assert(Math.hypot(x-130,y-130)<120);
+  }
+});
+
+test('a spotted C4 and both public site letters remain distinguishable on the same radar edge',t=>{
+  const previous=globalThis.Image;globalThis.Image=class {};
+  t.after(()=>{if(previous===undefined)delete globalThis.Image;else globalThis.Image=previous;});
+  const viewer={id:'me',alive:true,team:'CT',x:0,y:0,z:0};
+  const sites={A:{x:0,y:0,z:500},B:{x:0,y:0,z:520}};
+  const snapshot={mode:'defuse',time:5000,players:[],bombSpotted:true,bomb:{state:'planted',site:'A',...sites.A}};
+  const ops=renderFixture({viewer,focus:viewer,snapshot,sites});
+  const device=ops.find(([op,s])=>op==='fillText'&&s==='C4');
+  assert(device);
+  for(const site of ['A','B']){
+    const label=ops.find(([op,s])=>op==='fillText'&&s===site);
+    assert(label);
+    assert(Math.hypot(label[2]-device[2],label[3]-device[3])>21);
+  }
+});
 
 test('the radar uses the rendered player, teammate or C4 camera in both shared client entries',()=>{
   const source=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');

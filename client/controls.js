@@ -1,3 +1,5 @@
+import {keycap} from './match-shortcuts.js';
+
 const VERSION = 1;
 const STORAGE_KEY = 'dust2.controls.v1';
 const MAX_BINDINGS = 3;
@@ -188,8 +190,13 @@ export class GameControls {
     const render = () => {
       const fragment = document.createDocumentFragment();
       const header = node('div', 'controls-heading'); header.append(node('div', '', '按键绑定'), button('恢复 CS 默认', () => { this.resetDefaults(); })); fragment.append(header);
-      fragment.append(node('p', 'controls-help', '点击按键后重新绑定。每个动作最多 3 个按键；可保留空格并添加滚轮跳。Esc 取消录入。'));
-      fragment.append(node('p', 'controls-guard-note', '防误关提示：网页端窗口模式下 Ctrl+W 会触发浏览器关闭页签，默认蹲下已优先设为 C（保留左 Ctrl 备用）。对局中开启「全屏锁定快捷键」可在 Chrome / Edge 顶层网页中直接锁定 Ctrl+W。'));
+      const help = node('p', 'controls-help', '点击按键可修改，每个动作最多绑定 3 个键。');
+      fragment.append(help);
+      if (this.bindings.crouch.some(token => token.startsWith('Control'))) {
+        const warning = node('p', 'controls-guard-note');
+        warning.append(keycap('Ctrl'), ' + ', keycap('W'), ' 可能关闭浏览器页签。可改用其他蹲键，或在对局菜单开启全屏锁定。');
+        fragment.append(warning);
+      }
       if (this.persistenceError) fragment.append(node('p', 'controls-warning', this.persistenceError));
       if (this.capture) {
         const capture = this.capture, card = node('div', 'controls-capture'); card.setAttribute('role', 'status');
@@ -201,7 +208,9 @@ export class GameControls {
           card.append(node('small', '', old ? `交换后，「${ACTIONS.get(capture.conflict.action).label}」改为 ${formatBinding(old)}。` : `确认后，将解除「${ACTIONS.get(capture.conflict.action).label}」上的这个按键。`));
           actions.append(button(old ? '交换绑定' : '移用这个按键', () => this.confirmSwap()));
         }
-        actions.append(button('取消', () => this.cancelCapture())); card.append(actions); fragment.append(card);
+        const cancel = button('取消', () => this.cancelCapture());
+        cancel.prepend(keycap('Esc'), ' ');
+        actions.append(cancel); card.append(actions); fragment.append(card);
       }
       const list = node('div', 'controls-list');
       let group = '';
