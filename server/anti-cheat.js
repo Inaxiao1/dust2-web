@@ -255,6 +255,7 @@ export function createAntiCheat({
       // Hot-path sliding windows
       aimRing: [],
       prevMove: null,
+      analogIdleFrames: 0,
       moveCompHits: [],
       desyncHits: [],
       pendingShots: [],
@@ -265,6 +266,7 @@ export function createAntiCheat({
       lastClientMask: 0,
       lastUntrustedCount: 0,
       lastShotAim: null,
+      lastShotSeq: 0,
       lastShotAt: 0,
     };
     sessions.set(playerId, s);
@@ -304,12 +306,15 @@ export function createAntiCheat({
     const s = sessions.get(playerId);
     if (!s || !Number.isFinite(viewTime) || !Number.isFinite(receivedAt)) return;
     const requestedRewind = receivedAt - viewTime;
-    if (requestedRewind > maxAllowedRewindMs + 35) {
+    // shotTargets() already strictly clamps viewTime to maxAllowedRewindMs, neutralizing
+    // backtrack exploits without penalizing normal 60-300ms RTT/FPS jitter. Only flag
+    // blatant forged ancient timestamps (> 1200ms stale) as a low-severity corroborating signal.
+    if (requestedRewind > Math.max(1200, maxAllowedRewindMs + 900)) {
       s.backtrackHits.push(now);
       while (s.backtrackHits.length && now - s.backtrackHits[0] > 30000) s.backtrackHits.shift();
       if (s.backtrackHits.length >= 4) {
         s.backtrackHits.length = 0;
-        addStrike(s, 'BACKTRACK_SPOOF', 18, 2, { reqMs: Math.round(requestedRewind), maxMs: Math.round(maxAllowedRewindMs) }, now);
+        addStrike(s, 'BACKTRACK_SPOOF', 8, 1, { reqMs: Math.round(requestedRewind), maxMs: Math.round(maxAllowedRewindMs) }, now);
       }
     }
   }
@@ -323,10 +328,15 @@ export function createAntiCheat({
   function checkShotRateAndJump(player, input, now = Date.now()) {
     const s = sessions.get(player?.id);
     if (!input || !(input.shotId > 0)) return { allow: true };
-    const jump = input.shotId - (player.lastShotId || 0);
-    if (jump > 64) {
-      if (s) observeShotFlood(player.id, { reason: 'shot_id_jump', jumpSize: jump }, now);
-      return { allow: false, reason: 'shot_id_jump' };
+    const prevShotId = player.lastShotId || 0;
+    // Client shotId is page-lifetime monotonic and may start > 64 after switching rooms or reconnecting.
+    // Only flag huge mid-session jumps after the first shot initializes prevShotId.
+    if (prevShotId > 0) {
+      const jump = input.shotId - prevShotId;
+      if (jump > 256) {
+        if (s) observeShotFlood(player.id, { reason: 'shot_id_jump', jumpSize: jump }, now);
+        return { allow: false, reason: 'shot_id_jump' };
+      }
     }
     if (!s) return { allow: true };
     s.shotWindow.push(now);
@@ -338,18 +348,50 @@ export function createAntiCheat({
     return { allow: true };
   }
 
-  function findPreShotAim(s, shotAt) {
-    // Find clean angle sample 45ms..180ms before the shot.
+  function findPreShotAim(s, shotAt, beforeSeq = Infinity) {
+    // Find clean angle sample strictly BEFORE `beforeSeq` (prevents fireQueue-delayed
+    // shots from comparing against newer post-turn packets) within 10ms..95ms prior.
     let best = null;
     for (let i = s.aimRing.length - 1; i >= 0; i--) {
       const sample = s.aimRing[i];
+      if (Number.isFinite(beforeSeq) && sample.seq >= beforeSeq) continue;
       const age = shotAt - sample.t;
-      if (age < 45) continue;
-      if (age > 180) break;
+      if (age < 10) continue;
+      if (age > 95) break;
       best = sample;
-      if (age >= 60) break;
+      break;
     }
     return best;
+  }
+
+  function findPostShotAim(s, shotAt, afterSeq) {
+    for (let i = 0; i < s.aimRing.length; i++) {
+      const sample = s.aimRing[i];
+      if (sample.seq <= afterSeq) continue;
+      const dtAfter = sample.t - shotAt;
+      if (dtAfter < 10) continue;
+      if (dtAfter > 120) break;
+      return sample;
+    }
+    return null;
+  }
+
+  function evaluateVSpike(s, shot, postAim, postT, now) {
+    const dtAfter = postT - shot.t;
+    if (dtAfter < 10 || dtAfter > 120) return false;
+    const postDelta = angleDeltaDeg(shot.aim.yaw, shot.aim.pitch, postAim.yaw, postAim.pitch);
+    const returnErr = angleDeltaDeg(shot.preAim.yaw, shot.preAim.pitch, postAim.yaw, postAim.pitch);
+    if (shot.preDelta >= 12 && postDelta >= 12 && returnErr <= Math.min(1.8, shot.preDelta * 0.15)) {
+      const pts = shot.killed ? 55 : 42;
+      addStrike(s, 'PSILENT_VSPIKE', pts, 2, {
+        preDeg: Number(shot.preDelta.toFixed(1)),
+        postDeg: Number(postDelta.toFixed(1)),
+        retDeg: Number(returnErr.toFixed(1)),
+        dtMs: dtAfter,
+      }, now, { deterministic: true, bypassCooldown: s.ruleHits.PSILENT_VSPIKE < 3 });
+      return true;
+    }
+    return false;
   }
 
   function onInput(player, input, _rawMsg = null, now = Date.now()) {
@@ -376,45 +418,47 @@ export function createAntiCheat({
     if (s.pendingShots.length) {
       const keep = [];
       for (const shot of s.pendingShots) {
-        const dtAfter = now - shot.t;
-        if (dtAfter > 200) continue; // expired cleanly (human kept looking at new angle)
-        if (dtAfter < 28) {
+        if (shot.seq > 0 && input.seq <= shot.seq) {
           keep.push(shot);
           continue;
         }
-        const postDelta = angleDeltaDeg(shot.aim.yaw, shot.aim.pitch, input.yaw, input.pitch);
-        const returnErr = angleDeltaDeg(shot.preAim.yaw, shot.preAim.pitch, input.yaw, input.pitch);
-        if (shot.preDelta >= 10 && postDelta >= 10 && returnErr <= Math.min(2.4, shot.preDelta * 0.22)) {
-          const pts = shot.killed ? 55 : 42;
-          addStrike(s, 'PSILENT_VSPIKE', pts, 2, {
-            preDeg: Number(shot.preDelta.toFixed(1)),
-            postDeg: Number(postDelta.toFixed(1)),
-            retDeg: Number(returnErr.toFixed(1)),
-            dtMs: dtAfter,
-          }, now, { deterministic: true, bypassCooldown: s.ruleHits.PSILENT_VSPIKE < 3 });
-          continue; // resolved
+        const dtAfter = now - shot.t;
+        if (dtAfter > 120) continue; // expired cleanly (human kept looking at new angle)
+        if (dtAfter < 10) {
+          keep.push(shot);
+          continue;
         }
+        if (evaluateVSpike(s, shot, input, now, now)) continue; // resolved
         keep.push(shot);
       }
       s.pendingShots = keep;
     }
 
     // 2. Detect continuous silent-aim movement compensation (`compensateMove` invariant):
-    //    When a script rotates `yaw` to lock onto an enemy and counter-rotates WASD
-    //    `(forward, right)` so the player does not drift toward the enemy, the resulting
-    //    local movement vector becomes continuous floats rotating by the exact delta `+dYaw`
-    //    while preserving vector magnitude (`|magCurr - magPrev| <= 0.08`).
+    //    When a script rotates `yaw` to lock onto an enemy while firing and counter-rotates
+    //    WASD `(forward, right)` via cos/sin, the resulting local vector rotates by exact `+dYaw`
+    //    (err <= 0.7 deg) while preserving norm (`|magCurr - magPrev| <= 0.008`).
+    //    Also auto-detect analog/mobile sticks server-side (works even for older clients that
+    //    do not yet report `tm: 1`), so mobile touch players are never false-flagged.
     if (player.alive && s.prevMove) {
       const dt = now - s.prevMove.t;
       if (dt >= 12 && dt <= 150) {
         const magPrev = Math.hypot(s.prevMove.forward, s.prevMove.right);
         const magCurr = Math.hypot(input.forward, input.right);
         const nonDiscreteCurr = !isDiscreteAxis(input.forward) || !isDiscreteAxis(input.right);
-        const magTol = s.touchMode ? 0.025 : 0.08;
-        const minYawJump = s.touchMode ? 0.14 : 0.075; // touch requires >= 8 deg snap, PC >= 4.3 deg
-        const maxCouplingErr = s.touchMode ? 0.035 : 0.07; // touch requires <= 2 deg precision
-        if (magPrev >= 0.45 && magCurr >= 0.45 && Math.abs(magCurr - magPrev) <= magTol && nonDiscreteCurr) {
-          const dYaw = wrapAngle(input.yaw - s.prevMove.yaw);
+        const dYaw = wrapAngle(input.yaw - s.prevMove.yaw);
+        const inCombat = Boolean(input.fire || input.fire2 || (now - s.lastShotAt <= 400));
+
+        // Passive analog-stick detection: continuous axes while walking normally without firing/snapping.
+        if (nonDiscreteCurr && !inCombat && Math.abs(dYaw) < 0.04) {
+          s.analogIdleFrames = Math.min(100, s.analogIdleFrames + 1);
+        }
+
+        const isAnalogStick = s.touchMode || s.analogIdleFrames >= 4;
+        const magTol = isAnalogStick ? 0.004 : 0.008;
+        const minYawJump = isAnalogStick ? 0.26 : 0.175; // >= 10 deg PC, >= 15 deg analog
+        const maxCouplingErr = isAnalogStick ? 0.006 : 0.012; // <= 0.7 deg PC, <= 0.35 deg analog
+        if (inCombat && magPrev >= 0.45 && magCurr >= 0.45 && Math.abs(magCurr - magPrev) <= magTol && nonDiscreteCurr) {
           if (Math.abs(dYaw) >= minYawJump) {
             const prevMoveAng = Math.atan2(s.prevMove.right, s.prevMove.forward);
             const currMoveAng = Math.atan2(input.right, input.forward);
@@ -425,16 +469,16 @@ export function createAntiCheat({
             if (couplingErr <= maxCouplingErr) {
               s.moveCompHits.push(now);
               while (s.moveCompHits.length && now - s.moveCompHits[0] > 15000) s.moveCompHits.shift();
-              const needed = s.touchMode ? 6 : 4;
+              const needed = isAnalogStick ? 6 : 4;
               if (s.moveCompHits.length >= needed) {
                 const count = s.moveCompHits.length;
                 s.moveCompHits.length = 0;
-                addStrike(s, 'MOVE_COMPENSATION_CHEAT', s.touchMode ? 28 : 50, 2, {
+                addStrike(s, 'MOVE_COMPENSATION_CHEAT', isAnalogStick ? 20 : 50, isAnalogStick ? 1 : 2, {
                   hits15s: count,
                   dYawDeg: Number((Math.abs(dYaw) * 180 / Math.PI).toFixed(1)),
                   errDeg: Number((couplingErr * 180 / Math.PI).toFixed(2)),
-                  touch: s.touchMode,
-                }, now, { deterministic: !s.touchMode, bypassCooldown: !s.touchMode });
+                  touch: isAnalogStick,
+                }, now, { deterministic: !isAnalogStick, bypassCooldown: !isAnalogStick });
               }
             }
           }
@@ -450,13 +494,16 @@ export function createAntiCheat({
     s.aimRing.push(sample);
   }
 
-  function evaluateShot(player, input, _command = null, now = Date.now()) {
+  function evaluateShot(player, input, command = null, now = Date.now()) {
     if (!player || player.bot || !input) return { allow: true };
     const s = sessions.get(player.id);
     if (!s) return { allow: true };
 
+    const shotSeq = Number(input.seq) || 0;
+    const shotAt = Number.isFinite(command?.receivedAt) ? command.receivedAt : now;
     s.lastShotAim = { yaw: input.yaw, pitch: input.pitch };
-    s.lastShotAt = now;
+    s.lastShotSeq = shotSeq;
+    s.lastShotAt = shotAt;
 
     // 1. Check top-level shot aim vs bundled movement command aim (catches unsynced silent aim).
     //    Require either extreme single-frame jump (>= 28 deg) or repeated (>= 2 in 6s) >= 14 deg desync
@@ -483,19 +530,28 @@ export function createAntiCheat({
       }
     }
 
-    // 2. Register pre-shot baseline for post-shot V-spike verification.
-    const pre = findPreShotAim(s, now);
+    // 2. Register strictly seq-ordered pre-shot baseline for post-shot V-spike verification.
+    //    Using `shotSeq` + `shotAt` (command.receivedAt) guarantees fireQueue-delayed shots
+    //    NEVER compare against newer post-turn packets in aimRing.
+    const pre = findPreShotAim(s, shotAt, shotSeq > 0 ? shotSeq : Infinity);
     if (pre) {
       const preDelta = angleDeltaDeg(pre.yaw, pre.pitch, input.yaw, input.pitch);
-      if (preDelta >= 10) {
-        if (s.pendingShots.length >= PENDING_SHOT_LIMIT) s.pendingShots.shift();
-        s.pendingShots.push({
-          t: now,
+      if (preDelta >= 12) {
+        const shotRec = {
+          seq: shotSeq,
+          t: shotAt,
           aim: { yaw: input.yaw, pitch: input.pitch },
           preAim: { yaw: pre.yaw, pitch: pre.pitch },
           preDelta,
           killed: false,
-        });
+        };
+        const alreadyPost = shotSeq > 0 ? findPostShotAim(s, shotAt, shotSeq) : null;
+        if (alreadyPost) {
+          evaluateVSpike(s, shotRec, alreadyPost, alreadyPost.t, now);
+        } else if (now - shotAt <= 120) {
+          if (s.pendingShots.length >= PENDING_SHOT_LIMIT) s.pendingShots.shift();
+          s.pendingShots.push(shotRec);
+        }
       }
     }
 
@@ -544,7 +600,7 @@ export function createAntiCheat({
         const shooter = room.players.get(ev.killerId);
         const victim = room.players.get(ev.victimId);
         const aim = s.lastShotAim || (shooter ? { yaw: shooter.yaw, pitch: shooter.pitch } : null);
-        const pre = findPreShotAim(s, now);
+        const pre = findPreShotAim(s, s.lastShotAt || now, s.lastShotSeq > 0 ? s.lastShotSeq : Infinity);
         if (aim && pre) {
           const snapDeg = angleDeltaDeg(pre.yaw, pre.pitch, aim.yaw, aim.pitch);
           const headErr = shooter && victim ? aimErrorToHeadDeg(shooter, aim, victim) : Infinity;

@@ -199,7 +199,7 @@ test('anti-cheat catches exact Attachment-1 compensateMove continuous silent aim
     onKick: (info) => { kickedInfo = info; },
   });
 
-  // Replay Attachment 1 lines 258-270 exact compensateMove rotation across 9 ticks while holding W (f=1, r=0).
+  // Replay Attachment 1 lines 258-270 exact compensateMove rotation across 9 ticks while holding W (f=1, r=0) and firing.
   const camYaw = 0.0;
   const targetYaws = [0.0, 0.28, -0.15, 0.42, 0.05, 0.35, -0.22, 0.48, 0.10, 0.40];
   let now = 10000;
@@ -208,7 +208,7 @@ test('anti-cheat catches exact Attachment-1 compensateMove continuous silent aim
     const dlt = camYaw - newYaw;
     const nf = Math.round((1 * Math.cos(dlt) + 0 * Math.sin(dlt)) * 1e3) / 1e3;
     const nr = Math.round((-1 * Math.sin(dlt) + 0 * Math.cos(dlt)) * 1e3) / 1e3;
-    ac.onInput(player, { seq: i + 1, forward: nf, right: nr, yaw: newYaw, pitch: 0.02, fire: false, moves: [] }, null, now);
+    ac.onInput(player, { seq: i + 1, forward: nf, right: nr, yaw: newYaw, pitch: 0.02, fire: true, moves: [] }, null, now);
     now += 33;
   }
 
@@ -275,26 +275,70 @@ test('anti-cheat catches pSilent V-spike and unsynced shot/move desync, while pr
   assert.equal(extremeDesync.allow, false);
   assert.equal(extremeDesync.reason, 'ac_desync');
 
-  // 4. Pure pSilent V-spike: baseline 0.0 -> fire at 0.35 (20 deg) -> snap back to 0.005 33ms later.
+  // 4. Pure pSilent V-spike: baseline 0.0 (seq 4) -> fire at 0.35 (20 deg, seq 10) -> snap back to 0.005 (seq 11) 33ms later.
   let tp = 30000;
   for (let i = 0; i < 4; i++) {
     ac.onInput(psilent, { seq: i + 1, forward: 0, right: 0, yaw: 0.0, pitch: 0.0, fire: false, moves: [] }, null, tp);
     tp += 33;
   }
-  ac.evaluateShot(psilent, { yaw: 0.35, pitch: 0.02, moves: [{ yaw: 0.35, pitch: 0.02 }] }, null, tp);
+  ac.evaluateShot(psilent, { seq: 10, yaw: 0.35, pitch: 0.02, moves: [{ yaw: 0.35, pitch: 0.02 }] }, { receivedAt: tp }, tp);
   ac.onInput(psilent, { seq: 10, forward: 0, right: 0, yaw: 0.35, pitch: 0.02, fire: true, moves: [] }, null, tp);
   tp += 33;
   ac.onInput(psilent, { seq: 11, forward: 0, right: 0, yaw: 0.005, pitch: 0.0, fire: false, moves: [] }, null, tp);
   assert.ok(events.some((e) => e.rule === 'PSILENT_VSPIKE'), 'pSilent V-spike must trigger');
+
+  // 5. Production regressions (zero false positives):
+  //    a) Old-client mobile touch player (touchMode=false, never sends tm:1) moving & turning with continuous joystick.
+  const oldMobile = makePlayer('oldmob1', 'CT');
+  ac.startSession({ playerId: oldMobile.id, uid: 'u_oldmob', ipHash: '444444444444', name: 'OldMobile', room: 'R1', touchMode: false });
+  let tOld = 40000;
+  for (let i = 0; i < 40; i++) {
+    const yaw = i < 10 ? 0 : (i - 10) * 0.11; // walks normally first, then turns around corner
+    const noisyErr = (i % 2 ? 1 : -1) * 0.03; // ~1.7 deg human thumb jitter
+    ac.onInput(oldMobile, {
+      seq: i + 1,
+      forward: Number((0.92 * Math.cos(-yaw + noisyErr)).toFixed(3)),
+      right: Number((-0.92 * Math.sin(-yaw + noisyErr)).toFixed(3)),
+      yaw,
+      pitch: 0,
+      fire: i > 20 && i % 3 === 0,
+      moves: [],
+    }, null, tOld);
+    tOld += 33;
+  }
+  assert.equal(ac.getSession(oldMobile.id).risk, 0, 'old-client mobile analog joystick must incur 0 risk');
+
+  //    b) fireQueue-delayed legitimate shot: player fires at seq 10 (yaw=0.0, t=50000), turns to yaw=0.45 (26 deg)
+  //       on seq 11..13 (t=50033..50099), THEN fireQueue flushes seq 10 at t=50099. Must NOT trigger PSILENT_VSPIKE!
+  const queuedLegit = makePlayer('qlegit1', 'CT');
+  ac.startSession({ playerId: queuedLegit.id, uid: 'u_qlegit', ipHash: '555555555555', name: 'QueuedLegit', room: 'R1' });
+  ac.onInput(queuedLegit, { seq: 9, forward: 0, right: 0, yaw: 0.0, pitch: 0, fire: false, moves: [] }, null, 49967);
+  ac.onInput(queuedLegit, { seq: 10, forward: 0, right: 0, yaw: 0.0, pitch: 0, fire: true, moves: [] }, null, 50000);
+  ac.onInput(queuedLegit, { seq: 11, forward: 0, right: 0, yaw: 0.45, pitch: 0, fire: false, moves: [] }, null, 50033);
+  ac.onInput(queuedLegit, { seq: 12, forward: 0, right: 0, yaw: 0.45, pitch: 0, fire: false, moves: [] }, null, 50066);
+  ac.evaluateShot(queuedLegit, { seq: 10, yaw: 0.0, pitch: 0, moves: [{ yaw: 0.0, pitch: 0 }] }, { receivedAt: 50000 }, 50099);
+  ac.onInput(queuedLegit, { seq: 13, forward: 0, right: 0, yaw: 0.45, pitch: 0, fire: false, moves: [] }, null, 50132);
+  assert.equal(ac.getSession(queuedLegit.id).risk, 0, 'fireQueue-delayed legit shot while turning must incur 0 risk');
 });
 
-test('dynamic RTT backtrack clamp stops 200ms spoofing on low-ping players and shot flood rejects forged shotId jumps', () => {
-  const ac = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'soft' });
+test('dynamic RTT backtrack clamp stops 200ms spoofing on low-ping players, tolerates normal lag jitter, and allows room-switch shotId baseline', () => {
+  const events = [];
+  const ac = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'soft', emitEvent: (ev) => events.push(ev) });
   ac.startSession({ playerId: 'p1', uid: 'u1', ipHash: 'aaaaaaaaaaaa', name: 'LowPing', room: 'BT1' });
   const max25 = ac.maxAllowedRewindMsFor('p1', 25, 200, 80);
   const max160 = ac.maxAllowedRewindMsFor('p1', 160, 200, 80);
   assert.equal(max25, 138); // 12.5 + 80 + 45 = 138ms (generous for 25ms ping, cuts 200ms spoof)
   assert.equal(max160, 200); // high-ping players keep full 200ms lag compensation
+
+  // Normal 200-450ms RTT/FPS jitter must NEVER trigger BACKTRACK_SPOOF strikes (shotTargets already clamps safely).
+  for (let i = 0; i < 8; i++) {
+    ac.observeViewTime('p1', { viewTime: 10000 + i * 100 - 380, receivedAt: 10000 + i * 100, maxAllowedRewindMs: 150 }, 10000 + i * 100);
+  }
+  assert.equal(ac.getSession('p1').risk, 0, '380ms lag jitter must incur 0 BACKTRACK_SPOOF risk');
+
+  // Reconnecting / room-switching client with monotonic shotId=72 against fresh server lastShotId=0 must be allowed!
+  const freshReconnectPlayer = makePlayer('p1', 'CT', { lastShotId: 0 });
+  assert.equal(ac.checkShotRateAndJump(freshReconnectPlayer, { shotId: 72 }, 1000).allow, true, 'first shot after room switch must initialize baseline without locking gun');
 
   const player = makePlayer('p1', 'CT', { lastShotId: 10 });
   assert.equal(ac.checkShotRateAndJump(player, { shotId: 11 }, 1000).allow, true);
@@ -506,6 +550,7 @@ test('live WebSocket server enforces visibility culling, binary input envelope, 
         right: Math.round(-Math.sin(dlt) * 1e3) / 1e3,
         yaw: y,
         pitch: 0,
+        fire: true,
         slot: 1,
       };
       cheater.ws.send(encodeInputEnvelope(pkt, cheaterKey));
