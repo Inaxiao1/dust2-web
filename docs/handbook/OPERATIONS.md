@@ -2,22 +2,22 @@
 
 > 本手册覆盖生产集群拓扑、**免重启热配置与热发邮件**、**零踢人蓝绿热更新 SOP**、TLS 证书与 CDN 维护、同机共存服务边界，以及故障应急处理。
 >
-> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`ningbo`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
+> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`xiangyang-84`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
 
 ---
 
-## 一、生产 4 节点分流集群拓扑（总容量 `285` 人，`cluster-config.json` v14）
+## 一、生产 4 节点分流集群拓扑（总容量 `320` 人，`cluster-config.json` v16）
 
 所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**独立单节点互探（单节点 2.5s 硬超时 + 6s 锁自愈，单点宕机不拖死其余节点）`/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦、自动负载路由和反作弊 7 天封禁表同步。
 
 | 节点 ID | SSH 别名 | 展示名称 | 硬件规格 | 软/硬上限 | 权重 | 角色与入口特性 |
 |---|---|---|---|---:|---:|---|
 | `xiangyang32` | `xiangyang-109` | **华中旗舰** | 32C / 32G / 50M / 流量无限 | `120 / 130` | **2.8** | **长期维护核心纯 IP 直连主力**：海外 `:80` 放通，`lego` 自动续期 Let's Encrypt 短期 IP 证书（`:3245` / `:443` 零中转直连）；最大 16 Worker |
-| `ningbo` | `ningbo` | 华东一区 | 8C / 16G / 20M | `65 / 70` | 1.1 | 华东主力分流（Nginx `:3241` 白名单放行 `kunming` / `server-156`，经 `kunming:3244` 国内纯 IP 转发）；最大 12 Worker |
-| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`，并保留 `:3244` 作应急热备中转；最大 12 Worker |
-| `kunming` | `kunming` | 昆明三区 | 4C / 4G / 500M / 1,200G | `20 / 25` | 0.5 | **长期维护国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3244`/`:3245`；原 `:3243`/`:3246` 已随 `xiangyang`/`shiyan` 到期停用）+ 轻载西南补充节点（最大 3 Worker） |
+| `xiangyang84` | `xiangyang-84` | 华中二区（1天临时） | 32C / 31G / 174G | `100 / 110` | **1.8** | 2026-12-01 晚临时购入 1 天分流节点（海外 `:80` 受限，Nginx `:3245` 配十年内网 IP 证书，对外经 `kunming:3243` 纯 IP 无 SNI 转发，预计 2026-12-02 晚到期前摘除）；最大 16 Worker |
+| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`；最大 12 Worker |
+| `kunming` | `kunming` | 昆明三区 | 4C / 4G / 500M / 1,200G | `20 / 25` | 0.5 | **长期维护国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3243` 襄阳临时转发与 `:3245` 本机；原 `:3244` 宁波 / `:3246` 十堰已停用）+ 轻载西南补充节点（最大 3 Worker） |
 
-> 历史下线节点：`xiangyang`（`111.170.156.78`）与 `shiyan`（`211.154.19.71`）均已于 2026-12-01 到期下线并从全服 `cluster-config.json` 移除。
+> 历史下线节点：`xiangyang`（`111.170.156.78`）、`shiyan`（`211.154.19.71`）已到期下线；`ningbo`（`114.66.0.56`）CS2 服务已于 2026-12-01 晚零踢人排空并停用退出集群。
 
 ### 关键分流与限流公式
 - 新房选点函数 `rankClusterNodesForNewRoom()` 过滤条件：`enabled && acceptNewRooms && healthy && ready && !draining && !overloaded && !full && !hardFull`。
