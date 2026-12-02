@@ -91,9 +91,9 @@ export function takePreloadedSkin(item) {
   return entry.response;
 }
 
-export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAssetSaved,fetchAsset=fetchCachedAsset,pageURL=document.baseURI,readyHashes}={}) {
+export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAssetSaved,fetchAsset=fetchCachedAsset,pageURL=document.baseURI,readyHashes,tolerateFailures=false,timeoutMs=0}={}) {
   const items = skinResources(ids).filter(item=>!readyHashes?.has(item.sha256));
-  const stats = {done:0,total:items.length,cached:0,downloadBytes:0};
+  const stats = {done:0,total:items.length,cached:0,downloadBytes:0,failed:0,failedHashes:new Set()};
   let next = 0;
   const controller = new AbortController();
   const cancel = () => controller.abort(signal.reason);
@@ -102,16 +102,23 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
     while (next < items.length) {
       controller.signal.throwIfAborted();
       const item = items[next++];
-      if (ephemeral.has(item.sha256) || await saved(item.sha256,item.bytes)) stats.cached++;
-      else {
-        let persistent = false,fromCache = false;
-        const response = await fetchAsset(new URL(item.model,pageURL), {
-          signal:controller.signal,sha256:item.sha256,bytes:item.bytes,
-          onProgress:p => {persistent=p.cached; fromCache=p.fromCache;},
-        });
-        if (!response.ok) throw new Error('房间外观资源下载失败');
-        if (!persistent) remember(item,response);
-        if (fromCache) stats.cached++; else stats.downloadBytes += item.bytes;
+      try {
+        if (ephemeral.has(item.sha256) || await saved(item.sha256,item.bytes)) stats.cached++;
+        else {
+          let persistent = false,fromCache = false;
+          const response = await fetchAsset(new URL(item.model,pageURL), {
+            signal:controller.signal,sha256:item.sha256,bytes:item.bytes,
+            ...(timeoutMs>0?{timeoutMs}:{}),
+            onProgress:p => {persistent=p.cached; fromCache=p.fromCache;},
+          });
+          if (!response.ok) throw new Error('房间外观资源下载失败');
+          if (!persistent) remember(item,response);
+          if (fromCache) stats.cached++; else stats.downloadBytes += item.bytes;
+        }
+      } catch (error) {
+        if (signal?.aborted || !tolerateFailures) throw error;
+        stats.failed++;
+        stats.failedHashes.add(item.sha256);
       }
       stats.done++;
       onProgress({...stats});
@@ -132,20 +139,30 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
 
 // A join may need one refresh when another player changes equipment while
 // assets are downloading. Keep the work completed by the first preparation.
-export async function prepareRoomWeapons({active,carried,prepared,signal,warm,preload=preloadRoomSkins,onModel,onFiles}) {
+export async function prepareRoomWeapons({active,carried,prepared,signal,warm,preload=preloadRoomSkins,onModel,onFiles,tolerateFailures=false,timeoutMs=0,skipRemainingOnFallback=false}) {
   const hands=[...new Set(active)].filter(id=>!prepared.hands.has(id));
+  const fallbackSkins=[];
   for(const [index,id] of hands.entries()){
     signal.throwIfAborted();
     onModel?.(index,hands.length);
-    await warm(id,signal);
+    try{
+      const outcome=await warm(id,signal);
+      if(outcome?.fallback)fallbackSkins.push(id);
+    }catch(error){
+      if(signal.aborted||!tolerateFailures)throw error;
+      fallbackSkins.push(id);
+    }
     signal.throwIfAborted();
     prepared.hands.add(id);
     prepared.files.add(id);
   }
   const remaining=[...new Set(carried)].filter(id=>!prepared.files.has(id));
+  if(skipRemainingOnFallback&&fallbackSkins.length>0){
+    return {done:0,total:0,cached:0,downloadBytes:0,failed:0,failedHashes:new Set(),decoded:hands.length,fallbackSkins};
+  }
   const readyHashes=new Set(skinResources(prepared.files).map(item=>item.sha256));
-  const files=await preload(remaining,{signal,readyHashes,onProgress:onFiles});
+  const files=await preload(remaining,{signal,readyHashes,onProgress:onFiles,...(tolerateFailures?{tolerateFailures:true}:{}),...(timeoutMs>0?{timeoutMs}:{})});
   signal.throwIfAborted();
   remaining.forEach(id=>prepared.files.add(id));
-  return {...files,decoded:hands.length};
+  return {...files,decoded:hands.length,fallbackSkins};
 }

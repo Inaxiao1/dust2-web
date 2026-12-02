@@ -1,7 +1,22 @@
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
-// Embedded Android engines can report a fine pointer before their first touch.
-export function touchModeEnabled(mode,coarse,userAgent=''){
- return mode==='on'||mode==='auto'&&(coarse||/\bDustIIAndroid\//.test(userAgent));
+// Embedded Android / Harmony / BiliApp WebViews and iPadOS desktop-UA Safari can report
+// `(pointer: coarse)` as false before the first touch.
+const MOBILE_TOUCH_UA=/\b(?:DustIIAndroid|BiliHarmony|HarmonyOS|OpenHarmony|Android|iPhone|iPad|iPod|Mobile)\b/i;
+export function touchModeEnabled(mode,coarse,userAgent='',maxTouchPoints=0){
+ if(mode==='on')return true;
+ if(mode!=='auto')return false;
+ if(coarse)return true;
+ const ua=String(userAgent||'');
+ if(MOBILE_TOUCH_UA.test(ua))return true;
+ if(/\bBiliApp\b/i.test(ua)&&!/Windows NT/i.test(ua)&&(!/Macintosh/i.test(ua)||Number(maxTouchPoints)>0))return true;
+ if(Number(maxTouchPoints)>0&&/Macintosh/i.test(ua))return true;
+ return false;
+}
+// `{ unadjustedMovement: true }` rejects with NotSupportedError on macOS, Linux, Firefox, Safari,
+// and some desktop Electron WebViews, which can consume transient user activation before fallback runs.
+export function shouldTryUnadjustedPointerLock(userAgent=''){
+ const ua=String(userAgent||'');
+ return /Windows/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod/i.test(ua);
 }
 export function joystickVector(dx,dy,radius=52,deadzone=.12){
  const length=Math.hypot(dx,dy),strength=clamp((length/radius-deadzone)/(1-deadzone),0,1);

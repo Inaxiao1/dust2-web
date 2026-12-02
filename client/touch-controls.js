@@ -8,7 +8,7 @@ export class TouchControls {
   this.settings=normalizeTouch(storage.readJSON('dust2.touch.v1'));
   if(!previewOnly&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('touch')==='1')this.settings.mode='on';
   this.active=false;this.throwMode='full';
-  this.media=matchMedia('(pointer: coarse)');this.enabled=false;
+  this.media=matchMedia('(pointer: coarse)');this.enabled=false;this.touchObserved=false;
   this.element=document.createElement('div');this.element.id='touch-controls';this.element.hidden=true;this.element.setAttribute('aria-label','触屏游戏控制');
   this.element.innerHTML=`<div class="touch-look" data-touch-kind="look" aria-label="滑动瞄准区域"></div>
    <div class="touch-joystick" data-touch-kind="move" data-layout-id="move" role="group" aria-label="移动摇杆"><i></i><span>移动</span></div>
@@ -70,8 +70,14 @@ export class TouchControls {
   for(const name of ['pointercancel','lostpointercapture'])this.element.addEventListener(name,e=>{this.input.end(e.pointerId,true);this.drawHeld();this.drawStick();});
   this.element.querySelector('[data-touch-command=fullscreen]').addEventListener('click',()=>{if(!this.previewOnly&&this.active&&this.enabled)onFullscreen();});
   this.element.addEventListener('contextmenu',e=>e.preventDefault());
-  this.media.addEventListener('change',()=>this.refreshMode());
+  this.media.addEventListener?.('change',()=>this.refreshMode());
   this.refreshMode();this.drawThrow();
+ }
+ enableForTouchInteraction(){
+  if(this.previewOnly||this.settings.mode==='off')return false;
+  this.touchObserved=true;
+  this.refreshMode();
+  return this.enabled;
  }
  refreshMode(){
   if(this.previewOnly){
@@ -80,7 +86,7 @@ export class TouchControls {
    this.element.hidden=true;
    return;
   }
-  const enabled=touchModeEnabled(this.settings.mode,this.media.matches,navigator.userAgent);
+  const enabled=touchModeEnabled(this.settings.mode,this.media.matches||this.touchObserved,navigator.userAgent,navigator.maxTouchPoints||0);
   if(enabled!==this.enabled){this.clear();this.enabled=enabled;this.controls.mouse=!enabled;this.onMode?.(enabled);}
   document.body.classList.toggle('touch-device',enabled);
   this.element.style.setProperty('--touch-size',this.settings.size);

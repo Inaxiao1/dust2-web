@@ -10,10 +10,14 @@
   -webkit-touch-callout: none;
   font-family: inherit;
   --touch-size: 1;
-  --touch-edge: max(12px, env(safe-area-inset-right));
-  --touch-bottom: max(8px, env(safe-area-inset-bottom));
-  --touch-left: max(14px, env(safe-area-inset-left));
-  --touch-top: max(6px, env(safe-area-inset-top));
+  --touch-edge: max(12px, env(safe-area-inset-right), var(--toy-safe-right, 0px));
+  --touch-bottom: max(8px, env(safe-area-inset-bottom), var(--toy-safe-bottom, 0px));
+  --touch-left: max(14px, env(safe-area-inset-left), var(--toy-safe-left, 0px));
+  --touch-top: max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px));
+  --toy-capsule-clearance: 0px;
+}
+body.toy-host #touch-controls {
+  --toy-capsule-clearance: 48px;
 }
 #touch-controls[hidden] { display: none !important; }
 #touch-controls button {
@@ -115,11 +119,11 @@
   font-size: 10px !important;
 }
 
-/* Top-Right compact utility toolbar (cleanly above kill-feed) */
+/* Top-Right compact utility toolbar (cleanly below Bilibili Toy capsule & above kill-feed) */
 .touch-toolbar {
   position: absolute;
   right: var(--touch-edge);
-  top: var(--touch-top);
+  top: calc(var(--touch-top) + var(--toy-capsule-clearance));
   display: flex;
   gap: 4px;
   pointer-events: none;
@@ -242,9 +246,9 @@
 
 /* Portrait phone layout: cleanly stacked with generous breathing room */
 @media (orientation: portrait) {
-  .touch-device .touch-portrait-note { display: block; top: 82px; }
+  .touch-device .touch-portrait-note { display: block; top: calc(var(--touch-top) + max(76px, var(--toy-capsule-clearance) + 74px)); }
   .touch-device .touch-toolbar {
-    top: calc(var(--touch-top) + 46px);
+    top: calc(var(--touch-top) + max(46px, var(--toy-capsule-clearance)));
     right: var(--touch-edge);
   }
   .touch-device .touch-weapons {

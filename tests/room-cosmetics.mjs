@@ -106,3 +106,85 @@ test('retired finishes always resolve to an approved Valve model on the original
   }
   assert.ok(SKINS.every(s=>!s.baseId&&!s.id.includes('-studio-')));
 });
+
+test('tolerant room skin preload & weapon preparation fall back cleanly when CDN skins fail or stall', async () => {
+  const okA = getSkin('ak47-vulcan');
+  const badB = getSkin('ak47-wild-lotus');
+  const okC = getSkin('usp-printstream');
+  const progress = [];
+  const res = await preloadRoomSkins([okA.id, badB.id, okC.id], {
+    pageURL: 'https://example.test/game/',
+    tolerateFailures: true,
+    timeoutMs: 5000,
+    saved: async () => false,
+    onProgress: (p) => progress.push({ done: p.done, total: p.total, failed: p.failed }),
+    fetchAsset: async (_url, opts) => {
+      assert.equal(opts.timeoutMs, 5000);
+      if (opts.sha256 === badB.sha256) throw Object.assign(new Error('CDN timeout'), { name: 'TimeoutError', code: 'ASSET_TIMEOUT' });
+      opts.onProgress({ fromCache: false, cached: true });
+      return new Response();
+    },
+  });
+  assert.equal(res.done, 3);
+  assert.equal(res.total, 3);
+  assert.equal(res.failed, 1);
+  assert.ok(res.failedHashes.has(badB.sha256));
+  assert.equal(progress.at(-1).done, 3);
+
+  // User cancel still aborts immediately even with tolerateFailures: true
+  const cancelled = AbortSignal.abort();
+  await assert.rejects(preloadRoomSkins([okA.id], {
+    pageURL: 'https://example.test/game/',
+    tolerateFailures: true,
+    signal: cancelled,
+    saved: async () => false,
+    fetchAsset: async () => new Response(),
+  }), { name: 'AbortError' });
+
+  // prepareRoomWeapons records fallback skins and skips carried remaining when CDN is degraded
+  const prepared = { hands: new Set(), files: new Set() };
+  let carriedCalled = false;
+  const prepRes = await prepareRoomWeapons({
+    active: [badB.id, okA.id],
+    carried: [badB.id, okA.id, okC.id],
+    prepared,
+    signal: new AbortController().signal,
+    tolerateFailures: true,
+    skipRemainingOnFallback: true,
+    warm: async (id) => id === badB.id ? { id: 'ak47-vanilla', requestedId: id, fallback: true } : { id, requestedId: id, fallback: false },
+    preload: async () => { carriedCalled = true; return { done: 0, total: 0 }; },
+  });
+  assert.deepEqual(prepRes.fallbackSkins, [badB.id]);
+  assert.equal(carriedCalled, false, 'should skip non-essential carried skins once CDN fallback triggered');
+  assert.ok(prepared.hands.has(badB.id));
+});
+
+test('fallbackSkinCandidates prioritizes locally bundled Toy defaults over CDN skins', async () => {
+  const prev = globalThis.__CS2_STATIC_RUNTIME__;
+  try {
+    globalThis.__CS2_STATIC_RUNTIME__ = {
+      gameServerOrigin: 'https://ws.example.test',
+      assetBaseURL: 'https://cdn.example.test/assets/',
+      bundledAssets: [],
+      bundledGzAssets: [
+        getSkin('ak47-vanilla').model,
+        getSkin('awp-vanilla').model,
+        getSkin('ssg08-dragonfire').model,
+        getSkin('default-ct-vanilla').model,
+        getSkin('default-ct-vanilla').animation.model,
+      ],
+      bundledMaps: [],
+    };
+    const { fallbackSkinCandidates, resolveFallbackSkin, isSkinLocallyBundled } = await import('../client/skin-assets.js');
+    assert.equal(isSkinLocallyBundled('ssg08-dragonfire'), true);
+    assert.equal(isSkinLocallyBundled('ssg08-vanilla'), false);
+    assert.equal(resolveFallbackSkin('ssg08-vanilla'), 'ssg08-dragonfire');
+    assert.equal(resolveFallbackSkin('awp-dragon-lore'), 'awp-vanilla');
+    assert.equal(resolveFallbackSkin('ak47-wild-lotus'), 'ak47-vanilla');
+    assert.equal(resolveFallbackSkin('karambit-sapphire'), 'default-ct-vanilla');
+    assert.ok(fallbackSkinCandidates('karambit-sapphire').includes('default-ct-vanilla'));
+  } finally {
+    if (prev === undefined) delete globalThis.__CS2_STATIC_RUNTIME__;
+    else globalThis.__CS2_STATIC_RUNTIME__ = prev;
+  }
+});

@@ -3,6 +3,62 @@
  * Shares sessionStorage key `cs2.activeGameOrigin.v1` with `shared/static-runtime.js` so
  * a healthy origin discovered in the lobby is reused immediately when entering `play.html`.
  */
+(() => {
+  const g = globalThis;
+  if (typeof g.AbortSignal === 'function' && g.AbortSignal.prototype && typeof g.AbortSignal.prototype.throwIfAborted !== 'function') {
+    g.AbortSignal.prototype.throwIfAborted = function throwIfAborted() {
+      if (!this.aborted) return;
+      if ('reason' in this && this.reason !== undefined) throw this.reason;
+      if (typeof g.DOMException === 'function') throw new g.DOMException('The operation was aborted.', 'AbortError');
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      throw err;
+    };
+  }
+  if (typeof g.AbortSignal === 'function' && typeof g.AbortSignal.timeout !== 'function' && typeof g.AbortController === 'function') {
+    g.AbortSignal.timeout = function timeout(ms) {
+      const ac = new g.AbortController();
+      setTimeout(() => {
+        const err = typeof g.DOMException === 'function'
+          ? new g.DOMException('The operation timed out.', 'TimeoutError')
+          : Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+        try { ac.abort(err); } catch { ac.abort(); }
+      }, Math.max(0, Number(ms) || 0));
+      return ac.signal;
+    };
+  }
+  if (typeof Object.hasOwn !== 'function') {
+    Object.hasOwn = (obj, prop) => Object.prototype.hasOwnProperty.call(Object(obj), prop);
+  }
+  for (const proto of [Array.prototype, String.prototype]) {
+    if (typeof proto.at !== 'function') {
+      Object.defineProperty(proto, 'at', {
+        configurable: true,
+        writable: true,
+        value(n) {
+          const len = this.length >>> 0;
+          let i = Math.trunc(Number(n)) || 0;
+          if (i < 0) i += len;
+          return i >= 0 && i < len ? this[i] : undefined;
+        },
+      });
+    }
+  }
+  for (const proto of [g.Element?.prototype, g.DocumentFragment?.prototype]) {
+    if (proto && typeof proto.replaceChildren !== 'function') {
+      Object.defineProperty(proto, 'replaceChildren', {
+        configurable: true,
+        writable: true,
+        value(...nodes) {
+          while (this.firstChild) this.removeChild(this.firstChild);
+          if (nodes.length && typeof this.append === 'function') this.append(...nodes);
+          else for (const item of nodes) this.appendChild(typeof item === 'string' ? this.ownerDocument.createTextNode(item) : item);
+        },
+      });
+    }
+  }
+})();
+
 const ACTIVE_ORIGIN_KEY = 'cs2.activeGameOrigin.v1';
 const ORIGIN_BACKOFF_MS = 60_000;
 const FAILOVER_HTTP_STATUS = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526]);

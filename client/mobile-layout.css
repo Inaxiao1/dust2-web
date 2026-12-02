@@ -56,9 +56,12 @@
    ========================================================================= */
 .touch-device .radar-block {
   position: fixed !important;
-  left: max(8px, env(safe-area-inset-left)) !important;
-  top: max(6px, env(safe-area-inset-top)) !important;
+  left: max(8px, env(safe-area-inset-left), var(--toy-safe-left, 0px)) !important;
+  top: max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) !important;
   width: 74px !important;
+}
+.touch-device.toy-host .radar-block {
+  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 48px) !important;
 }
 .touch-device #radar {
   width: 74px !important;
@@ -75,16 +78,25 @@
   position: fixed !important;
   left: 50% !important;
   right: auto !important;
-  top: max(5px, env(safe-area-inset-top)) !important;
+  top: max(5px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) !important;
   transform: translateX(-50%) scale(0.58) !important;
   transform-origin: top center !important;
 }
 
 .touch-device #kill-feed {
   position: fixed !important;
-  top: calc(max(6px, env(safe-area-inset-top)) + 38px) !important;
-  right: max(10px, env(safe-area-inset-right)) !important;
+  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 38px) !important;
+  right: max(10px, env(safe-area-inset-right), var(--toy-safe-right, 0px)) !important;
   max-width: 205px !important;
+}
+.touch-device.toy-host #kill-feed {
+  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 86px) !important;
+}
+.touch-device.toy-host .loading-header {
+  padding-top: calc(max(10px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 44px);
+}
+.touch-device.toy-host .death-screen-card {
+  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 88px) !important;
 }
 .touch-device .kill-entry {
   font-size: 8.5px !important;
@@ -97,8 +109,8 @@
 /* Bottom-Left: HP + Armor + Money (cleanly below joystick) */
 .touch-device .bottom-left {
   position: fixed !important;
-  left: max(14px, env(safe-area-inset-left)) !important;
-  bottom: max(7px, env(safe-area-inset-bottom)) !important;
+  left: max(14px, env(safe-area-inset-left), var(--toy-safe-left, 0px)) !important;
+  bottom: max(7px, env(safe-area-inset-bottom), var(--toy-safe-bottom, 0px)) !important;
   display: flex !important;
   flex-direction: row !important;
   align-items: baseline !important;
@@ -114,8 +126,8 @@
 .touch-device .bottom-right {
   position: fixed !important;
   left: auto !important;
-  right: max(14px, env(safe-area-inset-right)) !important;
-  bottom: max(7px, env(safe-area-inset-bottom)) !important;
+  right: max(14px, env(safe-area-inset-right), var(--toy-safe-right, 0px)) !important;
+  bottom: max(7px, env(safe-area-inset-bottom), var(--toy-safe-bottom, 0px)) !important;
   min-width: 82px;
   text-align: right !important;
 }
@@ -195,8 +207,10 @@
 }
 
 @media (orientation: portrait) {
-  .touch-device #toast { top: calc(max(6px, env(safe-area-inset-top)) + 108px) !important; max-width: 82vw; }
-  .touch-device #kill-feed { top: calc(max(6px, env(safe-area-inset-top)) + 106px) !important; }
+  .touch-device #toast { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 108px) !important; max-width: 82vw; }
+  .touch-device #kill-feed { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 106px) !important; }
+  .touch-device.toy-host #toast { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 132px) !important; }
+  .touch-device.toy-host #kill-feed { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 90px) !important; }
   .touch-device .death-screen-card { top: 124px !important; max-width: 92vw; width: 92vw !important; }
   .touch-spectator #touch-controls .touch-combat { bottom: 16px; }
 }

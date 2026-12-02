@@ -439,6 +439,7 @@ body.portal-room #pause-menu[data-entry="first"] .pause-card > small { display: 
 body.portal-room #pause-menu[data-entry="first"] .pause-card { width: min(460px, calc(100vw - 28px)); padding: clamp(24px, 3.6vw, 36px); }
 body.portal-room #pause-menu[data-entry="first"] .pause-card h2 { font-size: clamp(28px, 4.4vw, 36px); margin-top: 10px; }
 body.portal-room #pause-menu[data-entry="first"] .pause-card p { font-size: 13px; line-height: 1.7; margin-bottom: 20px; color: var(--portal-muted); }
+body.portal-room #pause-menu[data-entry="first"] .pause-card p.pause-entry-hint { font-size: 12px; line-height: 1.55; margin: 10px 0 0; color: #f5dfac; }
 body.portal-room #pause-menu[data-entry="first"] #resume-button { min-height: 50px; margin-top: 0; font-size: 15px; }
 body.portal-room #pause-menu .primary-button {
   background: linear-gradient(135deg, #ecc97b 0%, #d9ae52 100%);

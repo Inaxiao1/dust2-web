@@ -4,23 +4,26 @@ import {nativeHost} from './native-host.js';
 const ZERO=()=>({yaw:0,pitch:0}),RAD=Math.PI/180;
 export class MobileAim{
  constructor({storage,raycast,onStatus=()=>{}}){
-  Object.assign(this,{storage,raycast,onStatus});this.settings=normalizeMotion(storage.readJSON(MOTION_KEY));this.motion=new MotionInput();this.assist=new AimAssist();this.manual=ZERO();this.active=false;this.source='none';this.lastInput='none';this.lastManualAt=-Infinity;this.lastSensorAt=-Infinity;this.authorized=false;this.status='进入对局后启用';this.native=false;this.generation=0;
+  Object.assign(this,{storage,raycast,onStatus});this.settings=normalizeMotion(storage.readJSON(MOTION_KEY));this.motion=new MotionInput();this.assist=new AimAssist();this.manual=ZERO();this.active=false;this.source='none';this.lastInput='none';this.lastManualAt=-Infinity;this.lastSensorAt=-Infinity;this.authorized=false;this._permissionPrompted=false;this.status='进入对局后启用';this.native=false;this.generation=0;
   this.handleMotion=e=>{const r=e.rotationRate;if(!r||![r.beta,r.gamma,r.alpha].every(Number.isFinite)||this.source==='orientation')return;this.source='motion';this.sample({rate:{x:r.beta*RAD,y:r.gamma*RAD,z:r.alpha*RAD},time:e.timeStamp,rotation:this.screenAngle()});};
   this.handleOrientation=e=>{if(this.source==='motion'||![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;this.source='orientation';this.sample({quaternion:browserQuaternion(e.alpha,e.beta,e.gamma),time:e.timeStamp,rotation:this.screenAngle()});};
   nativeHost.listeners.add(m=>{if(m.type==='motion'&&this.native&&this.active)this.sample(m);});
   document.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'){this.lastInput='mouse';this.assist.reset();}else if(e.pointerType==='touch')this.lastInput='touch';},true);
   window.addEventListener('blur',()=>this.setActive(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)this.setActive(false);});
-  screen.orientation?.addEventListener('change',()=>this.calibrate());
+  screen.orientation?.addEventListener?.('change',()=>this.calibrate());
   if(nativeHost.installed)nativeHost.request('motionCapabilities').then(m=>{this.native=!!m.available;this.engine=m.engine;this.status=m.available?'原生陀螺仪就绪':'设备没有可用陀螺仪';this.onStatus(this.status);}).catch(()=>{this.status='使用浏览器传感器';});
  }
  screenAngle(){return screen.orientation?.angle??window.orientation??0;}
  configure(v){this.settings=normalizeMotion({...this.settings,...v});this.storage.setItem(MOTION_KEY,JSON.stringify(this.settings));this.calibrate();if(this.active){this.setActive(false);}}
- async authorize(){
+ async authorize({once=false}={}){
   if(this.settings.mode==='off')return;
   if(nativeHost.installed){try{const m=await nativeHost.request('motionCapabilities');this.native=!!m.available;this.engine=m.engine;this.authorized=this.native;this.status=this.native?'原生陀螺仪就绪':'设备没有可用陀螺仪';return;}catch{this.native=false;}}
+  const requestors=[globalThis.DeviceMotionEvent,globalThis.DeviceOrientationEvent].filter(Boolean).filter(c=>typeof c.requestPermission==='function');
+  if(once&&this._permissionPrompted&&requestors.length)return;
+  if(requestors.length)this._permissionPrompted=true;
   try{
    // Permission calls must originate in this click's transient activation.
-   const requests=[globalThis.DeviceMotionEvent,globalThis.DeviceOrientationEvent].filter(Boolean).filter(c=>typeof c.requestPermission==='function').map(c=>c.requestPermission());
+   const requests=requestors.map(c=>c.requestPermission());
    const answers=await Promise.all(requests);this.authorized=answers.every(v=>v==='granted')&&!!(globalThis.DeviceMotionEvent||globalThis.DeviceOrientationEvent);
    this.status=this.authorized?'等待传感器数据':'传感器不可用或未获授权 · 可继续触屏操作';
   }catch{this.authorized=false;this.status='传感器权限未开启 · 可继续触屏操作';}

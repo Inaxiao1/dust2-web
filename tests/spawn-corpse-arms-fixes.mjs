@@ -259,5 +259,6 @@ test('room-menu z-index sits above pause/settings overlays and lockPointer close
   const settingsZ = Number(ifaceCss.match(/\.settings-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)?.[1]);
   assert.ok(roomZ > overlayZ, `#room-menu z-index (${roomZ}) must exceed .overlay (${overlayZ})`);
   assert.ok(roomZ > settingsZ, `#room-menu z-index (${roomZ}) must exceed .settings-overlay (${settingsZ})`);
-  assert.match(mainJs, /async function lockPointer\(\)[\s\S]*?roomMenu\.element\.hidden\s*=\s*true/, 'lockPointer must close roomMenu so pointerGuard cannot deadlock returning to game');
+  assert.match(mainJs, /function closeBattleOverlays\(\)[\s\S]*?roomMenu\.element\.hidden\s*=\s*true/, 'closeBattleOverlays must close roomMenu so pointerGuard cannot deadlock returning to game');
+  assert.match(mainJs, /async function lockPointer\([^)]*\)[\s\S]*?closeBattleOverlays\(\)/, 'lockPointer must close sub-modals via closeBattleOverlays before capturing input');
 });

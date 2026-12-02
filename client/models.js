@@ -9,7 +9,7 @@ import { UTILITY_IDS } from '../shared/equipment.js';
 import { getWeapon, WEAPONS } from '../shared/weapons.js';
 import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
-import { registerDefaultSkin, loadedSkin, requestSkin, retainSkin, releaseSkin } from './skin-assets.js';
+import { registerDefaultSkin, loadedSkin, requestSkin, resolveFallbackSkin, retainSkin, releaseSkin } from './skin-assets.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
 import { floorHeight } from '../shared/physics.js';
 export { ViewWeapon } from './viewmodel.js';
@@ -66,7 +66,8 @@ export class PlayerModel{
     id=WEAPONS[id]||UTILITY_IDS.includes(id)||id==='c4'?id:'knife';
     if(UTILITY_IDS.includes(id)||id==='c4')skinId=id;else if(getSkin(skinId)?.weapon!==id)skinId=STARTER_SKINS[id]||DEFAULT_SKINS[id];
     requestSkin(skinId);
-    const fallbackSkin=loadedSkin(STARTER_SKINS[id])?STARTER_SKINS[id]:DEFAULT_SKINS[id];
+    const fallbackSkin=resolveFallbackSkin(skinId,id);
+    if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
     const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin;
     if(!loadedSkin(visibleSkin)){this.gun.visible=false;return;}
     if(id===this.weaponId&&this.skinId===visibleSkin)return;this.weaponId=id;this.skinId=visibleSkin;this.gun.clear();

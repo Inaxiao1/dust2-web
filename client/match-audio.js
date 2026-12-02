@@ -11,8 +11,8 @@ const cueNames={
   matchEnd:'比赛结束',bombPlanted:'C4 已安装',bombWarning:'C4 最后十秒',roundWarning:'回合最后十秒',death:'死亡镜头',
 };
 const kitOption=id=>`<option value="${id}">${kits[id]}</option>`;
-function fetchClip(clip,signal){
-  return fetchCachedAsset(new URL('assets/audio/music/optional/'+clip.file,document.baseURI),{sha256:clip.sha256,bytes:clip.bytes,signal});
+function fetchClip(clip,signal,timeoutMs=0){
+  return fetchCachedAsset(new URL('assets/audio/music/optional/'+clip.file,document.baseURI),{sha256:clip.sha256,bytes:clip.bytes,signal,timeoutMs});
 }
 export class MatchAudio {
   constructor(audio){
@@ -36,7 +36,7 @@ export class MatchAudio {
     // Cosmetics may fail independently of joining the game; cancellation still exits immediately.
     await Promise.allSettled(files.map(async([id,cue])=>{
       const clip=(await this.kitInfo(id)).cues[cue];
-      if(clip&&!await isAssetSaved(clip.sha256,clip.bytes))await fetchClip(clip,signal);
+      if(clip&&!await isAssetSaved(clip.sha256,clip.bytes))await fetchClip(clip,signal,6000);
     }));
     if(signal?.aborted)throw signal.reason||new DOMException('已取消','AbortError');
   }

@@ -744,6 +744,38 @@
 #settings-menu #music-status { margin-top: 10px; color: #dfc68e; }
 
 /* Pause menu sensitivity row & visual status */
+.pause-entry-hint {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #f5dfac;
+  background: rgba(227, 189, 107, 0.12);
+  border: 1px solid rgba(227, 189, 107, 0.36);
+}
+.pause-fallback-btn {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(133, 191, 217, 0.52);
+  border-radius: 0;
+  background: rgba(26, 48, 58, 0.92);
+  color: #e6f5fb;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.pause-fallback-btn:hover {
+  background: rgba(36, 65, 79, 0.98);
+  border-color: #85bfd9;
+  color: #ffffff;
+}
+body.drag-look-active #game-canvas {
+  cursor: crosshair;
+}
 .pause-fullscreen-row {
   display: flex;
   flex-direction: column;

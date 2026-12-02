@@ -23,6 +23,7 @@ export async function warmPrivateMap({renderer,scene,camera,gunScene,gunCamera,s
    const before=now();renderer.autoClear=true;renderer.render(scene,camera);renderer.autoClear=false;renderer.clearDepth();renderer.render(gunScene,gunCamera);maxRenderMs=Math.max(maxRenderMs,now()-before);
    await yieldFrame();check();
   }
+  onProgress('出生点画面准备完成',{phase:'gpu-frames',complete:4,count:4});
  }finally{camera.rotation.copy(rotation);camera.updateMatrixWorld();renderer.autoClear=autoClear;renderer.info.reset();}
  return {textures:count,durationMs:Math.round(now()-started),maxUploadMs:Math.round(maxUploadMs),maxRenderMs:Math.round(maxRenderMs)};
 }

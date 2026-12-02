@@ -16,11 +16,11 @@ function trim(){
   skeletons.forEach(s=>s.dispose());geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());textures.forEach(t=>{t.dispose();t.source?.data?.close?.();});
  }
 }
-export async function loadAgentArms(id,{onProgress,signal}={}){
+export async function loadAgentArms(id,{onProgress,signal,timeoutMs=0}={}){
  if(models.has(id))return loadedAgentArms(id);if(pending.has(id))return pending.get(id);
  const asset=AGENT_ARM_ASSETS[id];if(!asset)throw Error('未找到探员第一人称模型');
- const task=(async()=>{const url=new URL(asset.model,document.baseURI);const response=await fetchCachedAsset(url.href,{bytes:asset.bytes,sha256:asset.sha256,onProgress,signal});if(!response.ok)throw Error('探员手臂下载失败');const source=await new GLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',url).href);fixAgentArmSleeveClipping(source.scene);models.set(id,source);trim();return source;})();
+ const task=(async()=>{const url=new URL(asset.model,document.baseURI);const response=await fetchCachedAsset(url.href,{bytes:asset.bytes,sha256:asset.sha256,onProgress,signal,timeoutMs});if(!response.ok)throw Error('探员手臂下载失败');const source=await new GLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',url).href);fixAgentArmSleeveClipping(source.scene);models.set(id,source);trim();return source;})();
  pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
-export function requestAgentArms(id){if(!AGENT_ARM_ASSETS[id]||models.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgentArms(id).catch(()=>{});}
+export function requestAgentArms(id){if(!AGENT_ARM_ASSETS[id]||models.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgentArms(id,{timeoutMs:8000}).catch(()=>{});}
 export function agentArmsCacheStatus(){return {loaded:models.size,pending:pending.size,references:Object.fromEntries(references)};}

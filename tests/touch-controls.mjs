@@ -89,3 +89,59 @@ test('touch control containers never set CSS transform that would break custom f
   }
  }
 });
+
+test('Bilibili Toy safe-area bridge clears top capsule on Toy mobile without affecting standalone web',async()=>{
+ const {isToyHostContainer,mountToySafeArea}=await import('../client/toy-safe-area.js');
+ const makeDoc=()=>{
+  const classes=new Set(),vars=new Map();
+  return {
+   body:{classList:{toggle:(c,on)=>on?classes.add(c):classes.delete(c),contains:c=>classes.has(c)}},
+   documentElement:{style:{setProperty:(k,v)=>vars.set(k,v)}},
+   vars,
+  };
+ };
+ // Non-Toy standalone browser
+ const webDoc=makeDoc();
+ assert.equal(isToyHostContainer({location:{hostname:'localhost'}},webDoc,{userAgent:'Mozilla/5.0 Chrome/131'}),false);
+ mountToySafeArea({win:{location:{hostname:'localhost'}},doc:webDoc,nav:{userAgent:'Mozilla/5.0 Chrome/131'}});
+ assert.equal(webDoc.body.classList.contains('toy-host'),false);
+
+ // Bilibili App Toy container with onContainerChange + safeArea
+ const toyDoc=makeDoc();
+ let listener=null,unsubscribed=false;
+ const off=mountToySafeArea({
+  win:{
+   location:{hostname:'abc.bilibilitoy.com'},
+   toy:{
+    onContainerChange:fn=>{listener=fn;return ()=>{unsubscribed=true;};},
+    getContainerState:async()=>({safeArea:{top:0,right:24,bottom:16,left:34}}),
+   },
+  },
+  doc:toyDoc,
+  nav:{userAgent:'Mozilla/5.0 (Linux; Android 14) BiliApp/77500100'},
+ });
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(toyDoc.body.classList.contains('toy-host'),true);
+ assert.equal(toyDoc.vars.get('--toy-safe-left'),'34px');
+ assert.equal(toyDoc.vars.get('--toy-safe-right'),'24px');
+ assert.equal(toyDoc.vars.get('--toy-safe-bottom'),'16px');
+ listener?.({safeArea:{top:12,right:28,bottom:18,left:36}});
+ assert.equal(toyDoc.vars.get('--toy-safe-top'),'12px');
+ off();
+ assert.equal(unsubscribed,true);
+
+ // Web desktop Toy where App-only container APIs throw must never crash
+ const deskToyDoc=makeDoc();
+ mountToySafeArea({
+  win:{
+   location:{hostname:'abc.bilibilitoy.com'},
+   toy:{
+    onContainerChange:()=>{throw new Error('[ToySDK] app only');},
+    getContainerState:()=>{throw new Error('[ToySDK] app only');},
+   },
+  },
+  doc:deskToyDoc,
+  nav:{userAgent:'Mozilla/5.0 (Windows NT 10.0) Chrome/131'},
+ });
+ assert.equal(deskToyDoc.body.classList.contains('toy-host'),true);
+});

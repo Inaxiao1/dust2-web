@@ -214,8 +214,8 @@ export class SkinMenu{
     }
     this.busy=true;this.render();this.status(`准备 ${skin.name}…`);
     try{
-      if(skin.downloadRequired&&!await skinSaved(skin)){const saved=await downloadSkin(skin,{onProgress:p=>this.status(`正在下载 ${skin.name} · ${((p?.loaded||p?.bytes||0)/1048576).toFixed(1)} MB`)});if(!saved)throw Error('浏览器未能保存资源，请释放本地存储空间后重试');this.markSaved(skin.id);}
-      await loadSkin(skin.id,{onProgress:p=>{const bytes=typeof p==='number'?p:p?.bytes||p?.loaded||0;this.status(`下载 ${skin.name} · ${Math.min(100,Math.round(bytes/skin.bytes*100))}%`);}});
+      if(skin.downloadRequired&&!await skinSaved(skin)){const saved=await downloadSkin(skin,{timeoutMs:12000,onProgress:p=>this.status(`正在下载 ${skin.name} · ${((p?.loaded||p?.bytes||0)/1048576).toFixed(1)} MB`)});if(!saved)throw Error('浏览器未能保存资源，请释放本地存储空间后重试');this.markSaved(skin.id);}
+      await loadSkin(skin.id,{timeoutMs:12000,onProgress:p=>{const bytes=typeof p==='number'?p:p?.bytes||p?.loaded||0;this.status(`下载 ${skin.name} · ${Math.min(100,Math.round(bytes/skin.bytes*100))}%`);}});
       const next=enforceUnlockedSkinLoadout({...this.loadout,[skin.weapon]:skin.id},this.store.progress);
       await this.onEquip(skin,next);
       this.loadout=next;preferences.setItem('dust2.skins.v1',JSON.stringify(this.loadout));

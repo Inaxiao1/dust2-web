@@ -1,3 +1,4 @@
+import '../shared/compat-polyfill.js';
 import './style.css';
 import {laddersForMap,PRIVATE_MOVEMENT_MODEL} from '../shared/ladder-movement.js';
 import {configurePrivateMap} from '../shared/private-map-context.js';

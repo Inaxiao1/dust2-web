@@ -1,3 +1,4 @@
+import '../shared/compat-polyfill.js';
 import interfaceCss from './interface.css?inline';
 import controlsCss from './controls.css?inline';
 import agentsCss from './agents.css?inline';

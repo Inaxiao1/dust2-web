@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {clone} from 'three/addons/utils/SkeletonUtils.js';
-import {loadedSkin,loadSkin,retainSkin,releaseSkin} from './skin-assets.js';
+import {loadedSkin,loadSkin,resolveFallbackSkin,retainSkin,releaseSkin} from './skin-assets.js';
 import {getWeapon} from '../shared/weapons.js';
 import {getSkin} from '../shared/skins.js';
 import {disposeInstanceSkeletons} from './resource-lifecycle.js';
@@ -15,9 +15,13 @@ export class DroppedWeapons{
   for(const {d,distance}of nearby){
    let item=this.items.get(d.id);if(!item&&getSkin(d.skinId)){
     // Distant drops never download cosmetics; only the closest few are loaded.
-    const source=loadedSkin(d.skinId);
-    if(!source&&distance<12&&this.pending.size<2&&!this.pending.has(d.skinId)&&(this.retry.get(d.skinId)||0)<=performance.now()){
-      this.retry.set(d.skinId,performance.now()+30000);const task=loadSkin(d.skinId).catch(()=>{}).finally(()=>this.pending.delete(d.skinId));this.pending.set(d.skinId,task);
+    const fallbackId=resolveFallbackSkin(d.skinId,d.weaponId);
+    const renderSkinId=loadedSkin(d.skinId)?d.skinId:(fallbackId&&loadedSkin(fallbackId)?fallbackId:null);
+    const source=renderSkinId?loadedSkin(renderSkinId):null;
+    if(!loadedSkin(d.skinId)&&distance<12&&this.pending.size<2&&!this.pending.has(d.skinId)&&(this.retry.get(d.skinId)||0)<=performance.now()){
+      this.retry.set(d.skinId,performance.now()+30000);
+      const task=loadSkin(d.skinId,{timeoutMs:8000}).catch(()=>{if(fallbackId&&!loadedSkin(fallbackId))return loadSkin(fallbackId,{timeoutMs:8000}).catch(()=>{});}).finally(()=>this.pending.delete(d.skinId));
+      this.pending.set(d.skinId,task);
     }
     if(source&&this.items.size<12){
       const content=clone(source.scene),group=new THREE.Group();content.updateMatrixWorld(true);
@@ -26,7 +30,7 @@ export class DroppedWeapons{
       // Exported weapon geometry is already in metres. Lay its authored +Y
       // thickness sideways, retaining actual rifle/pistol dimensions.
       group.add(content);group.rotation.set(0,0,Math.PI/2);group.updateMatrixWorld(true);const laid=new THREE.Box3().setFromObject(group),height=laid.getSize(new THREE.Vector3()).y;
-      this.scene.add(group);retainSkin(d.skinId);item={group,skinId:d.skinId,heightOffset:height*.5-.08+.006};this.items.set(d.id,item);
+      this.scene.add(group);retainSkin(renderSkinId);item={group,skinId:renderSkinId,heightOffset:height*.5-.08+.006};this.items.set(d.id,item);
     }
    }
    // Follow every authoritative physics snapshot. Previously the visual was

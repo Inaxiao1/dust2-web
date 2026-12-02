@@ -1,3 +1,4 @@
+import '../shared/compat-polyfill.js';
 import {mountMapStyle} from './map-style.js';
 import './style.css';
 import './interface.css';

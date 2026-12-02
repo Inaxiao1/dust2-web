@@ -7,7 +7,7 @@ import { WEAPONS, getWeapon } from '../shared/weapons.js';
 import {cs2FovToVertical} from '../shared/cs2-settings.js';
 import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
-import { loadedSkin, requestSkin, retainSkin, releaseSkin } from './skin-assets.js';
+import { loadedSkin, requestSkin, resolveFallbackSkin, retainSkin, releaseSkin } from './skin-assets.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
 import {DEFAULT_AGENT_IDS,getAgent} from '../shared/agents.js';
 import {loadAgentArms,loadedAgentArms,requestAgentArms,retainAgentArms,releaseAgentArms} from './agent-arms.js';
@@ -137,7 +137,8 @@ export class ViewWeapon {
     const fallback=DEFAULT_AGENT_IDS[getAgent(agentId).team];requestAgentArms(fallback);
     const visibleAgent=loadedAgentArms(agentId)?agentId:fallback;
     requestSkin(skinId);
-    const fallbackSkin=loadedSkin(STARTER_SKINS[id])?STARTER_SKINS[id]:DEFAULT_SKINS[id];
+    const fallbackSkin=resolveFallbackSkin(skinId,id);
+    if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
     const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin+':'+visibleAgent;
     if(!loadedSkin(visibleSkin)||!loadedAgentArms(visibleAgent)){this.waiting=true;this.rig.visible=false;return;}this.waiting=false;this.rig.visible=true;
     if (id === this.id && this.skinId===visibleSkin && this.agentId===visibleAgent) return;

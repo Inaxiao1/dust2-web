@@ -78,6 +78,39 @@ function pendingResult(promise,signal){
   if(!signal)return promise;
   return new Promise((resolve,reject)=>{const abort=()=>reject(signal.reason||new DOMException('已取消','AbortError'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});
 }
+function createTimedSignal(parentSignal,timeoutMs){
+  if(!(timeoutMs>0))return {signal:parentSignal,reset:()=>{},cleanup:()=>{},isTimedOut:()=>false};
+  const controller=new AbortController();
+  let timedOut=false,idleTimer=null,maxTimer=null;
+  const makeTimeoutError=()=>{
+    const err=new Error('资源下载超时，请重试');
+    err.name='TimeoutError';
+    err.code='ASSET_TIMEOUT';
+    return err;
+  };
+  const onParentAbort=()=>controller.abort(parentSignal.reason||new DOMException('已取消','AbortError'));
+  const onTimeout=()=>{
+    if(controller.signal.aborted)return;
+    timedOut=true;
+    controller.abort(makeTimeoutError());
+  };
+  const reset=()=>{
+    if(idleTimer)clearTimeout(idleTimer);
+    idleTimer=setTimeout(onTimeout,timeoutMs);
+  };
+  const cleanup=()=>{
+    if(idleTimer){clearTimeout(idleTimer);idleTimer=null;}
+    if(maxTimer){clearTimeout(maxTimer);maxTimer=null;}
+    parentSignal?.removeEventListener('abort',onParentAbort);
+  };
+  if(parentSignal?.aborted)onParentAbort();
+  else{
+    parentSignal?.addEventListener('abort',onParentAbort,{once:true});
+    reset();
+    maxTimer=setTimeout(onTimeout,Math.max(Math.round(timeoutMs*2.5),18000));
+  }
+  return {signal:controller.signal,reset,cleanup,isTimedOut:()=>timedOut};
+}
 export async function fetchCachedAsset(value,options={}){
   check(options.signal);const installed=await bundledEntry(value);
   if(installed&&(!options.sha256||options.sha256===installed.sha256)&&(!options.bytes||options.bytes===installed.bytes)){
@@ -92,15 +125,17 @@ export async function fetchCachedAsset(value,options={}){
   }
   const key=canonical(value),existing=inflight.get(key);
   if(existing){
-    try{const response=await pendingResult(existing,settings.signal);check(settings.signal);
+    const waitTimed=createTimedSignal(settings.signal,settings.timeoutMs);
+    try{const response=await pendingResult(existing,waitTimed.signal);check(settings.signal);
       if((!settings.sha256||response.headers.get('x-dust2-sha256')===settings.sha256.toLowerCase())&&(!Number.isFinite(settings.bytes)||Number(response.headers.get('x-dust2-bytes'))===settings.bytes)){
         const n=Number(response.headers.get('x-dust2-bytes'));settings.onProgress?.({loaded:n,total:n,fromCache:true,cached:true});return response.clone();}}
-    catch(error){check(settings.signal);}
+    catch(error){check(settings.signal);if(waitTimed.isTimedOut())throw error;}
+    finally{waitTimed.cleanup();}
   }
   const promise=readCachedAsset(value,settings);inflight.set(key,promise);
   try{return(await promise).clone();}finally{if(inflight.get(key)===promise)inflight.delete(key);}
 }
-async function readCachedAsset(value,{sha256,bytes,signal,onProgress}={}){
+async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs}={}){
   check(signal);const url=absolute(value);url.hash='';
   if(sha256&&!/^[a-f\d]{64}$/i.test(sha256))throw new Error('无效的资源 SHA-256');
   sha256=sha256?.toLowerCase();if(sha256)url.searchParams.set('v',sha256.slice(0,12));
@@ -109,22 +144,36 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress}={}){
   if(expected&&cache){const hit=await cache.assets.match(hashKey(expected)),length=Number(hit?.headers.get('x-dust2-bytes'));
     if(hit&&(!Number.isFinite(bytes)||length===bytes)){check(signal);onProgress?.({loaded:length,total:length,fromCache:true,cached:true});return hit;}}
   await ensureDownloadOrigin(signal);
-  const response=await fetchAssetDownload(url,{pageURL:document.baseURI,signal,cache:sha256?'force-cache':'default',fetcher:(target,request)=>fetch(remoteAsset(target),request)});
-  if(!response.ok||response.type==='opaque')throw new Error(`资源下载失败 (${response.status})：${url.pathname.split('/').pop()}`);
-  if(response.headers.get('content-type')?.includes('text/html')&&!url.pathname.endsWith('.html'))throw new Error(`资源地址返回了网页：${url.pathname.split('/').pop()}`);
-  const chunks=[];let received=0;const reader=response.body?.getReader();
-  try{if(reader){while(true){check(signal);const {done,value}=await reader.read();if(done)break;chunks.push(value);received+=value.byteLength;onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached:false});}}
-    else{const value=new Uint8Array(await response.arrayBuffer());chunks.push(value);received=value.byteLength;}}
-  catch(error){await reader?.cancel(error).catch(()=>{});throw error;}
-  check(signal);if(Number.isFinite(bytes)&&received!==bytes)throw new Error(`资源不完整：${url.pathname.split('/').pop()}，请重试`);
-  const blob=new Blob(chunks,{type:response.headers.get('content-type')||'application/octet-stream'}),actual=await digest(await blob.arrayBuffer());
-  check(signal);if(sha256&&actual!==sha256)throw new Error(`资源校验失败：${url.pathname.split('/').pop()}，请重试`);
-  const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('transfer-encoding');headers.set('content-length',String(received));
-  headers.set('x-dust2-sha256',actual);headers.set('x-dust2-bytes',String(received));headers.set('x-dust2-asset-url',url.href);
-  const result=new Response(blob,{status:200,headers});let cached=false;
-  if(cache){try{await cache.assets.put(hashKey(actual),result.clone());await cache.meta.put(indexKey(url),new Response(JSON.stringify({sha256:actual,bytes:received}),{headers:{'content-type':'application/json'}}));cached=true;requestPersistentStorage();changed();}
-    catch(error){console.warn('资源已加载，但浏览器未保存持久缓存：',error.name||error.message);}}
-  check(signal);onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached});return result;
+  const timed=createTimedSignal(signal,timeoutMs);
+  const activeSignal=timed.signal;
+  try{
+    const response=await fetchAssetDownload(url,{pageURL:document.baseURI,signal:activeSignal,cache:sha256?'force-cache':'default',fetcher:(target,request)=>fetch(remoteAsset(target),request)});
+    timed.reset();
+    if(!response.ok||response.type==='opaque')throw new Error(`资源下载失败 (${response.status})：${url.pathname.split('/').pop()}`);
+    if(response.headers.get('content-type')?.includes('text/html')&&!url.pathname.endsWith('.html'))throw new Error(`资源地址返回了网页：${url.pathname.split('/').pop()}`);
+    const chunks=[];let received=0;const reader=response.body?.getReader();
+    try{if(reader){while(true){check(activeSignal);const {done,value}=await reader.read();if(done)break;timed.reset();chunks.push(value);received+=value.byteLength;onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached:false});}}
+      else{const value=new Uint8Array(await response.arrayBuffer());timed.reset();chunks.push(value);received=value.byteLength;}}
+    catch(error){await reader?.cancel(error).catch(()=>{});throw error;}
+    check(activeSignal);if(Number.isFinite(bytes)&&received!==bytes)throw new Error(`资源不完整：${url.pathname.split('/').pop()}，请重试`);
+    const blob=new Blob(chunks,{type:response.headers.get('content-type')||'application/octet-stream'}),actual=await digest(await blob.arrayBuffer());
+    check(activeSignal);if(sha256&&actual!==sha256)throw new Error(`资源校验失败：${url.pathname.split('/').pop()}，请重试`);
+    const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('transfer-encoding');headers.set('content-length',String(received));
+    headers.set('x-dust2-sha256',actual);headers.set('x-dust2-bytes',String(received));headers.set('x-dust2-asset-url',url.href);
+    const result=new Response(blob,{status:200,headers});let cached=false;
+    if(cache){try{await cache.assets.put(hashKey(actual),result.clone());await cache.meta.put(indexKey(url),new Response(JSON.stringify({sha256:actual,bytes:received}),{headers:{'content-type':'application/json'}}));cached=true;requestPersistentStorage();changed();}
+      catch(error){console.warn('资源已加载，但浏览器未保存持久缓存：',error.name||error.message);}}
+    check(signal);onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached});return result;
+  }catch(error){
+    check(signal);
+    if(timed.isTimedOut()){
+      const err=new Error(`资源下载超时：${url.pathname.split('/').pop()}`);
+      err.name='TimeoutError';
+      err.code='ASSET_TIMEOUT';
+      throw err;
+    }
+    throw error;
+  }finally{timed.cleanup();}
 }
 
 async function loadManifest({signal,refresh=true}={}){

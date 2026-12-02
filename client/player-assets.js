@@ -21,12 +21,12 @@ function prepare(source){
  source.scene.userData.cs2DefaultAgent=true;return source;
 }
 export function loadedPlayerAsset(id){return agents.get(id);}
-export async function loadAgent(id,{onProgress,signal}={}){
+export async function loadAgent(id,{onProgress,signal,timeoutMs=0}={}){
  if(agents.has(id))return agents.get(id);if(pending.has(id))return pending.get(id);
  const asset=AGENT_ASSETS[id];if(!asset)throw Error('探员资源尚不可用');
- const task=(async()=>{const response=await fetchCachedAsset(new URL(asset.model,document.baseURI).href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal});if(!response.ok)throw Error('探员下载失败');const source=await gameGLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',new URL(asset.model,document.baseURI)).href);prepare(source);agents.set(id,source);return source;})();pending.set(id,task);try{return await task;}finally{pending.delete(id);}
+ const task=(async()=>{const response=await fetchCachedAsset(new URL(asset.model,document.baseURI).href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal,timeoutMs});if(!response.ok)throw Error('探员下载失败');const source=await gameGLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',new URL(asset.model,document.baseURI)).href);prepare(source);agents.set(id,source);return source;})();pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
-export function requestAgent(id){if(!id||agents.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgent(id).catch(()=>{});}
+export function requestAgent(id){if(!id||agents.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgent(id,{timeoutMs:8000}).catch(()=>{});}
 export async function loadPlayerAssets(loader){
  const animUrl=new URL('assets/characters-cs2/animations.glb',document.baseURI).href;
  const animResp=await fetchCachedAsset(animUrl);

@@ -5,9 +5,32 @@ import {MotionInput,normalizeMotion,screenRotation,browserQuaternion} from '../s
 import {AimAssist,smokeOccludes} from '../shared/aim-assist.js';
 import {sampleShotDirection} from '../shared/aim.js';
 import {getWeapon} from '../shared/weapons.js';
-import {touchModeEnabled} from '../shared/touch-input.js';
+import {touchModeEnabled,shouldTryUnadjustedPointerLock} from '../shared/touch-input.js';
 const rad=Math.PI/180,settings=normalizeMotion();
-test('native Android touch auto mode works even when Gecko reports a fine pointer',()=>{assert.equal(touchModeEnabled('auto',false,'Android DustIIAndroid/1.2.0'),true);assert.equal(touchModeEnabled('off',true,'DustIIAndroid/1.2.0'),false);assert.equal(touchModeEnabled('auto',false,'Desktop'),false);assert.equal(touchModeEnabled('auto',true,'Android'),true);});
+test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without breaking Windows/Mac desktops',()=>{
+  assert.equal(touchModeEnabled('auto',false,'Android DustIIAndroid/1.2.0'),true);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36 BiliApp/77500100'),true);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 ArkWeb/4.1.6.1 BiliHarmony/1.0.0'),true);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'),true);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15',5),true);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',10),false);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BiliApp/1.0',0),false);
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',0),false);
+  assert.equal(touchModeEnabled('off',true,'DustIIAndroid/1.2.0',5),false);
+  assert.equal(touchModeEnabled('on',false,'Desktop',0),true);
+  assert.equal(touchModeEnabled('auto',false,'Desktop',0),false);
+  assert.equal(touchModeEnabled('auto',true,'Android',5),true);
+});
+test('unadjustedMovement pointer lock is only attempted on Windows Chromium desktop browsers',()=>{
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),true);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'),true);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0'),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Electron/28.0.0 Chrome/120.0.0.0 Safari/537.36'),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'),false);
+});
 const near=(a,b,t=1e-8)=>assert.ok(Math.abs(a-b)<t,`${a} != ${b}`);
 const q=(degrees,axis=new Vector3(1,0,0))=>new Quaternion().setFromAxisAngle(axis,degrees*rad).toArray();
 const enemy=(id='e',angle=2)=>({id,alive:true,team:'T',x:-Math.tan(angle*rad)*20,y:0,z:-20});

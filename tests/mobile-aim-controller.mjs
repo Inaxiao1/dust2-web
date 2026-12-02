@@ -33,4 +33,13 @@ test('browser permission, touch/gyro coexistence, focus and mouse arbitration',a
   orientation.angle=270;orientation.dispatchEvent(new Event('change'));assert.equal(aim.update(args()).yaw,0);
  });
  await t.test('scope-only mode gates sampling and settings survive export storage',()=>{aim.configure({mode:'scope',assist:'low',horizontal:2});aim.update(args());assert.equal(aim.active,false);aim.update({...args(),zoom:1,fov:40});assert.equal(aim.active,true);assert.equal(JSON.parse(saved.get('dust2.motion.v1')).horizontal,2);aim.clear();});
+ await t.test('authorize({once:true}) only prompts iOS permission once while explicit authorize() still works',async()=>{
+  let promptCalls=0;
+  class CountingSensor extends Event{static requestPermission(){promptCalls++;return Promise.resolve('denied');}}
+  globalThis.DeviceMotionEvent=CountingSensor;globalThis.DeviceOrientationEvent=CountingSensor;
+  const fresh=new MobileAim({storage:{readJSON:()=>({}),setItem:()=>{}},raycast:()=>null});
+  await fresh.authorize({once:true});assert.equal(promptCalls,2);
+  await fresh.authorize({once:true});assert.equal(promptCalls,2);
+  await fresh.authorize();assert.equal(promptCalls,4);
+ });
 });
