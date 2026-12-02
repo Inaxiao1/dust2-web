@@ -137,23 +137,32 @@ test('Toy SDK follow, triple, and cloud storage sync (with 307044 backoff & real
   let setCalls = 0;
   let rateLimitOnce = false;
   let followed = false;
-  let videoAction = { aid: 10086, liked: true, coined: false, favorited: false };
+  let videoAction = {
+    aid: 117691784432598,
+    bvid: 'BV1ia1KzyEXy',
+    status: 'ok',
+    liked: true,
+    coinCount: 0,
+    favorited: false,
+  };
+  const navigateCalls = [];
 
-  // Strict Bilibili Toy Cloud Storage mock enforcing real server-side limits (<=128 keys, <=1024 UTF-8 B/value)
+  // Strict Bilibili Toy Cloud Storage & official ToySDK.AuthorRelationResp / VideoUserActionsResp mock
   const sdk = {
     async isSupport() { return true; },
     async getUserProfile() {
       return { toyOpenId: 'toy_open_hero_01', nickname: '沙城狙神', avatar: 'https://i0.hdslb.com/hero.jpg' };
     },
     async getAuthorRelation() {
-      return { status: 'ok', isFollowing: followed };
+      return { status: 'ok', data: { isFollowing: followed, isAuthor: false } };
     },
-    async getAuthorVideoRange() {
-      return { status: 'ok', items: [{ aid: 10086, bvid: 'BV17x411w7KC' }] };
-    },
-    async getVideoUserActions({ aids }) {
-      assert.deepEqual(aids, [10086]);
+    async getVideoUserActions(req) {
+      assert.deepEqual(req, { videos: [{ bvid: 'BV1ia1KzyEXy' }] });
       return { status: 'ok', items: [videoAction] };
+    },
+    navigate(req) {
+      navigateCalls.push(req);
+      return Promise.resolve();
     },
     async getCloudStorage(keys = []) {
       const out = {};
@@ -239,8 +248,23 @@ test('Toy SDK follow, triple, and cloud storage sync (with 307044 backoff & real
   assert.equal(partialRes.tripled, false);
   assert.equal(isAgentUnlocked('t-miami', store.progress), false);
 
-  // Full triple unlocks all TOY_TRIPLE_SKIN_IDS & TOY_TRIPLE_AGENT_IDS
-  videoAction = { aid: 10086, liked: true, coined: true, favorited: true };
+  // Navigate calls MUST invoke sdk.navigate({ type, id }) synchronously in the click gesture!
+  const spaceNavPromise = identity.openAuthorSpace();
+  assert.deepEqual(navigateCalls[0], { type: 'space', id: '49800433' });
+  assert.equal(await spaceNavPromise, true);
+  const videoNavPromise = identity.openAuthorVideo();
+  assert.deepEqual(navigateCalls[1], { type: 'video', id: 'BV1ia1KzyEXy' });
+  assert.equal(await videoNavPromise, true);
+
+  // Full triple on the bound video unlocks all TOY_TRIPLE_SKIN_IDS & TOY_TRIPLE_AGENT_IDS
+  videoAction = {
+    aid: 117691784432598,
+    bvid: 'BV1ia1KzyEXy',
+    status: 'ok',
+    liked: true,
+    coinCount: 2,
+    favorited: true,
+  };
   now += 6000;
   const tripleRes = await store.verifyToyTriple();
   assert.equal(tripleRes.tripled, true);
@@ -285,4 +309,76 @@ test('Toy SDK follow, triple, and cloud storage sync (with 307044 backoff & real
   assert.equal(merged.kills, 20);
   assert.equal(merged.matches, 5);
   assert.equal(merged.social.followed, true);
+});
+
+test('bound-video strict triple rejects other videos, handles unauthorized/unsupported cleanly, and allows Toy author self-test', async () => {
+  // 1. Unrelated tripled video MUST NOT unlock bound-video triple
+  const strictSdk = {
+    async isSupport() { return true; },
+    async getAuthorRelation() { return { status: 'ok', data: { isFollowing: false, isAuthor: false } }; },
+    async getVideoUserActions(req) {
+      assert.deepEqual(req, { videos: [{ bvid: 'BV1ia1KzyEXy' }] });
+      return {
+        status: 'ok',
+        items: [{ aid: 117609609626997, bvid: 'BV1drWB6wEyr', status: 'ok', liked: true, coinCount: 2, favorited: true }],
+      };
+    },
+  };
+  const strictId = new ToyIdentity({
+    sdk: strictSdk,
+    storage: memoryStorage(),
+    window: { location: { href: 'https://www.bilibilitoy.com/toy/anytime-cs/index.html' } },
+    document: {},
+  });
+  const wrongVideoRes = await strictId.checkAuthorTriple();
+  assert.equal(wrongVideoRes.ok, false);
+  assert.equal(wrongVideoRes.tripled, false);
+  assert.equal(wrongVideoRes.status, 'video_not_found');
+
+  // 2. Unauthorized / unsupported statuses MUST fail cleanly instead of showing fake 0/3 progress
+  const unauthSdk = {
+    async isSupport() { return true; },
+    async getAuthorRelation() { return { status: 'unauthorized' }; },
+    async getVideoUserActions() { return { status: 'unsupported', items: [] }; },
+  };
+  const unauthId = new ToyIdentity({
+    sdk: unauthSdk,
+    storage: memoryStorage(),
+    window: { location: { href: 'https://www.bilibilitoy.com/toy/anytime-cs/index.html' } },
+    document: {},
+  });
+  const fUnauth = await unauthId.checkAuthorFollow();
+  assert.equal(fUnauth.ok, false);
+  assert.equal(fUnauth.followed, false);
+  assert.match(fUnauth.message, /登录/);
+  const tUnsup = await unauthId.checkAuthorTriple();
+  assert.equal(tUnsup.ok, false);
+  assert.equal(tUnsup.tripled, false);
+  assert.match(tUnsup.message, /B站 App/);
+
+  // 3. Verified Toy author (isAuthor: true) passes follow & triple despite cannot-follow/cannot-coin-self
+  const authorSdk = {
+    async isSupport() { return true; },
+    async getAuthorRelation() { return { status: 'ok', data: { isFollowing: false, isAuthor: true } }; },
+    async getVideoUserActions() {
+      return {
+        status: 'ok',
+        items: [{ aid: 117691784432598, bvid: 'BV1ia1KzyEXy', status: 'ok', liked: true, coinCount: 0, favorited: false }],
+      };
+    },
+  };
+  const authorId = new ToyIdentity({
+    sdk: authorSdk,
+    storage: memoryStorage(),
+    window: { location: { href: 'https://www.bilibilitoy.com/toy/anytime-cs/index.html' } },
+    document: {},
+  });
+  const af = await authorId.checkAuthorFollow();
+  assert.equal(af.ok, true);
+  assert.equal(af.followed, true);
+  assert.equal(af.isAuthor, true);
+  const at = await authorId.checkAuthorTriple();
+  assert.equal(at.ok, true);
+  assert.equal(at.tripled, true);
+  assert.equal(at.isAuthor, true);
 });

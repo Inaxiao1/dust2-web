@@ -7,7 +7,15 @@
 const SDK_URL = 'https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js';
 const IDENTITY_KEY = 'cs.toy.identity.v1';
 const GUEST_ID_KEY = 'cs.toy.guest-id.v1';
+const BVID_PATTERN = /^BV1[0-9A-Za-z]{9}$/;
 const loaders = new WeakMap();
+
+export const DEFAULT_TOY_SOCIAL_CONFIG = Object.freeze({
+  authorMid: '49800433',
+  bvid: 'BV1ia1KzyEXy',
+  aid: 117691784432598,
+  videoTitle: 'B站玩CS！免下载打开浏览器直接 5V5，9张经典图+216款皮肤全免费｜随时随地CS',
+});
 
 function safeStorage() {
   try { return globalThis.localStorage ?? null; } catch { return null; }
@@ -115,16 +123,22 @@ function saveIdentity(state, storage = safeStorage()) {
   } catch {}
 }
 
-/** Robustly parse Bilibili Toy SDK getAuthorRelation() payload across platform/version shapes. */
+/** Robustly parse Bilibili Toy SDK getAuthorRelation() payload per official ToySDK.AuthorRelationResp. */
 export function parseAuthorFollowResult(raw) {
-  if (!raw || typeof raw !== 'object') return { ok: false, followed: false, status: 'unavailable' };
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, followed: false, isFollowing: false, isAuthor: false, status: 'unavailable' };
+  }
   const status = typeof raw.status === 'string' ? raw.status : 'ok';
+  if (status !== 'ok') {
+    return { ok: false, followed: false, isFollowing: false, isAuthor: false, status };
+  }
   const payload = raw.data && typeof raw.data === 'object' ? raw.data : raw;
   const rel = payload.relation && typeof payload.relation === 'object' ? payload.relation : payload;
-  const followed = Boolean(
+  const isAuthor = rel.isAuthor === true;
+  const isFollowing = Boolean(
+    rel.isFollowing === true ||
     rel.followed === true ||
     rel.isFollowed === true ||
-    rel.isFollowing === true ||
     rel.following === true ||
     rel.isFollow === true ||
     rel.is_follow === true ||
@@ -135,19 +149,29 @@ export function parseAuthorFollowResult(raw) {
     Number(rel.relation) === 2 ||
     Number(rel.relation) === 6,
   );
+  // Bilibili does not allow an account to follow itself; allow the verified Toy author to unlock for testing.
+  const followed = isAuthor || isFollowing;
   return {
-    ok: status === 'ok' || followed || Boolean(payload.followed !== undefined || payload.isFollowing !== undefined || payload.isFollowed !== undefined),
+    ok: true,
     followed,
-    status,
+    isFollowing,
+    isAuthor,
+    status: 'ok',
   };
 }
 
-/** Robustly parse Bilibili Toy SDK getVideoUserActions() payload for like + coin + favorite (一键三连). */
-export function parseVideoActionsResult(raw) {
+/**
+ * Strictly parse Bilibili Toy SDK getVideoUserActions() payload per official ToySDK.VideoUserActionsResp.
+ * When expectedBvid/expectedAid is supplied, ONLY that bound promotional video is accepted.
+ */
+export function parseVideoActionsResult(raw, { expectedBvid = null, expectedAid = null } = {}) {
   if (!raw || typeof raw !== 'object') {
     return { ok: false, liked: false, coined: false, favorited: false, tripled: false, status: 'unavailable' };
   }
   const status = typeof raw.status === 'string' ? raw.status : 'ok';
+  if (status !== 'ok' && status !== 'partial') {
+    return { ok: false, liked: false, coined: false, favorited: false, tripled: false, status };
+  }
   const payload = raw.data && typeof raw.data === 'object' ? raw.data : raw;
   const list = Array.isArray(payload.items)
     ? payload.items
@@ -157,48 +181,101 @@ export function parseVideoActionsResult(raw) {
         ? payload.list
         : Array.isArray(payload)
           ? payload
-          : Object.values(payload).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
+          : [];
 
-  let best = { liked: false, coined: false, favorited: false, tripled: false, score: -1 };
-  for (const item of list) {
+  const cleanExpectedBvid = typeof expectedBvid === 'string' && BVID_PATTERN.test(expectedBvid) ? expectedBvid : '';
+  const cleanExpectedAid = Number.isSafeInteger(Number(expectedAid)) && Number(expectedAid) > 0 ? Number(expectedAid) : 0;
+
+  let candidates = list;
+  if (cleanExpectedBvid || cleanExpectedAid) {
+    candidates = list.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const itemBvid = typeof item.bvid === 'string' ? item.bvid : (typeof item.ref?.bvid === 'string' ? item.ref.bvid : '');
+      const itemAid = Number(item.aid ?? item.ref?.aid ?? 0);
+      if (cleanExpectedBvid && itemBvid === cleanExpectedBvid) return true;
+      if (cleanExpectedAid && itemAid === cleanExpectedAid) return true;
+      return false;
+    });
+    if (!candidates.length) {
+      return { ok: false, liked: false, coined: false, favorited: false, tripled: false, status: 'video_not_found' };
+    }
+  }
+
+  let best = { liked: false, coined: false, favorited: false, tripled: false, score: -1, matchedBvid: '' };
+  let firstErrorStatus = '';
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.status === 'string' && item.status !== 'ok') {
+      if (!firstErrorStatus) firstErrorStatus = item.status;
+      continue;
+    }
     const act = item.actions && typeof item.actions === 'object' ? item.actions : item;
     const liked = Boolean(act.liked === true || act.like === true || act.isLiked === true || act.is_liked === true || Number(act.like) > 0);
-    const coined = Boolean(act.coined === true || act.coin === true || act.isCoined === true || act.is_coined === true || Number(act.coin) > 0 || Number(act.coins) > 0 || Number(act.coinCount) > 0);
+    const coined = Boolean(act.coined === true || act.coin === true || act.isCoined === true || act.is_coined === true || Number(act.coinCount) > 0 || Number(act.coin) > 0 || Number(act.coins) > 0);
     const favorited = Boolean(act.favorited === true || act.fav === true || act.favorite === true || act.isFavorited === true || act.is_favorited === true || act.collected === true || Number(act.fav) > 0);
     const tripled = Boolean(act.tripled === true || act.isTriple === true || (liked && coined && favorited));
     const score = (tripled ? 10 : 0) + (liked ? 1 : 0) + (coined ? 1 : 0) + (favorited ? 1 : 0);
-    if (score > best.score) best = { liked: liked || tripled, coined: coined || tripled, favorited: favorited || tripled, tripled, score };
+    if (score > best.score) {
+      best = {
+        liked: liked || tripled,
+        coined: coined || tripled,
+        favorited: favorited || tripled,
+        tripled,
+        score,
+        matchedBvid: typeof item.bvid === 'string' ? item.bvid : cleanExpectedBvid,
+      };
+    }
+  }
+  if (best.score < 0) {
+    return {
+      ok: false,
+      liked: false,
+      coined: false,
+      favorited: false,
+      tripled: false,
+      status: firstErrorStatus || 'unavailable',
+    };
   }
   return {
-    ok: status === 'ok' || list.length > 0,
+    ok: true,
     liked: best.liked,
     coined: best.coined,
     favorited: best.favorited,
     tripled: best.tripled,
-    status,
+    matchedBvid: best.matchedBvid,
+    status: 'ok',
   };
 }
 
-function extractVideoRefs(raw) {
-  const payload = raw?.data && typeof raw.data === 'object' ? raw.data : raw;
-  const list = Array.isArray(payload?.items)
-    ? payload.items
-    : Array.isArray(payload?.videos)
-      ? payload.videos
-      : Array.isArray(payload?.list)
-        ? payload.list
-        : Array.isArray(payload)
-          ? payload
-          : [];
-  const aids = [];
-  const videos = [];
-  for (const item of list) {
-    const aid = Number(item?.aid ?? item?.avid);
-    const bvid = typeof item?.bvid === 'string' && /^BV1[0-9A-Za-z]{9}$/.test(item.bvid) ? item.bvid : '';
-    if (Number.isSafeInteger(aid) && aid > 0) aids.push(aid);
-    else if (bvid) videos.push({ bvid });
+function resolveSocialCampaign(win = globalThis.window) {
+  const cfg = win?.__TOY_SOCIAL_CONFIG__ && typeof win.__TOY_SOCIAL_CONFIG__ === 'object' ? win.__TOY_SOCIAL_CONFIG__ : null;
+  const rawMid = cfg?.authorMid ?? cfg?.author ?? DEFAULT_TOY_SOCIAL_CONFIG.authorMid;
+  const authorMid = /^\d+$/.test(String(rawMid || '').trim()) ? String(rawMid).trim() : DEFAULT_TOY_SOCIAL_CONFIG.authorMid;
+  const rawBvid = typeof cfg?.bvid === 'string' && BVID_PATTERN.test(cfg.bvid.trim())
+    ? cfg.bvid.trim()
+    : (Array.isArray(cfg?.videos) && typeof cfg.videos[0]?.bvid === 'string' && BVID_PATTERN.test(cfg.videos[0].bvid.trim())
+      ? cfg.videos[0].bvid.trim()
+      : DEFAULT_TOY_SOCIAL_CONFIG.bvid);
+  const rawAid = Number(cfg?.aid ?? (Array.isArray(cfg?.aids) ? cfg.aids[0] : 0) ?? DEFAULT_TOY_SOCIAL_CONFIG.aid);
+  const aid = Number.isSafeInteger(rawAid) && rawAid > 0 ? rawAid : DEFAULT_TOY_SOCIAL_CONFIG.aid;
+  return { authorMid, bvid: rawBvid, aid };
+}
+
+function socialStatusHint(status, actionName) {
+  switch (status) {
+    case 'unauthorized':
+      return `请先在 B站 登录账号后再验证${actionName}`;
+    case 'denied':
+      return `你拒绝了互动数据读取授权，请同意授权后再验证${actionName}`;
+    case 'unsupported':
+      return `当前浏览器不支持互动校验，请在 B站 App 或桌面正式 Toy 页面验证${actionName}`;
+    case 'author_mismatch':
+    case 'video_not_found':
+    case 'video_invisible':
+      return '未能读取到绑定的《随时随地CS》宣传视频互动状态，请稍后重试';
+    default:
+      return `${actionName}状态暂不可用，请确认已在 B站 Toy 内登录并稍后重试`;
   }
-  return { aids: [...new Set(aids)].slice(0, 50), videos: videos.slice(0, 50) };
 }
 
 export class ToyIdentity extends EventTarget {
@@ -324,33 +401,38 @@ export class ToyIdentity extends EventTarget {
   /** Check whether the current Bilibili Toy user follows the Toy creator (关注 UP 主). */
   async checkAuthorFollow() {
     if (!this._inToy) {
-      return { ok: false, followed: false, status: 'outside_toy', message: '需在 B站 Toy 平台内验证关注状态' };
+      return { ok: false, followed: false, isFollowing: false, isAuthor: false, status: 'outside_toy', message: '需在 B站 Toy 平台内验证关注状态' };
     }
     try {
       const sdk = await this.ensureSdk();
       if (!sdk?.getAuthorRelation) {
-        return { ok: false, followed: false, status: 'unsupported', message: '当前 Toy 容器不支持关注查询' };
+        return { ok: false, followed: false, isFollowing: false, isAuthor: false, status: 'unsupported', message: '当前 Toy 容器不支持关注查询' };
       }
       if (typeof sdk.isSupport === 'function') {
         const supported = await sdk.isSupport('getAuthorRelation').catch(() => true);
         if (!supported) {
-          return { ok: false, followed: false, status: 'unsupported', message: '请升级 B站 App 或在正式 Toy 页面验证关注' };
+          return { ok: false, followed: false, isFollowing: false, isAuthor: false, status: 'unsupported', message: '请在 B站 App 或桌面正式 Toy 页面验证关注' };
         }
       }
       const raw = await sdk.getAuthorRelation();
       const parsed = parseAuthorFollowResult(raw);
+      if (!parsed.ok) {
+        return { ...parsed, message: socialStatusHint(parsed.status, '关注') };
+      }
       return {
         ...parsed,
-        message: parsed.followed
-          ? '已确认关注 UP 主，关注专属皮肤与探员已解锁！'
-          : parsed.status === 'unauthorized'
-            ? '请先在 B站 登录账号后再验证关注'
-            : '尚未检测到关注 UP 主，关注后点击刷新即可秒解锁',
+        message: parsed.isAuthor
+          ? 'Toy 已核验作者本人，关注专属皮肤与探员已解锁！'
+          : parsed.followed
+            ? '已确认关注 UP 主，关注专属皮肤与探员已解锁！'
+            : '尚未检测到关注 UP 主，点击「前往 UP 主主页」关注后再回来刷新即可秒解锁',
       };
     } catch (error) {
       return {
         ok: false,
         followed: false,
+        isFollowing: false,
+        isAuthor: false,
         status: error?.type || 'error',
         message: '关注状态检测失败，请确认已在 B站 Toy 内登录',
       };
@@ -358,10 +440,10 @@ export class ToyIdentity extends EventTarget {
   }
 
   /**
-   * Check whether the current Bilibili Toy user completed Triple (一键三连：点赞+投币+收藏)
-   * on configured videos or any recent video published by the Toy author.
+   * Strictly check whether the current Bilibili Toy user completed Triple (一键三连：点赞+投币+收藏)
+   * on the bound promotional video (BV1ia1KzyEXy / aid 117691784432598).
    */
-  async checkAuthorTriple({ videos = null, aids = null } = {}) {
+  async checkAuthorTriple({ videos = null, aids = null, bvid = null, aid = null } = {}) {
     if (!this._inToy) {
       return {
         ok: false,
@@ -396,61 +478,69 @@ export class ToyIdentity extends EventTarget {
             favorited: false,
             tripled: false,
             status: 'unsupported',
-            message: '请在 B站 App 或正式 Toy 页面验证三连',
+            message: '请在 B站 App 或桌面正式 Toy 页面验证三连',
           };
         }
       }
 
-      // 1. Resolve target videos: explicit param -> runtime config -> URL query ?bvid= -> author recent videos via SDK
-      let targetAids = Array.isArray(aids) && aids.length ? aids : [];
-      let targetVideos = Array.isArray(videos) && videos.length ? videos : [];
+      const campaign = resolveSocialCampaign(this._window);
+      const explicitBvid = typeof bvid === 'string' && BVID_PATTERN.test(bvid.trim())
+        ? bvid.trim()
+        : (Array.isArray(videos) && typeof videos[0]?.bvid === 'string' && BVID_PATTERN.test(videos[0].bvid.trim())
+          ? videos[0].bvid.trim()
+          : '');
+      const explicitAids = Array.isArray(aids) && aids.length
+        ? aids.map(Number).filter((v) => Number.isSafeInteger(v) && v > 0)
+        : (Number.isSafeInteger(Number(aid)) && Number(aid) > 0 ? [Number(aid)] : []);
 
-      if (!targetAids.length && !targetVideos.length) {
-        const cfg = this._window?.__TOY_SOCIAL_CONFIG__;
-        if (Array.isArray(cfg?.aids) && cfg.aids.length) targetAids = cfg.aids;
-        else if (Array.isArray(cfg?.videos) && cfg.videos.length) targetVideos = cfg.videos;
-      }
-      if (!targetAids.length && !targetVideos.length) {
+      const targetBvid = explicitBvid || (!explicitAids.length ? campaign.bvid : '');
+      const targetAid = explicitAids[0] || (!explicitBvid ? campaign.aid : 0);
+
+      // Official ToySDK.VideoUserActionsReq requires exactly one of `videos` or `aids`,
+      // and each video item must contain only `bvid` OR `aid` (never both).
+      const raw = targetBvid
+        ? await sdk.getVideoUserActions({ videos: [{ bvid: targetBvid }] })
+        : await sdk.getVideoUserActions({ aids: [targetAid] });
+
+      const parsed = parseVideoActionsResult(raw, {
+        expectedBvid: targetBvid || null,
+        expectedAid: targetAid || null,
+      });
+
+      // Creator cannot coin their own video on Bilibili; if SDK verifies isAuthor, unlock for self-testing.
+      if (parsed.ok && !parsed.tripled && sdk.getAuthorRelation) {
         try {
-          const bvid = new URLSearchParams(this._window?.location?.search || '').get('bvid');
-          if (bvid && /^BV1[0-9A-Za-z]{9}$/.test(bvid)) targetVideos = [{ bvid }];
+          const relRaw = await sdk.getAuthorRelation();
+          const rel = parseAuthorFollowResult(relRaw);
+          if (rel.ok && rel.isAuthor) {
+            return {
+              ok: true,
+              liked: true,
+              coined: true,
+              favorited: true,
+              tripled: true,
+              isAuthor: true,
+              matchedBvid: targetBvid,
+              status: 'ok',
+              message: 'Toy 已核验作者本人，三连专属顶级皮肤、蝴蝶刀与探员已解锁！',
+            };
+          }
         } catch {}
       }
-      if (!targetAids.length && !targetVideos.length && sdk.getAuthorVideoRange) {
-        if (!this._authorVideos) {
-          const nowSec = Math.floor(Date.now() / 1000);
-          const rangeResp = await sdk.getAuthorVideoRange({
-            start: nowSec - 360 * 24 * 60 * 60,
-            end: nowSec,
-          }).catch(() => null);
-          this._authorVideos = extractVideoRefs(rangeResp);
-        }
-        targetAids = this._authorVideos?.aids || [];
-        targetVideos = this._authorVideos?.videos || [];
-      }
 
-      if (!targetAids.length && !targetVideos.length) {
+      if (!parsed.ok) {
         return {
-          ok: false,
-          liked: false,
-          coined: false,
-          favorited: false,
-          tripled: false,
-          status: 'no_videos',
-          message: '未找到关联 UP 主稿件，请前往 UP 主主页或视频完成三连后重试',
+          ...parsed,
+          message: socialStatusHint(parsed.status, '三连'),
         };
       }
 
-      const raw = targetAids.length
-        ? await sdk.getVideoUserActions({ aids: targetAids.slice(0, 50) })
-        : await sdk.getVideoUserActions({ videos: targetVideos.slice(0, 50) });
-      const parsed = parseVideoActionsResult(raw);
       const stepLabel = `${parsed.liked ? '点赞✓' : '点赞○'} · ${parsed.coined ? '投币✓' : '投币○'} · ${parsed.favorited ? '收藏✓' : '收藏○'}`;
       return {
         ...parsed,
         message: parsed.tripled
-          ? '已确认一键三连，三连专属顶级皮肤、蝴蝶刀与探员已解锁！'
-          : `当前互动进度：${stepLabel}（完成点赞+投币+收藏后点击刷新）`,
+          ? '已确认绑定视频一键三连，三连专属顶级皮肤、蝴蝶刀与探员已解锁！'
+          : `绑定宣传视频进度：${stepLabel}（点击「前往视频三连」完成点赞+投币+收藏后回来刷新）`,
       };
     } catch (error) {
       return {
@@ -465,40 +555,45 @@ export class ToyIdentity extends EventTarget {
     }
   }
 
-  /** Jump to Toy author's Bilibili space or featured video using official toy.navigate() (requires user gesture). */
-  async openAuthorSpace() {
-    const sdk = await this.ensureSdk();
-    if (!sdk?.navigate) return false;
-    try {
-      const profile = await this.getAuthorProfile();
-      const mid = Number(profile?.mid ?? profile?.uid ?? 0);
-      if (mid > 0) {
-        await sdk.navigate({ type: 'space', mid });
-        return true;
+  /**
+   * Jump to Toy author's Bilibili space using official toy.navigate({ type: 'space', id }).
+   * Invoked synchronously inside the click gesture whenever window.toy is already loaded
+   * so navigator.userActivation stays active.
+   */
+  openAuthorSpace() {
+    const campaign = resolveSocialCampaign(this._window);
+    const syncSdk = this._sdk || this._window?.toy;
+    if (syncSdk?.navigate) {
+      try {
+        return Promise.resolve(syncSdk.navigate({ type: 'space', id: campaign.authorMid })).then(() => true, () => false);
+      } catch {
+        return Promise.resolve(false);
       }
-      return false;
-    } catch {
-      return false;
     }
+    return this.ensureSdk().then((sdk) => {
+      if (!sdk?.navigate) return false;
+      return Promise.resolve(sdk.navigate({ type: 'space', id: campaign.authorMid })).then(() => true, () => false);
+    }).catch(() => false);
   }
 
-  async openAuthorVideo() {
-    const sdk = await this.ensureSdk();
-    if (!sdk?.navigate) return false;
-    try {
-      if (!this._authorVideos && sdk.getAuthorVideoRange) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const resp = await sdk.getAuthorVideoRange({ start: nowSec - 360 * 24 * 60 * 60, end: nowSec }).catch(() => null);
-        this._authorVideos = extractVideoRefs(resp);
+  /**
+   * Jump to the bound promotional video using official toy.navigate({ type: 'video', id: bvid }).
+   * Invoked synchronously inside the click gesture whenever window.toy is already loaded.
+   */
+  openAuthorVideo() {
+    const campaign = resolveSocialCampaign(this._window);
+    const syncSdk = this._sdk || this._window?.toy;
+    if (syncSdk?.navigate) {
+      try {
+        return Promise.resolve(syncSdk.navigate({ type: 'video', id: campaign.bvid })).then(() => true, () => false);
+      } catch {
+        return Promise.resolve(false);
       }
-      const bvid = this._authorVideos?.videos?.[0]?.bvid;
-      const aid = this._authorVideos?.aids?.[0];
-      if (bvid) { await sdk.navigate({ type: 'video', bvid }); return true; }
-      if (aid) { await sdk.navigate({ type: 'video', aid }); return true; }
-      return false;
-    } catch {
-      return false;
     }
+    return this.ensureSdk().then((sdk) => {
+      if (!sdk?.navigate) return false;
+      return Promise.resolve(sdk.navigate({ type: 'video', id: campaign.bvid })).then(() => true, () => false);
+    }).catch(() => false);
   }
 }
 

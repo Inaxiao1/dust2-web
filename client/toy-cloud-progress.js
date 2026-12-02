@@ -529,15 +529,19 @@ export class ToyProgressStore extends EventTarget {
     return { ...result, unlocked: { skins: [], agents: [] } };
   }
 
-  /** Verify Bilibili Toy Triple (一键三连), unlock triple rewards, and flush to cloud. */
+  /** Verify Bilibili Toy Triple (一键三连 on bound video), unlock triple rewards, and flush to cloud. */
   async verifyToyTriple(options = {}) {
     const result = await this.identity.checkAuthorTriple(options);
-    if (result.ok || result.liked || result.coined || result.favorited || result.tripled) {
+    if (result.ok) {
       const unlocked = this._applyProgressMutation((p) => {
-        p.social.liked = p.social.liked || Boolean(result.liked || result.tripled);
-        p.social.coined = p.social.coined || Boolean(result.coined || result.tripled);
-        p.social.favorited = p.social.favorited || Boolean(result.favorited || result.tripled);
-        p.social.tripled = p.social.tripled || Boolean(result.tripled || (p.social.liked && p.social.coined && p.social.favorited));
+        const nextLiked = Boolean(result.liked || result.tripled);
+        const nextCoined = Boolean(result.coined || result.tripled);
+        const nextFavorited = Boolean(result.favorited || result.tripled);
+        const completed = Boolean(result.tripled || (nextLiked && nextCoined && nextFavorited));
+        p.social.tripled = p.social.tripled || completed;
+        p.social.liked = p.social.tripled || nextLiked;
+        p.social.coined = p.social.tripled || nextCoined;
+        p.social.favorited = p.social.tripled || nextFavorited;
         p.social.checkedAt = this._now();
       }, { flush: Boolean(result.tripled), forceFlush: Boolean(result.tripled) });
       return { ...result, unlocked };

@@ -190,14 +190,20 @@ export class ProgressionMenu {
       if (r.status === 'rate-limited' || r.status === 'skipped-cooldown') return '云存档请求限流冷却中（307044），请稍后再试。';
       return r.message || this.store.cloudState.message;
     });
-    modal.querySelector('[data-go-follow]').onclick = () => this.runAction(async () => {
-      const ok = await this.store.identity.openAuthorSpace();
-      return ok ? '已打开 UP 主主页，关注完成后点击「验证关注并解锁」即可！' : '请在 B站 Toy 页面上方或视频页点击关注 UP 主，完成后点「验证关注并解锁」。';
-    });
-    modal.querySelector('[data-go-video]').onclick = () => this.runAction(async () => {
-      const ok = await this.store.identity.openAuthorVideo();
-      return ok ? '已打开关联视频，完成点赞+投币+收藏后点击「验证三连并解锁」！' : '请前往 B站 UP 主关联视频完成点赞+投币+收藏，完成后点击「验证三连并解锁」。';
-    });
+    modal.querySelector('[data-go-follow]').onclick = () => {
+      const navPromise = this.store.identity.openAuthorSpace();
+      return this.runAction(async () => {
+        const ok = await navPromise;
+        return ok ? '已打开 UP 主主页，关注完成后点击「验证关注并领取」即可！' : '请在 B站 Toy 页面上方或视频页点击关注 UP 主，完成后点「验证关注并领取」。';
+      });
+    };
+    modal.querySelector('[data-go-video]').onclick = () => {
+      const navPromise = this.store.identity.openAuthorVideo();
+      return this.runAction(async () => {
+        const ok = await navPromise;
+        return ok ? '已打开《随时随地CS》宣传视频，完成点赞+投币+收藏后回来点击「验证三连并领取」！' : '请前往《随时随地CS》B站宣传视频完成点赞+投币+收藏，完成后点击「验证三连并领取」。';
+      });
+    };
     modal.querySelector('[data-check-follow]').onclick = () => this.runAction(async () => {
       const res = await this.store.verifyToyFollow();
       return res.message;
