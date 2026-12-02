@@ -47,12 +47,17 @@ export class SkinMenu{
     modal.innerHTML=`<section class="skin-card"><header><div><span class="eyebrow">INVENTORY // 成长与 Toy 解锁</span><h2>皮肤库</h2></div><div class="skin-tabs"><button data-open-loadout>装备携带</button><button class="selected" aria-current="page">皮肤库</button>${onProgression?'<button data-open-progression>成长任务</button>':''}</div><button id="close-skins">返回 ×</button></header><div class="skin-growth-bar"><div class="skin-growth-info" data-skin-growth-info></div><div class="skin-growth-actions"><button type="button" class="skin-social-btn" data-skin-verify-follow>关注解锁</button><button type="button" class="skin-social-btn skin-social-gold" data-skin-verify-triple>三连解锁</button></div></div><div class="skin-toolbar"><input type="search" placeholder="搜索武器或皮肤" aria-label="搜索皮肤"><select aria-label="武器分类" data-skin-category><option value="all">全部分类</option><option value="pistols">手枪</option><option value="mid">中级</option><option value="rifles">步枪</option><option value="melee">近战武器</option></select><select aria-label="皮肤筛选" data-skin-availability><option value="all">全部皮肤</option><option value="unlocked">已解锁</option><option value="vanilla">原厂基础</option><option value="growth">成长任务</option><option value="toy_follow">关注解锁</option><option value="toy_triple">三连解锁</option><option value="equipped">已装备</option><option value="saved">已下载</option></select><span class="skin-count"></span></div><div class="skin-body"><nav aria-label="武器筛选"><button data-skin-weapon="all">全部武器</button>${Object.keys(DEFAULT_SKINS).map(id=>`<button data-skin-weapon="${id}">${id==='knife'?'近战匕首':getWeapon(id).name}</button>`).join('')}</nav><div class="skin-results"><div class="glove-label">开局仅配备原厂武器与默认匕首 · 使用对应武器击杀解锁专属涂装，累计生涯战绩解锁匕首，或通过 B站 Toy 关注与三连免费领取</div><div id="skin-grid" class="skin-grid"></div></div></div><footer><span>选择已解锁涂装按需下载并装备 · <a class="full-skin-list" href="${imageAssetURL('assets/weapons/cs2-skins/library/index.html')}" target="_blank" rel="noopener">完整清单 ↗</a></span><div class="skin-status" role="status"></div></footer></section>`;
     document.body.append(modal);this.element=modal;
     this.grid=modal.querySelector('#skin-grid');
+    this.results=modal.querySelector('.skin-results');
     this.more=document.createElement('button');this.more.type='button';this.more.dataset.moreSkins='';this.more.textContent='显示更多皮肤';this.more.hidden=true;
     this.grid.after(this.more);
     const showMore=()=>{if(!this.element.hidden&&!this.more.hidden){this.limit+=pageSize;this.render();}};
     this.more.onclick=showMore;
+    this.results.addEventListener('scroll',()=>{
+      if(this.element.hidden||this.more.hidden)return;
+      if(this.results.scrollTop+this.results.clientHeight>=this.results.scrollHeight-180)showMore();
+    },{passive:true});
     if(typeof IntersectionObserver==='function'){
-      this.pages=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))showMore();},{root:modal.querySelector('.skin-results'),rootMargin:'80px'});
+      this.pages=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))showMore();},{root:this.results,rootMargin:'80px'});
     }
     modal.querySelector('#close-skins').onclick=()=>this.close();
     modal.querySelector('[data-open-loadout]').onclick=()=>{this.close();onLoadout();};

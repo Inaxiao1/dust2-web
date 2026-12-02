@@ -1,4 +1,4 @@
-import {mountRoomDirectory, directoryJoinPath} from './room-directory.js';
+import {mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
 import {ToyIdentity} from './toy-identity.js';
 import {fetchGameApi} from './origin-failover.js';
 
@@ -701,7 +701,8 @@ function renderQuickJoinUI(rec) {
     const targetTag = Number.isInteger(r.winTarget) && r.winTarget > 0
       ? (r.mode === 'deathmatch' ? ` · ${r.winTarget}杀` : ` · ${r.winTarget}胜`)
       : '';
-    const nodeTag = r.nodeLabel ? `${r.nodeLabel} · ` : '';
+    const regionLabel = formatBroadRegion(r.nodeLabel, r.nodeId);
+    const nodeTag = regionLabel ? `${regionLabel} · ` : '';
     title.textContent = `快速加入 · ${mapLabel}`;
     hint.textContent = `${nodeTag}${modeLabel}${targetTag} · ${r.humans}/${r.capacity} 真人 · 满员自动换房`;
   } else {
@@ -710,7 +711,8 @@ function renderQuickJoinUI(rec) {
     const modeKey = rec.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
     const modeLabel = modeLabels[modeKey] || '竞技爆破';
     const opt = targetOptionFor(modeKey, rec.winTarget || QUICK_JOIN_TARGETS[modeKey]);
-    const nodeTag = rec.nodeLabel ? `${rec.nodeLabel} · ` : '';
+    const regionLabel = formatBroadRegion(rec.nodeLabel, rec.nodeId);
+    const nodeTag = regionLabel ? `${regionLabel} · ` : '';
     title.textContent = `快速开战 · ${mapLabel}`;
     hint.textContent = `${nodeTag}秒开「${modeLabel} · ${opt.label}」新战局 · ${opt.sub}`;
   }

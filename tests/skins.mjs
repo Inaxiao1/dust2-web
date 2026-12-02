@@ -108,3 +108,13 @@ test('default Hedge Maze gloves preserve original skinning and honest Factory Ne
   assert.ok(json.materials.filter(m=>m.extras?.paintkit===10038).every(m=>m.extras.wear===.06));
   assert.ok(json.images.every(i=>i.bufferView!==undefined&&!i.uri));
 });
+
+test('skin library CSS and JS keep mobile results touch-scrollable without pill toolbar overflow',()=>{
+  const css=fs.readFileSync(new URL('../client/skins.css',import.meta.url),'utf8');
+  const js=fs.readFileSync(new URL('../client/skin-menu.js',import.meta.url),'utf8');
+  assert.match(css,/\.skin-body\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s);
+  assert.match(css,/\.skin-results\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto[^}]*-webkit-overflow-scrolling:\s*touch[^}]*touch-action:\s*pan-y/s);
+  assert.match(css,/\.skin-item\s*\{[^}]*touch-action:\s*pan-y/s);
+  assert.match(css,/\.skin-toolbar\s+\.tac-pills\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*auto/s);
+  assert.match(js,/this\.results\.addEventListener\('scroll'/);
+});

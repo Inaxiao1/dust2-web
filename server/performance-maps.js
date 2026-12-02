@@ -23,6 +23,7 @@ import {createMailStore} from './mail-store.js';
 import {createBanStore, formatBanRemaining} from './ban-store.js';
 import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
 import {rankQuickJoinCandidates, parseExcludeRooms} from '../shared/quick-join-rank.js';
+import {formatBroadRegion} from '../scripts/maps/mode-ui/room-directory.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root=path.resolve(process.env.PERF_MAP_ROOT || path.join(repo,'artifacts/performance-maps/maps-v1'));
@@ -345,7 +346,7 @@ function localNodeSnapshot(){
   const hardFull=runtimeLocal.hardMaxHumans>0&&humans>=runtimeLocal.hardMaxHumans;
   return {
     id:nodeId,
-    label:runtimeLocal.label||nodeId,
+    label:formatBroadRegion(runtimeLocal.label,nodeId),
     local:true,
     enabled:runtimeLocal.enabled,
     acceptNewRooms:runtimeLocal.acceptNewRooms,
@@ -379,7 +380,7 @@ function peerNodeSnapshot(peer){
   const hardFull=Boolean(peer.hardFull||(effHardMaxHumans>0&&peer.humans>=effHardMaxHumans));
   return {
     id:peer.id,
-    label:peer.label,
+    label:formatBroadRegion(peer.label,peer.id),
     local:false,
     enabled,
     acceptNewRooms:peer.cfgAcceptNewRooms!==false&&peer.remoteAcceptNewRooms!==false,

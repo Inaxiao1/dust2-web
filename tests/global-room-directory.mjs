@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directoryJoinPath, consumeDirectoryJoin, mountRoomDirectory} from '../scripts/maps/mode-ui/room-directory.js';
+import {directoryJoinPath, consumeDirectoryJoin, formatBroadRegion, mountRoomDirectory} from '../scripts/maps/mode-ui/room-directory.js';
 
-const room = {mapId:'de_mirage', mapNameZh:'荒漠迷城', code:'ABCD', mode:'deathmatch',
-  humans:1, bots:9, players:['<img onerror=alert(1)>'], joinable:true, capacity:10, qualityAvailable:true};
+const room = {mapId:'de_mirage', mapNameZh:'荒漠迷城', code:'ABCD', mode:'deathmatch', winTarget:40, remainingSeconds:660,
+  humans:1, bots:9, players:['<img onerror=alert(1)>'], nodeLabel:'昆明三区', joinable:true, capacity:10, qualityAvailable:true};
 
 test('cross-map links preserve the graphics preference and only start the chosen existing room once', () => {
   for (const [graphics, qualityAvailable, prefix] of [
@@ -54,34 +54,75 @@ function browser(t) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test('all human rooms show map, mode, names, replaceable bot seats and map-specific joins', async t => {
+test('formatBroadRegion normalizes specific cities into broad regions without leaking city names', () => {
+  assert.equal(formatBroadRegion('襄阳一区', 'xiangyang32'), '华中');
+  assert.equal(formatBroadRegion('襄阳二区', 'xiangyang84'), '华中');
+  assert.equal(formatBroadRegion('华中二区', 'node2'), '华中');
+  assert.equal(formatBroadRegion('昆明三区', 'kunming'), '西南');
+  assert.equal(formatBroadRegion('宁波二区', 'ningbo'), '华东');
+  assert.equal(formatBroadRegion('深圳节点', 'sz1'), '华南');
+  assert.equal(formatBroadRegion('北京BGP', 'bj1'), '华北');
+  assert.equal(formatBroadRegion('', 'xiangyang32'), '华中');
+  assert.equal(formatBroadRegion('', 'primary'), '');
+  assert.equal(formatBroadRegion(undefined, ''), '');
+  assert.equal(formatBroadRegion('某小城机房', 'node9'), '国服');
+});
+
+test('room cards show identity, targets, remaining time, counts and broad region without exposing player names or cities', async t => {
   const {section, requests} = browser(t);
   let graphics = 'quality';
   const directory = mountRoomDirectory(section, {graphics:() => graphics,
     lastSession:() => ({mapId:'de_nuke', room:room.code})});
   assert.equal(requests[0].path, '/perf/rooms.json');
   assert.equal(requests[0].options.cache, 'no-store');
-  requests[0].respond({rooms:[
-    room, {...room, mapId:'de_nuke', mapNameZh:'核子危机', qualityAvailable:false},
-    {...room, code:'FULL', humans:5, capacity:5, bots:5, joinable:false},
+  const rooms = [
+    room,
+    {...room, mapId:'de_nuke', mapNameZh:'核子危机', mode:'defuse', winTarget:8, remainingSeconds:0, qualityAvailable:false, players:undefined, nodeId:'primary', nodeLabel:undefined, locked:true},
+    {...room, code:'FULL', humans:5, capacity:5, bots:5, nodeId:'xiangyang32', nodeLabel:'襄阳一区', joinable:false},
     {...room, code:'DONE', humans:1, capacity:10, bots:9, joinable:false, phase:'matchEnded'},
     {...room, humans:0},
-  ]});
+  ];
+  requests[0].respond({rooms});
   await flush();
   const [, status, list] = section.children;
   assert.equal(status.textContent, '3 个房间 · 7 名玩家在线');
-  const [mirage,nuke,full] = list.children;
-  assert.match(mirage.children[0].children[0].textContent, /荒漠迷城 · 团队死斗/);
-  assert.match(mirage.children[0].children[1].textContent, /9 名人机 · 可加入 9 人/);
-  assert.equal(mirage.children[0].children[2].textContent, '在线玩家　' + room.players[0]);
-  assert.match(mirage.children[1].href, /^\/perf\/quality\//);
-  assert.equal(nuke.children[1].textContent, '重新加入 · 高帧率');
-  assert.match(nuke.children[1].href, /^\/perf\/play\/de_nuke\//);
-  assert.equal(full.children[1].tag, 'span');
-  assert.equal(full.children[1].textContent, '已满员');
+  const [mirage, nuke, full] = list.children;
+  const [header, stats, footer] = mirage.children;
+  assert.equal(header.children[0].children[0].textContent, '荒漠迷城');
+  assert.equal(header.children[0].children[1].children[0].textContent, '团队死斗 · 40杀');
+  assert.equal(header.children[1].className, 'directory-code');
+  assert.deepEqual(header.children[1].children.map(el => el.textContent), ['房间号', 'ABCD']);
+  assert.deepEqual(
+    stats.children.map(stat => stat.children.map(el => el.textContent)),
+    [['玩家', '1 / 10'], ['人机', '9'], ['剩余', '11 分钟']],
+  );
+  assert.deepEqual(footer.children[0].children.map(el => el.textContent), ['服务器区域', '西南']);
+  const mirageDump = JSON.stringify(mirage.children);
+  assert.ok(!mirageDump.includes(room.players[0]));
+  assert.ok(!mirageDump.includes('昆明'));
+  assert.match(footer.children[1].href, /^\/perf\/quality\//);
+
+  assert.equal(nuke.children[0].children[0].children[1].children[0].textContent, '竞技爆破 · 8胜');
+  assert.deepEqual(
+    nuke.children[1].children.map(stat => stat.children.map(el => el.textContent)),
+    [['玩家', '1 / 10'], ['人机', '9']],
+  );
+  assert.equal(nuke.children[2].children[0].children[1].textContent, '未标注');
+  assert.equal(nuke.children[2].children[1].textContent, '重新加入 · 高帧率');
+  assert.match(nuke.children[2].children[1].href, /^\/perf\/play\/de_nuke\//);
+
+  assert.equal(full.children[2].children[0].children[1].textContent, '华中');
+  assert.ok(!JSON.stringify(full.children).includes('襄阳'));
+  assert.equal(full.children[2].children[1].tag, 'span');
+  assert.equal(full.children[2].children[1].textContent, '已满员');
+
+  directory.refresh();
+  requests[1].respond({rooms:[{...room, players:['重命名']}, ...rooms.slice(1)]});
+  await flush();
+  assert.equal(list.children[0], mirage);
   graphics = 'performance';
   directory.render();
-  assert.match(list.children[0].children[1].href, /^\/perf\/play\//);
+  assert.match(list.children[0].children[2].children[1].href, /^\/perf\/play\//);
   directory.dispose();
 });
 

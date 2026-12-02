@@ -2,14 +2,11 @@
   color: var(--portal-ink, #eff2ed);
   min-width: 0;
 }
-.room-directory .directory-heading,
-.room-directory .directory-room {
+.room-directory .directory-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-.room-directory .directory-heading {
   padding-bottom: 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
@@ -67,10 +64,14 @@
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 .room-directory .directory-room {
-  padding: 12px 13px;
+  display: grid;
+  flex: none;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 11px;
   border: 1px solid var(--portal-line, rgba(255, 255, 255, 0.14));
   border-left: 2px solid var(--portal-blue, #85bfd9);
-  background: rgba(29, 43, 50, 0.86);
+  background: var(--portal-card, #1d2b32);
   transition: border-color 0.15s, background 0.15s;
 }
 .room-directory .directory-room.is-locked {
@@ -80,29 +81,64 @@
   border-color: var(--portal-gold, #e3bd6b);
   background: rgba(37, 54, 63, 0.96);
 }
-.room-directory .directory-details {
+.room-directory .directory-card-header {
   display: grid;
-  min-width: 0;
-  gap: 3px;
-  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
 }
-.room-directory .directory-details h3 {
+.room-directory .directory-match {
+  min-width: 0;
+}
+.room-directory .directory-match h3 {
   margin: 0;
   color: var(--portal-ink, #eff2ed);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.3;
   font-weight: 650;
-  display: inline-flex;
+  overflow-wrap: anywhere;
+}
+.room-directory .directory-mode {
+  display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  margin-top: 2px;
+  color: var(--portal-muted, #aabac0);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.room-directory .directory-code {
+  display: grid;
+  justify-items: end;
+  gap: 1px;
+  padding: 3px 7px;
+  border: 1px solid rgba(133, 191, 217, 0.38);
+  background: #13232b;
+  color: var(--portal-blue-hover, #a8d7ec);
+  line-height: 1.15;
+}
+.room-directory .directory-code span {
+  font-size: 11px;
+  color: #bdcfd7;
+}
+.room-directory .directory-code strong {
+  font-size: 14.5px;
+  font-family: Bahnschrift, 'Microsoft YaHei', sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+.room-directory .is-locked .directory-code {
+  border-color: rgba(227, 189, 107, 0.55);
+  color: #f6df9e;
 }
 .room-directory .room-lock-badge {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 700;
   color: #f6df9e;
   background: rgba(227, 189, 107, 0.15);
@@ -114,19 +150,67 @@
   height: 10px;
   flex: none;
 }
-.room-directory .directory-meta,
-.room-directory .directory-players {
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--portal-muted, #aabac0);
+.room-directory .directory-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin: 0;
 }
-.room-directory .directory-players { color: #d9e4e8; }
+.room-directory .directory-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.room-directory .directory-stat dt,
+.room-directory .directory-region span {
+  color: var(--portal-muted, #aabac0);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.room-directory .directory-stat dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.room-directory .directory-stat-humans dd {
+  color: var(--portal-blue-hover, #a8d7ec);
+}
+.room-directory .directory-stat-time dd {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #e6cf98;
+}
+.room-directory .directory-card-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(54%);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--portal-line, rgba(255, 255, 255, 0.14));
+}
+.room-directory .directory-region {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+  line-height: 1.35;
+}
+.room-directory .directory-region strong {
+  color: var(--portal-ink, #eff2ed);
+  font-size: 13px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
 .room-directory .directory-join {
-  padding: 0 13px;
+  padding: 4px 12px;
   min-height: 34px;
   border-radius: 0;
-  flex: none;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--portal-muted, #aabac0);
   background: var(--portal-btn, #22323a);
   border: 1px solid var(--portal-line, rgba(255, 255, 255, 0.16));
@@ -134,7 +218,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 .room-directory a.directory-join {
   background: linear-gradient(135deg, #ecc97b 0%, #d9ae52 100%);
@@ -159,12 +244,8 @@
   .room-directory .directory-heading h2 { font-size: 13.5px; }
   .room-directory .directory-refresh { min-height: 26px; padding: 0 9px; font-size: 11px; }
   .room-directory .directory-status { margin: 6px 0 8px; font-size: 11px; }
-  .room-directory .directory-room { padding: 9px 10px; gap: 8px; }
-  .room-directory .directory-details h3 { font-size: 12.5px; }
-  .room-directory .directory-meta,
-  .room-directory .directory-players { font-size: 10.5px; }
-  .room-directory .directory-join { min-height: 30px; padding: 0 10px; font-size: 11.5px; }
-}
-@media (max-width: 400px) {
-  .room-directory .directory-room { align-items: center; }
+  .room-directory .directory-room { padding: 8px 10px; gap: 6px; }
+  .room-directory .directory-match h3 { font-size: 14.5px; }
+  .room-directory .directory-stats { gap: 4px 11px; }
+  .room-directory .directory-join { min-height: 32px; padding: 4px 10px; font-size: 12px; }
 }

@@ -4,6 +4,32 @@ const roomCode = /^[A-Z0-9]{4,12}$/;
 const mapId = /^de_[a-z0-9_]+$/;
 const modeLabels = {defuse:'竞技爆破', deathmatch:'团队死斗'};
 
+const BROAD_REGION_RULES = [
+  ['华中', /华中|襄阳|十堰|武汉|宜昌|荆州|黄石|孝感|湖北|郑州|洛阳|开封|河南|长沙|株洲|湘潭|衡阳|湖南|南昌|赣州|江西|xiangyang|shiyan|wuhan|hubei|zhengzhou|henan|changsha|hunan|nanchang|jiangxi|huazhong|\bwh\b|\bxy\b/i],
+  ['华南', /华南|广州|深圳|佛山|东莞|珠海|中山|惠州|汕头|湛江|广东|南宁|柳州|桂林|广西|海口|三亚|海南|guangzhou|shenzhen|foshan|dongguan|zhuhai|guangdong|nanning|guangxi|haikou|hainan|huanan|\bgz\b|\bsz\b/i],
+  ['华东', /华东|上海|杭州|宁波|温州|嘉兴|绍兴|金华|台州|浙江|南京|苏州|无锡|常州|扬州|徐州|南通|江苏|合肥|芜湖|安徽|福州|厦门|泉州|福建|济南|青岛|烟台|威海|山东|shanghai|hangzhou|ningbo|wenzhou|zhejiang|nanjing|suzhou|wuxi|jiangsu|hefei|anhui|fuzhou|xiamen|quanzhou|fujian|jinan|qingdao|shandong|huadong|\bsh\b|\bhz\b|\bnb\b/i],
+  ['华北', /华北|北京|天津|石家庄|唐山|保定|廊坊|张家口|秦皇岛|河北|太原|大同|山西|呼和浩特|包头|乌兰察布|内蒙|beijing|tianjin|shijiazhuang|hebei|taiyuan|shanxi|neimeng|huabei|\bbj\b|\btj\b/i],
+  ['西南', /西南|昆明|大理|曲靖|云南|成都|绵阳|德阳|四川|重庆|贵阳|遵义|贵州|拉萨|西藏|kunming|yunnan|chengdu|sichuan|chongqing|guiyang|guizhou|lhasa|tibet|xinan|\bkm\b|\bcd\b|\bcq\b/i],
+  ['西北', /西北|西安|咸阳|宝鸡|陕西|兰州|甘肃|银川|宁夏|西宁|青海|乌鲁木齐|新疆|xi'?an|shaanxi|lanzhou|gansu|yinchuan|ningxia|xining|qinghai|urumqi|xinjiang|xibei/i],
+  ['东北', /东北|沈阳|大连|鞍山|辽宁|长春|吉林|哈尔滨|大庆|黑龙江|shenyang|dalian|liaoning|changchun|jilin|harbin|heilongjiang|dongbei/i],
+  ['港澳台', /港澳台|香港|澳门|台湾|台北|新北|高雄|hong\s*kong|macau|macao|taiwan|taipei|\bhk\b|\bmo\b|\btw\b/i],
+  ['海外', /海外|新加坡|东京|大阪|日本|首尔|韩国|美国|美西|美东|洛杉矶|圣何塞|硅谷|西雅图|法兰克福|德国|伦敦|英国|欧洲|悉尼|澳洲|singapore|tokyo|osaka|japan|seoul|korea|usa|us-|silicon|seattle|frankfurt|germany|london|europe|sydney|\bsg\b|\bjp\b|\bkr\b|\bus\b/i],
+];
+
+export function formatBroadRegion(label, nodeId = '') {
+  const rawLabel = typeof label === 'string' ? label.trim() : '';
+  const rawId = typeof nodeId === 'string' ? nodeId.trim() : '';
+  for (const candidate of [rawLabel, rawId]) {
+    if (!candidate) continue;
+    for (const [region, pattern] of BROAD_REGION_RULES) {
+      if (pattern.test(candidate)) return region;
+    }
+  }
+  if (!rawLabel) return '';
+  if (/^(?:国服|默认|主服|自动|专线|加速)/.test(rawLabel)) return rawLabel.replace(/[一二三四五六七八九十\d]+区?$/, '') || '国服';
+  return '国服';
+}
+
 function staticRuntime() {
   const rt = globalThis.__CS2_STATIC_RUNTIME__;
   return rt && typeof rt === 'object' ? rt : null;
@@ -14,7 +40,7 @@ function availableRooms(rooms) {
     && Object.hasOwn(modeLabels, room.mode) && room.phase !== 'matchEnded'
     && Number.isInteger(room.capacity) && room.capacity > 0
     && Number.isInteger(room.humans) && room.humans > 0 && room.humans <= room.capacity
-    && Number.isInteger(room.bots) && room.bots >= 0 && Array.isArray(room.players));
+    && Number.isInteger(room.bots) && room.bots >= 0);
 }
 
 export function directoryJoinPath(room, graphics) {
@@ -78,28 +104,45 @@ export function mountRoomDirectory(section, {
   function row(room, graphicsMode, last) {
     const locked = room.locked === true;
     const card = node('article', 'directory-room' + (locked ? ' is-locked' : ''), '');
-    const details = node('div', 'directory-details', '');
     const name = room.mapNameZh || room.mapName || room.mapId;
     const targetTag = Number.isInteger(room.winTarget) && room.winTarget > 0
       ? (room.mode === 'deathmatch' ? ` · ${room.winTarget}杀` : ` · ${room.winTarget}胜`)
       : '';
-    const title = node('h3', '', name + ' · ' + modeLabels[room.mode] + targetTag);
+    const header = node('header', 'directory-card-header', '');
+    const heading = node('div', 'directory-match', '');
+    const mode = node('div', 'directory-mode', '');
+    mode.append(node('span', '', modeLabels[room.mode] + targetTag));
     if (locked) {
       const lockBadge = document.createElement('span');
       lockBadge.className = 'room-lock-badge';
       lockBadge.innerHTML = '<svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2.25" y="5.25" width="7.5" height="5.25" rx="0.8" stroke="currentColor" stroke-width="1.2"/><path d="M4 5.25V3.75a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.2"/></svg><span>加密</span>';
-      title.append(lockBadge);
+      mode.append(lockBadge);
     }
-    details.append(title);
-    const seats = room.capacity - room.humans;
-    const nodePrefix = room.nodeLabel ? room.nodeLabel + ' · ' : '';
+    heading.append(node('h3', '', name), mode);
+    const code = node('div', 'directory-code', '');
+    code.append(node('span', '', '房间号'), node('strong', '', room.code));
+    header.append(heading, code);
+
+    const stats = node('dl', 'directory-stats', '');
+    const statItems = [
+      ['玩家', `${room.humans} / ${room.capacity}`, 'directory-stat-humans'],
+      ['人机', String(room.bots), 'directory-stat-bots'],
+    ];
     const remSec = Number(room.remainingSeconds);
-    const remTag = Number.isFinite(remSec) && remSec > 0
-      ? ' · 剩 ' + Math.max(1, Math.ceil(remSec / 60)) + ' 分钟'
-      : '';
-    details.append(node('div', 'directory-meta', nodePrefix + '房间 ' + room.code + ' · ' + room.humans + ' 名玩家 · '
-      + room.bots + ' 名人机 · 可加入 ' + (room.joinable ? seats : 0) + ' 人' + remTag));
-    details.append(node('div', 'directory-players', '在线玩家　' + room.players.join('、')));
+    if (Number.isFinite(remSec) && remSec > 0) {
+      statItems.push(['剩余', `${Math.max(1, Math.ceil(remSec / 60))} 分钟`, 'directory-stat-time']);
+    }
+    for (const [label, value, extraClass] of statItems) {
+      const stat = node('div', 'directory-stat ' + extraClass, '');
+      stat.append(node('dt', '', label), node('dd', '', value));
+      stats.append(stat);
+    }
+
+    const footer = node('footer', 'directory-card-footer', '');
+    const region = node('div', 'directory-region', '');
+    const broadRegion = formatBroadRegion(room.nodeLabel, room.nodeId);
+    region.append(node('span', '', '服务器区域'), node('strong', '', broadRegion || '未标注'));
+    const seats = room.capacity - room.humans;
     const joinable = room.joinable && seats > 0;
     const fallback = graphicsMode === 'quality' && !room.qualityAvailable;
     const rejoin = last?.room === room.code && (last.mapId ?? 'de_dust2') === room.mapId;
@@ -117,14 +160,16 @@ export function mountRoomDirectory(section, {
         if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !disposed) onJoin?.(event, room);
       };
     }
-    card.append(details, action);
+    footer.append(region, action);
+    card.append(header, stats, footer);
     return card;
   }
 
   function render() {
     if (rooms === null || disposed) return;
     const graphicsMode = graphics(), last = lastSession?.();
-    const state = JSON.stringify([rooms, graphicsMode, last?.room, last?.mapId, partial]);
+    const state = JSON.stringify([rooms, graphicsMode, last?.room, last?.mapId, partial],
+      (key, value) => key === 'players' ? undefined : value);
     if (signature === state) return;
     signature = state;
     const focusedRoom = document.activeElement?.dataset?.room;
