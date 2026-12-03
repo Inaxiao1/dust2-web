@@ -4,7 +4,10 @@ export default defineConfig({
   base: './',
   server: { proxy: { '/ws': { target: 'ws://127.0.0.1:3000', ws: true }, '/api': 'http://127.0.0.1:3000' } },
   build: {
-    target: 'es2022',
+    // Downlevel ES2022+ syntax (e.g. Three.js r185 `static { ... }` class static blocks)
+    // so iOS/iPadOS < 16.4 WKWebView & Android WebView < 94 don't throw
+    // `SyntaxError: Unexpected token '{'` when entering a match.
+    target: ['es2020', 'safari14', 'chrome87', 'ios14'],
     chunkSizeWarningLimit: 900,
     copyPublicDir: process.env.DUSTII_REVIEW_BUILD !== '1',
     rolldownOptions: {

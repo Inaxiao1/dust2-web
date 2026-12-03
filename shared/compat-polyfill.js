@@ -87,6 +87,43 @@ export function installBrowserCompatPolyfills(g = globalThis) {
     defineAt(Object.getPrototypeOf(g.Uint8Array.prototype));
   }
 
+  const StrProto = (g.String || String).prototype;
+  if (StrProto && typeof StrProto.replaceAll !== 'function') {
+    Object.defineProperty(StrProto, 'replaceAll', {
+      configurable: true,
+      writable: true,
+      value: function replaceAll(search, replacement) {
+        if (search instanceof RegExp) {
+          if (!search.global) {
+            throw new TypeError('String.prototype.replaceAll called with a non-global RegExp argument');
+          }
+          return this.replace(search, replacement);
+        }
+        const needle = String(search);
+        const source = String(this);
+        if (typeof replacement === 'function') {
+          if (!needle) {
+            let out = replacement('', 0, source);
+            for (let i = 0; i < source.length; i++) {
+              out += source[i] + replacement('', i + 1, source);
+            }
+            return out;
+          }
+          let out = '';
+          let last = 0;
+          let idx = source.indexOf(needle, last);
+          while (idx !== -1) {
+            out += source.slice(last, idx) + replacement(needle, idx, source);
+            last = idx + needle.length;
+            idx = source.indexOf(needle, last);
+          }
+          return out + source.slice(last);
+        }
+        return source.split(needle).join(String(replacement));
+      },
+    });
+  }
+
   const defineReplaceChildren = (proto) => {
     if (!proto || typeof proto.replaceChildren === 'function') return;
     Object.defineProperty(proto, 'replaceChildren', {
