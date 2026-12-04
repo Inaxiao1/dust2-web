@@ -9,10 +9,21 @@ import { normalizeMailRecord } from '../shared/rewards.js';
 export function createMailStore({ filePath = '', pollMs = 2500 } = {}) {
   const resolved = typeof filePath === 'string' && filePath.trim() ? path.resolve(filePath.trim()) : '';
   let mails = [];
+  let targetedUids = new Set();
   let version = 0;
   let mtimeMs = 0;
   let loadedAt = 0;
   let error = null;
+
+  function rebuildTargetedUids() {
+    const next = new Set();
+    for (const m of mails) {
+      if (m.target !== 'all' && Array.isArray(m.targetUids)) {
+        for (const u of m.targetUids) next.add(u);
+      }
+    }
+    targetedUids = next;
+  }
 
   function load(force = false) {
     if (!resolved) return false;
@@ -37,6 +48,7 @@ export function createMailStore({ filePath = '', pollMs = 2500 } = {}) {
         next.push(norm);
       }
       mails = next;
+      rebuildTargetedUids();
       version = Number.isFinite(Number(parsed?.version)) ? Number(parsed.version) : (version + 1);
       mtimeMs = stat.mtimeMs;
       loadedAt = Date.now();
@@ -79,6 +91,7 @@ export function createMailStore({ filePath = '', pollMs = 2500 } = {}) {
     const idx = mails.findIndex((m) => m.id === norm.id);
     if (idx >= 0) mails[idx] = norm;
     else mails.unshift(norm);
+    rebuildTargetedUids();
     if (resolved) persist();
     else { version++; loadedAt = Date.now(); }
     return norm;
@@ -90,10 +103,16 @@ export function createMailStore({ filePath = '', pollMs = 2500 } = {}) {
     mails = mails.filter((m) => m.id !== cleanId);
     const removed = mails.length !== before;
     if (removed) {
+      rebuildTargetedUids();
       if (resolved) persist();
       else { version++; loadedAt = Date.now(); }
     }
     return removed;
+  }
+
+  function hasTargetedUid(uid = '') {
+    const cleanUid = typeof uid === 'string' ? uid.trim().slice(0, 128) : '';
+    return Boolean(cleanUid && targetedUids.has(cleanUid));
   }
 
   if (resolved) load(true);
@@ -103,6 +122,7 @@ export function createMailStore({ filePath = '', pollMs = 2500 } = {}) {
   return {
     load,
     listForUser,
+    hasTargetedUid,
     upsert,
     remove,
     meta: () => ({ path: resolved || null, count: mails.length, version, loadedAt, error }),

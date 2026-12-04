@@ -182,6 +182,11 @@ let runtimeRtcEnabled=true;
 let clusterPeers=[...envClusterPeers];
 const clusterConfigPath=(process.env.PERF_CLUSTER_CONFIG||'').trim()?path.resolve(process.env.PERF_CLUSTER_CONFIG.trim()):'';
 const clusterConfigMeta={path:clusterConfigPath||null,version:0,mtimeMs:0,loadedAt:0,error:null};
+const roomsCacheTtlMs=Math.max(0,Math.min(5000,process.env.PERF_ROOMS_CACHE_MS!==undefined?Number(process.env.PERF_ROOMS_CACHE_MS)||0:750));
+const roomsCache={global:null,local:null};
+let mailGlobalCache=null;
+let graphicsCachedBuf=null;
+function invalidateRoomsCache(){roomsCache.global=null;roomsCache.local=null;}
 function loadClusterConfig(force=false){
   if(!clusterConfigPath)return false;
   let stat;
@@ -283,6 +288,7 @@ function loadClusterConfig(force=false){
   clusterConfigMeta.mtimeMs=stat.mtimeMs;
   clusterConfigMeta.loadedAt=Date.now();
   clusterConfigMeta.error=null;
+  invalidateRoomsCache();
   return true;
 }
 const clusterRoomToPeer=new Map();
@@ -541,6 +547,7 @@ async function pollSinglePeer(peer){
   }finally{
     if(peer.pollInFlightAt===startedAt)peer.pollInFlightAt=0;
     rebuildClusterRoomIndex();
+    invalidateRoomsCache();
   }
 }
 function pollClusterPeers(){
@@ -558,6 +565,25 @@ clusterConfigTimer?.unref();
 if(clusterPeers.length)void pollClusterPeers();
 const types={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html; charset=utf-8','.json':'application/json','.gltf':'model/gltf+json','.glb':'model/gltf-binary','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.avif':'image/avif','.webp':'image/webp','.svg':'image/svg+xml','.hdr':'application/octet-stream','.ogg':'audio/ogg','.mp3':'audio/mpeg','.woff2':'font/woff2','.ttf':'font/ttf'};
 const json=(res,code,data)=>res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(data));
+const jsonBuf=(res,code,buf)=>res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Content-Length':buf.length}).end(buf);
+function getCachedPerformanceRooms({localOnly=false}={}){
+  if(roomsCacheTtlMs<=0)return performanceRooms({localOnly}).then(data=>({data,buf:Buffer.from(JSON.stringify(data))}));
+  const key=localOnly?'local':'global';
+  const cur=roomsCache[key];
+  const now=Date.now();
+  if(cur&&cur.expires>now)return cur.promise;
+  const entry={expires:Infinity,promise:null};
+  entry.promise=performanceRooms({localOnly}).then(data=>{
+    const out={data,buf:Buffer.from(JSON.stringify(data))};
+    if(roomsCache[key]===entry)entry.expires=Date.now()+roomsCacheTtlMs;
+    return out;
+  }).catch(err=>{
+    if(roomsCache[key]===entry)roomsCache[key]=null;
+    throw err;
+  });
+  roomsCache[key]=entry;
+  return entry.promise;
+}
 function file(req,res,location,immutable=false){
   const hasRaw=fs.existsSync(location)&&fs.statSync(location).isFile();
   const hasBr=fs.existsSync(location+'.br')&&fs.statSync(location+'.br').isFile();
@@ -995,7 +1021,7 @@ async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
       };
     }
   }
-  const directory = await performanceRooms().catch(() => ({ rooms: [], totalRooms: 0, totalHumans: 0, joinableRooms: 0 }));
+  const directory = await getCachedPerformanceRooms().then(r => r.data).catch(() => ({ rooms: [], totalRooms: 0, totalHumans: 0, joinableRooms: 0 }));
   const candidates = rankQuickJoinCandidates(directory.rooms, {
     mode: wantedMode,
     preferredMap: maps.has(preferredMap) ? preferredMap : '',
@@ -1269,6 +1295,7 @@ const server=http.createServer(async(req,res)=>{
     if(p==='/perf/internal/reload-mail'){
       if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
       const reloaded=mailStore.load(true);
+      mailGlobalCache=null;
       json(res,200,{ok:true,reloaded,meta:mailStore.meta()});return;
     }
     if(p==='/perf/internal/mail'){
@@ -1277,9 +1304,11 @@ const server=http.createServer(async(req,res)=>{
         const body=await readJsonBody(req);
         if(Array.isArray(body?.mails)){
           const saved=body.mails.map(item=>mailStore.upsert(item));
+          mailGlobalCache=null;
           json(res,200,{ok:true,count:saved.length,mails:saved,meta:mailStore.meta()});return;
         }
         const saved=mailStore.upsert(body);
+        mailGlobalCache=null;
         json(res,200,{ok:true,mail:saved,meta:mailStore.meta()});return;
       }catch(err){
         json(res,400,{ok:false,error:String(err?.message||'INVALID_MAIL')});return;
@@ -1366,11 +1395,21 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/rooms.json'){
     if(isPublicApiRateLimited(req)){res.setHeader('Retry-After','5');json(res,429,{ok:false,error:'RATE_LIMITED'});return;}
-    json(res,200,await performanceRooms({localOnly:url.searchParams.get('local')==='1'}));return;
+    const {buf}=await getCachedPerformanceRooms({localOnly:url.searchParams.get('local')==='1'});
+    jsonBuf(res,200,buf);return;
   }
   if(p==='/perf/mail.json'){
     const uid=url.searchParams.get('uid')||'';
-    json(res,200,{ok:true,version:mailStore.meta().version,mails:mailStore.listForUser(uid)});return;
+    const meta=mailStore.meta();
+    if(!mailStore.hasTargetedUid(uid)){
+      const now=Date.now();
+      if(!mailGlobalCache||mailGlobalCache.version!==meta.version||mailGlobalCache.expires<=now){
+        const payload={ok:true,version:meta.version,mails:mailStore.listForUser('')};
+        mailGlobalCache={version:meta.version,expires:now+3000,buf:Buffer.from(JSON.stringify(payload))};
+      }
+      jsonBuf(res,200,mailGlobalCache.buf);return;
+    }
+    json(res,200,{ok:true,version:meta.version,mails:mailStore.listForUser(uid)});return;
   }
   if(p==='/perf/internal/bans'){
     if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
@@ -1390,10 +1429,13 @@ const server=http.createServer(async(req,res)=>{
     json(res,200,await findRoomByCode(url.searchParams.get('code')));return;
   }
   if(p==='/perf/graphics.json'){
-    json(res,200,{maps:PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>({
-      id,performanceURL:'/perf/play/'+id+'/',qualityURL:qualityPacks.has(id)?'/perf/quality/play/'+id+'/':null,
-      qualitySource:qualityPacks.has(id)?'local':null
-    }))});return;
+    if(!graphicsCachedBuf){
+      graphicsCachedBuf=Buffer.from(JSON.stringify({maps:PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>({
+        id,performanceURL:'/perf/play/'+id+'/',qualityURL:qualityPacks.has(id)?'/perf/quality/play/'+id+'/':null,
+        qualitySource:qualityPacks.has(id)?'local':null
+      }))}));
+    }
+    jsonBuf(res,200,graphicsCachedBuf);return;
   }
   const review=/^\/perf\/(ui|mode-previews)\/(.+)$/.exec(p);
   if(review){
@@ -1564,23 +1606,38 @@ const server=http.createServer(async(req,res)=>{
   res.writeHead(404).end();
  }catch(error){if(!res.headersSent)json(res,503,{error:error.message});else res.destroy();}
 });
+const wsDeflateEnabled=process.env.PERF_WS_DEFLATE==='1';
+const wsDeflateThreshold=Math.max(256,Number(process.env.PERF_WS_DEFLATE_THRESHOLD)||2048);
 const shardWss=new WebSocketServer({
   noServer:true,
   maxPayload:4096,
-  perMessageDeflate:{serverNoContextTakeover:true,clientNoContextTakeover:true,threshold:256,concurrencyLimit:10,zlibDeflateOptions:{level:1,memLevel:7}},
+  perMessageDeflate:wsDeflateEnabled
+    ? {serverNoContextTakeover:true,clientNoContextTakeover:true,threshold:wsDeflateThreshold,concurrencyLimit:10,zlibDeflateOptions:{level:1,memLevel:7}}
+    : false,
 });
 const rtcAdapters=new Set();
+const SHARD_PING_INTERVAL_MS=15000;
 const shardHeartbeat=setInterval(()=>{
+  const now=performance.now();
   for(const ws of shardWss.clients){
+    if(ws._cs2NextPingAt===undefined){
+      ws._cs2NextPingAt=now+Math.random()*SHARD_PING_INTERVAL_MS;
+      continue;
+    }
+    if(now<ws._cs2NextPingAt)continue;
     if(ws._cs2Alive===false){ws.terminate();continue;}
     ws._cs2Alive=false;
-    ws._cs2PingAt=performance.now();
+    ws._cs2PingAt=now;
+    ws._cs2NextPingAt=now+SHARD_PING_INTERVAL_MS;
     try{ws.ping();}catch{}
   }
   for(const adapter of rtcAdapters){
-    try{adapter.ping();}catch{}
+    if(adapter._cs2NextPingAt===undefined||now>=adapter._cs2NextPingAt){
+      adapter._cs2NextPingAt=now+SHARD_PING_INTERVAL_MS;
+      try{adapter.ping();}catch{}
+    }
   }
-},15000);
+},1000);
 shardHeartbeat.unref();
 
 let cachedLiveNet={at:0,data:null};
@@ -1726,7 +1783,9 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
     }
   });
   if(!isRtc){
-    // Sample real end-to-end WS RTT 2s after connect so even short sessions get measured.
+    // Sample real end-to-end WS RTT 2s after connect so even short sessions get measured,
+    // and stagger subsequent heartbeat pings across the 15s window to avoid thundering herds.
+    clientWs._cs2NextPingAt=performance.now()+SHARD_PING_INTERVAL_MS+Math.random()*4000;
     const firstPing=setTimeout(()=>{
       if(clientWs.readyState===WebSocket.OPEN){clientWs._cs2PingAt=performance.now();try{clientWs.ping();}catch{}}
     },2000);
@@ -1772,6 +1831,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
       boundWorker.touched=Date.now();
       boundWorker.directoryRead=null;
       boundWorker.internalRead=null;
+      invalidateRoomsCache();
     }
     safeCloseWs(upstreamWs,code,reason);
     safeCloseWs(clientWs,code,reason);
@@ -1924,6 +1984,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
       boundWorker.touched=Date.now();
       boundWorker.directoryRead=null;
       boundWorker.internalRead=null;
+      invalidateRoomsCache();
       const rawForwardIp=String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'');
       const forwardHeaders={
         'x-cs2-transport':isRtc?'udp':'ws',
@@ -1959,6 +2020,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
                 boundWorker.knownRooms.add(parsed.room);
                 boundWorker.directoryRead=null;
                 boundWorker.internalRead=null;
+                invalidateRoomsCache();
               }
             }catch{}
           }
@@ -2011,9 +2073,9 @@ server.on('upgrade',async(req,socket,head)=>{
   }
   try{
     const w=await ensureWorker(mapId);if(socket.destroyed)return;
-    w.connections++;w.touched=Date.now();w.directoryRead=null;w.internalRead=null;const upstream=net.connect(w.port,'127.0.0.1');
+    w.connections++;w.touched=Date.now();w.directoryRead=null;w.internalRead=null;invalidateRoomsCache();const upstream=net.connect(w.port,'127.0.0.1');
     try { socket.setNoDelay(true); upstream.setNoDelay(true); } catch {}
-    socket.once('close',()=>{w.connections=Math.max(0,w.connections-1);w.touched=Date.now();w.directoryRead=null;w.internalRead=null;upstream.destroy();});
+    socket.once('close',()=>{w.connections=Math.max(0,w.connections-1);w.touched=Date.now();w.directoryRead=null;w.internalRead=null;invalidateRoomsCache();upstream.destroy();});
     upstream.on('error',()=>socket.destroy());upstream.on('close',()=>socket.destroy());socket.on('error',()=>upstream.destroy());
     upstream.once('connect',()=>{
       const headers=['GET /ws'+query+' HTTP/1.1'];
@@ -2033,7 +2095,7 @@ server.listen(port,host,()=>{
     for(let i=0;i<count;i++)spawnWorker(id).catch(()=>{});
   }
 });
-process.on('SIGUSR2',()=>{draining=true;for(const w of allWorkers())if(!w.retiring)w.child.kill('SIGUSR2');});
+process.on('SIGUSR2',()=>{draining=true;invalidateRoomsCache();for(const w of allWorkers())if(!w.retiring)w.child.kill('SIGUSR2');});
 function shutdown(){clearInterval(reap);clearInterval(shardHeartbeat);clearInterval(netLogTimer);if(banBroadcastTimer)clearTimeout(banBroadcastTimer);if(clusterPollTimer)clearInterval(clusterPollTimer);if(clusterConfigTimer)clearInterval(clusterConfigTimer);mailStore.close();banStore.close();void telemetryStore.close();for(const w of allWorkers())w.child.kill();server.close();const forceExit=setTimeout(()=>process.exit(0),1500);forceExit.unref?.();rtcGateway?.close({cleanupNative:true});}
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,shutdown);
 if(process.send)process.once('disconnect',shutdown);

@@ -63,7 +63,166 @@ class MapCollision {
     return (!mask||(mask[orig]&this.channelBit)!==0)&&(!en||en(orig));
   }
   hitEnabled(hit){return this.origEnabled(Math.floor(hit.face.a/3));}
-  rayIntersect(r){const first=this.bvh.raycastFirst(r,DoubleSide);if(!first||this.hitEnabled(first))return first;return this.bvh.raycast(r,DoubleSide).filter(h=>this.hitEnabled(h)).sort((a,b)=>a.distance-b.distance)[0]||null;}
+  /**
+   * Zero-allocation, channel-filtered early-exit ray occlusion test for [0, maxDist].
+   * Avoids MeshBVH full-map `raycast()` fallback whenever a player-clip/non-bullet
+   * triangle sits in front of solid geometry.
+   */
+  rayBlocked(ox,oy,oz,dx,dy,dz,maxDist,transparentTriangle){
+    const idxArr=this.indexArray,posArr=this.posArray;
+    if(!idxArr||!posArr){
+      ray.origin.set(ox,oy,oz);ray.direction.set(dx,dy,dz);
+      const opaque=hit=>this.hitEnabled(hit)&&(!transparentTriangle||!transparentTriangle(Math.floor(hit.face.a/3)));
+      const first=this.bvh.raycastFirst(ray,DoubleSide,0,maxDist);
+      if(!first)return false;
+      if(opaque(first))return true;
+      return this.bvh.raycast(ray,DoubleSide,0,maxDist).some(opaque);
+    }
+    const invX=dx!==0?1/dx:0,invY=dy!==0?1/dy:0,invZ=dz!==0?1/dz:0;
+    const mask=this.channelMask,bit=this.channelBit,en=this.enabled,trans=transparentTriangle;
+    const checkMask=Boolean(mask),checkEn=Boolean(en),checkTrans=Boolean(trans);
+    let blocked=false;
+    this.bvh.shapecast({
+      intersectsBounds:box=>{
+        let tmin=0,tmax=maxDist;
+        if(dx!==0){
+          let t1=(box.min.x-ox)*invX,t2=(box.max.x-ox)*invX;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(ox<box.min.x-1e-7||ox>box.max.x+1e-7){return false;}
+        if(dy!==0){
+          let t1=(box.min.y-oy)*invY,t2=(box.max.y-oy)*invY;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(oy<box.min.y-1e-7||oy>box.max.y+1e-7){return false;}
+        if(dz!==0){
+          let t1=(box.min.z-oz)*invZ,t2=(box.max.z-oz)*invZ;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(oz<box.min.z-1e-7||oz>box.max.z+1e-7){return false;}
+        return true;
+      },
+      intersectsRange:(offset,count)=>{
+        for(let t=offset,end=offset+count;t<end;t++){
+          const i3=t*3,ia=idxArr[i3];
+          if(checkMask||checkEn||checkTrans){
+            const orig=(ia/3)|0;
+            if(checkMask&&(mask[orig]&bit)===0)continue;
+            if(checkEn&&!en(orig))continue;
+            if(checkTrans&&trans(orig))continue;
+          }
+          const a3=ia*3,b3=idxArr[i3+1]*3,c3=idxArr[i3+2]*3;
+          const ax=posArr[a3],ay=posArr[a3+1],az=posArr[a3+2];
+          const e1x=posArr[b3]-ax,e1y=posArr[b3+1]-ay,e1z=posArr[b3+2]-az;
+          const e2x=posArr[c3]-ax,e2y=posArr[c3+1]-ay,e2z=posArr[c3+2]-az;
+          const px=dy*e2z-dz*e2y,py=dz*e2x-dx*e2z,pz=dx*e2y-dy*e2x;
+          const det=e1x*px+e1y*py+e1z*pz;
+          if(det>-1e-12&&det<1e-12)continue;
+          const invDet=1/det;
+          const tx=ox-ax,ty=oy-ay,tz=oz-az;
+          const u=(tx*px+ty*py+tz*pz)*invDet;
+          if(u<0||u>1)continue;
+          const qx=ty*e1z-tz*e1y,qy=tz*e1x-tx*e1z,qz=tx*e1y-ty*e1x;
+          const v=(dx*qx+dy*qy+dz*qz)*invDet;
+          if(v<0||u+v>1)continue;
+          const hitT=(e2x*qx+e2y*qy+e2z*qz)*invDet;
+          if(hitT>=0&&hitT<=maxDist){blocked=true;return true;}
+        }
+        return false;
+      }
+    });
+    return blocked;
+  }
+  /**
+   * Channel-filtered closest-hit ray intersection bounded by `maxDistance`.
+   * Tightens `bestDist` during traversal so farther BVH branches are pruned immediately.
+   */
+  rayIntersect(r,maxDistance=Infinity){
+    const idxArr=this.indexArray,posArr=this.posArray;
+    if(!idxArr||!posArr){
+      const first=this.bvh.raycastFirst(r,DoubleSide,0,maxDistance);
+      if(!first||this.hitEnabled(first))return first;
+      return this.bvh.raycast(r,DoubleSide,0,maxDistance).filter(h=>this.hitEnabled(h)).sort((a,b)=>a.distance-b.distance)[0]||null;
+    }
+    const ox=r.origin.x,oy=r.origin.y,oz=r.origin.z;
+    const dx=r.direction.x,dy=r.direction.y,dz=r.direction.z;
+    const invX=dx!==0?1/dx:0,invY=dy!==0?1/dy:0,invZ=dz!==0?1/dz:0;
+    const mask=this.channelMask,bit=this.channelBit,en=this.enabled;
+    const checkMask=Boolean(mask),checkEn=Boolean(en);
+    let bestDist=maxDistance,bestIa=-1,bestIb=-1,bestIc=-1;
+    let bestNx=0,bestNy=0,bestNz=0;
+    this.bvh.shapecast({
+      intersectsBounds:box=>{
+        let tmin=0,tmax=bestDist;
+        if(dx!==0){
+          let t1=(box.min.x-ox)*invX,t2=(box.max.x-ox)*invX;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(ox<box.min.x-1e-7||ox>box.max.x+1e-7){return false;}
+        if(dy!==0){
+          let t1=(box.min.y-oy)*invY,t2=(box.max.y-oy)*invY;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(oy<box.min.y-1e-7||oy>box.max.y+1e-7){return false;}
+        if(dz!==0){
+          let t1=(box.min.z-oz)*invZ,t2=(box.max.z-oz)*invZ;
+          if(t1>t2){const s=t1;t1=t2;t2=s;}
+          if(t1>tmin)tmin=t1;
+          if(t2<tmax)tmax=t2;
+          if(tmin>tmax+1e-7)return false;
+        }else if(oz<box.min.z-1e-7||oz>box.max.z+1e-7){return false;}
+        return true;
+      },
+      intersectsRange:(offset,count)=>{
+        for(let t=offset,end=offset+count;t<end;t++){
+          const i3=t*3,ia=idxArr[i3];
+          if(checkMask||checkEn){
+            const orig=(ia/3)|0;
+            if(checkMask&&(mask[orig]&bit)===0)continue;
+            if(checkEn&&!en(orig))continue;
+          }
+          const ib=idxArr[i3+1],ic=idxArr[i3+2];
+          const a3=ia*3,b3=ib*3,c3=ic*3;
+          const ax=posArr[a3],ay=posArr[a3+1],az=posArr[a3+2];
+          const e1x=posArr[b3]-ax,e1y=posArr[b3+1]-ay,e1z=posArr[b3+2]-az;
+          const e2x=posArr[c3]-ax,e2y=posArr[c3+1]-ay,e2z=posArr[c3+2]-az;
+          const px=dy*e2z-dz*e2y,py=dz*e2x-dx*e2z,pz=dx*e2y-dy*e2x;
+          const det=e1x*px+e1y*py+e1z*pz;
+          if(det>-1e-12&&det<1e-12)continue;
+          const invDet=1/det;
+          const tx=ox-ax,ty=oy-ay,tz=oz-az;
+          const u=(tx*px+ty*py+tz*pz)*invDet;
+          if(u<0||u>1)continue;
+          const qx=ty*e1z-tz*e1y,qy=tz*e1x-tx*e1z,qz=tx*e1y-ty*e1x;
+          const v=(dx*qx+dy*qy+dz*qz)*invDet;
+          if(v<0||u+v>1)continue;
+          const hitT=(e2x*qx+e2y*qy+e2z*qz)*invDet;
+          if(hitT>=0&&hitT<bestDist){
+            bestDist=hitT;bestIa=ia;bestIb=ib;bestIc=ic;
+            bestNx=e1y*e2z-e1z*e2y;bestNy=e1z*e2x-e1x*e2z;bestNz=e1x*e2y-e1y*e2x;
+          }
+        }
+        return false;
+      }
+    });
+    if(bestIa<0)return null;
+    const nLen=Math.hypot(bestNx,bestNy,bestNz)||1;
+    return {
+      distance:bestDist,
+      point:new Vector3(ox+dx*bestDist,oy+dy*bestDist,oz+dz*bestDist),
+      face:{a:bestIa,b:bestIb,c:bestIc,normal:new Vector3(bestNx/nLen,bestNy/nLen,bestNz/nLen)},
+    };
+  }
   sweepDown(c,maxDrop){
     const cMinX=c.min.x,cMinY=c.min.y,cMinZ=c.min.z;
     const cMaxX=c.max.x,cMaxY=c.max.y,cMaxZ=c.max.z;
@@ -217,19 +376,16 @@ export function raycastWorld(origin, direction, maxDistance=300) {
 }
 export function sightBlocked(origin,direction,distance,transparentTriangle){
   const collision=bulletWorld||world;
-  if(!collision)return false;
-  ray.origin.set(origin.x,origin.y,origin.z);
-  ray.direction.set(direction.x,direction.y,direction.z).normalize();
-  const opaque=hit=>collision.hitEnabled(hit)&&!transparentTriangle(Math.floor(hit.face.a/3));
-  const first=collision.bvh.raycastFirst(ray,DoubleSide,0,distance);
-  if(!first)return false;
-  if(opaque(first))return true;
-  return collision.bvh.raycast(ray,DoubleSide,0,distance).some(opaque);
+  if(!collision||distance<=0)return false;
+  const len=Math.hypot(direction.x,direction.y,direction.z);
+  if(len<=1e-12)return false;
+  const inv=1/len;
+  return collision.rayBlocked(origin.x,origin.y,origin.z,direction.x*inv,direction.y*inv,direction.z*inv,distance,transparentTriangle);
 }
 /** First enabled bullet collider, retaining its original channel triangle ID. */
 export function raycastWorldHit(origin,direction,maxDistance=300){
   const collision=bulletWorld||world;if(!collision)return null;
-  const r=new Ray(new Vector3(origin.x,origin.y,origin.z),new Vector3(direction.x,direction.y,direction.z).normalize()),hit=collision.rayIntersect(r);
+  const r=new Ray(new Vector3(origin.x,origin.y,origin.z),new Vector3(direction.x,direction.y,direction.z).normalize()),hit=collision.rayIntersect(r,maxDistance);
   if(!hit||hit.distance>maxDistance)return null;
   return {distance:hit.distance,triangle:Math.floor(hit.face.a/3),point:{x:hit.point.x,y:hit.point.y,z:hit.point.z}};
 }
@@ -237,7 +393,7 @@ function raycastChannel(collision,origin,direction,maxDistance){
   if (!collision) return null;
   ray.origin.set(origin.x,origin.y,origin.z);
   ray.direction.set(direction.x,direction.y,direction.z).normalize();
-  const hit=collision.rayIntersect(ray);
+  const hit=collision.rayIntersect(ray,maxDistance);
   return hit && hit.distance<=maxDistance ? hit.distance : null;
 }
 
@@ -302,7 +458,7 @@ function sweepDown(hull,maxDrop){
 export function raycastWorldContact(origin,direction,maxDistance=300){
   const collision=grenadeWorld||world;if(!collision)return null;
   ray.origin.set(origin.x,origin.y,origin.z);ray.direction.set(direction.x,direction.y,direction.z).normalize();
-  const hit=collision.rayIntersect(ray);if(!hit||hit.distance>maxDistance)return null;
+  const hit=collision.rayIntersect(ray,maxDistance);if(!hit||hit.distance>maxDistance)return null;
   const normal=hit.face.normal.clone();if(normal.dot(ray.direction)>0)normal.negate();
   return {distance:hit.distance,normal:{x:normal.x,y:normal.y,z:normal.z}};
 }
