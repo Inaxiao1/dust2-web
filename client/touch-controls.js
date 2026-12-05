@@ -1,14 +1,16 @@
 import {mountTouchLayout} from './touch-layout-editor.js';
 import {TouchInput,normalizeTouch,touchLookDelta,touchModeEnabled,touchActionKind} from '../shared/touch-input.js';
+import {deviceTypeToTouchMode,getStoredDeviceType,setStoredDeviceType,subscribeDeviceType} from './device-profile.js';
 import './touch-controls.css';
 
 export class TouchControls {
  constructor({controls,storage,onLook=()=>{},onCancel=()=>{},onMode=()=>{},onRoom=()=>{},onFullscreen=()=>{},getFov=()=>90,previewOnly=false}){
   Object.assign(this,{controls,storage,onCancel,onMode,previewOnly});
-  this.settings=normalizeTouch(storage.readJSON('dust2.touch.v1'));
+  const storedDevice=getStoredDeviceType(storage);
+  this.settings=normalizeTouch({...storage.readJSON('dust2.touch.v1'),mode:deviceTypeToTouchMode(storedDevice)});
   if(!previewOnly&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('touch')==='1')this.settings.mode='on';
   this.active=false;this.throwMode='full';
-  this.media=matchMedia('(pointer: coarse)');this.enabled=false;this.touchObserved=false;
+  this.media=matchMedia('(pointer: coarse)');this.fineMedia=matchMedia('(any-pointer: fine)');this.enabled=false;this.touchObserved=false;this.mouseObserved=false;
   this.element=document.createElement('div');this.element.id='touch-controls';this.element.hidden=true;this.element.setAttribute('aria-label','触屏游戏控制');
   this.element.innerHTML=`<div class="touch-look" data-touch-kind="look" aria-label="滑动瞄准区域"></div>
    <div class="touch-joystick" data-touch-kind="move" data-layout-id="move" role="group" aria-label="移动摇杆"><i></i><span>移动</span></div>
@@ -71,13 +73,30 @@ export class TouchControls {
   this.element.querySelector('[data-touch-command=fullscreen]').addEventListener('click',()=>{if(!this.previewOnly&&this.active&&this.enabled)onFullscreen();});
   this.element.addEventListener('contextmenu',e=>e.preventDefault());
   this.media.addEventListener?.('change',()=>this.refreshMode());
+  this.fineMedia.addEventListener?.('change',()=>this.refreshMode());
+  this._unsubDevice=subscribeDeviceType(deviceType=>{
+   const nextMode=deviceTypeToTouchMode(deviceType);
+   if(this.settings.mode===nextMode&&!this.touchObserved&&!this.mouseObserved)return;
+   this.settings=normalizeTouch({...this.settings,mode:nextMode});
+   this.touchObserved=false;
+   this.mouseObserved=false;
+   this.refreshMode();
+  });
   this.refreshMode();this.drawThrow();
  }
  enableForTouchInteraction(){
   if(this.previewOnly||this.settings.mode==='off')return false;
+  this.mouseObserved=false;
   this.touchObserved=true;
   this.refreshMode();
   return this.enabled;
+ }
+ disableForMouseInteraction(){
+  if(this.previewOnly||this.settings.mode!=='auto')return false;
+  this.touchObserved=false;
+  this.mouseObserved=true;
+  this.refreshMode();
+  return !this.enabled;
  }
  refreshMode(){
   if(this.previewOnly){
@@ -86,13 +105,31 @@ export class TouchControls {
    this.element.hidden=true;
    return;
   }
-  const enabled=touchModeEnabled(this.settings.mode,this.media.matches||this.touchObserved,navigator.userAgent,navigator.maxTouchPoints||0);
+  const pointerLockedNow=Boolean(typeof document!=='undefined'&&document.pointerLockElement);
+  // Never let a transient `(pointer: coarse)` media query flicker steal an active desktop pointer lock in auto mode.
+  const enabled=(this.settings.mode==='auto'&&pointerLockedNow&&!this.touchObserved)
+   ? false
+   : touchModeEnabled(this.settings.mode,this.media.matches,navigator.userAgent,navigator.maxTouchPoints||0,{
+      finePointer:Boolean(this.fineMedia?.matches),
+      touchObserved:this.touchObserved,
+      mouseObserved:this.mouseObserved,
+     });
   if(enabled!==this.enabled){this.clear();this.enabled=enabled;this.controls.mouse=!enabled;this.onMode?.(enabled);}
   document.body.classList.toggle('touch-device',enabled);
   this.element.style.setProperty('--touch-size',this.settings.size);
   this.element.hidden=!enabled||!this.active;
  }
- configure(values){this.settings=normalizeTouch({...this.settings,...values});this.storage.setItem('dust2.touch.v1',JSON.stringify(this.settings));this.refreshMode();}
+ configure(values){
+  const modeChanged=values?.mode!==undefined;
+  this.settings=normalizeTouch({...this.settings,...values});
+  this.storage.setItem('dust2.touch.v1',JSON.stringify(this.settings));
+  if(modeChanged){
+   this.touchObserved=false;
+   this.mouseObserved=false;
+   setStoredDeviceType(this.settings.mode,this.storage,{syncTouchStorage:false});
+  }
+  this.refreshMode();
+ }
  setActive(active){if(this.previewOnly){this.active=false;this.element.hidden=true;return;}active=!!active;if(this.active&&!active)this.clear();this.active=active;this.element.hidden=!this.enabled||!active;if(active&&this.enabled)this._applyCustomLayout?.();}
  clear(){this.input?.clear();this.drawStick();this.element?.querySelectorAll('.pressed').forEach(b=>b.classList.remove('pressed'));}
  drawStick(){if(!this.input)return;const {right,forward}=this.input.axes;const travel=Math.max(22,(this.stick?.offsetWidth||112)*0.3);this.knob.style.transform=`translate(${right*travel}px,${-forward*travel}px)`;}
@@ -135,7 +172,7 @@ export function mountTouchSettings(settingsUI,touch){
   </div>
   <div class="settings-group">
    <h4>触屏基础控制</h4>
-   <label class="config-row"><span><strong>触屏控制</strong><small>在手机或平板上启用虚拟摇杆与战斗按钮</small></span><select id="touch-mode"><option value="auto">自动检测</option><option value="on">始终开启</option><option value="off">关闭</option></select></label>
+   <label class="config-row"><span><strong>设备类型 / 触屏控制</strong><small>若自动识别不准确，可手动锁定「电脑键鼠」或「手机 / 平板触屏」</small></span><select id="touch-mode"><option value="auto">自动识别</option><option value="off">电脑键鼠</option><option value="on">手机 / 平板触屏</option></select></label>
    <div class="slider-control-head" style="margin-top:12px"><div><label class="control-title" for="touch-sensitivity">触屏滑动灵敏度</label><span class="control-sub">控制右侧滑屏转向速度</span></div><output id="touch-sens-value" class="value-pill"></output></div>
    <input id="touch-sensitivity" class="cs-range" type="range" min="0.4" max="2.5" step="0.05">
    <div class="slider-control-head" style="margin-top:12px"><div><label class="control-title" for="touch-zoom-sensitivity">开镜触屏倍率</label><span class="control-sub">狙击镜缩放时的滑屏微调比例</span></div><output id="touch-zoom-value" class="value-pill"></output></div>
@@ -146,7 +183,9 @@ export function mountTouchSettings(settingsUI,touch){
  settingsUI.registerTab({ group: 'control', id: 'touch', label: '触屏与按键布局', panel });
  const setFill=el=>{if(!el)return;const min=Number(el.min||0),max=Number(el.max||1),v=Number(el.value||0);el.style.setProperty('--range-pct',((v-min)/(max-min)*100).toFixed(1)+'%');};
  const sync=()=>{
-  panel.querySelector('#touch-mode').value=touch.settings.mode;
+  const modeEl=panel.querySelector('#touch-mode');
+  modeEl.value=touch.settings.mode;
+  modeEl._tacticalControl?.sync?.();
   const s1=panel.querySelector('#touch-sensitivity'),s2=panel.querySelector('#touch-zoom-sensitivity'),s3=panel.querySelector('#touch-size');
   s1.value=touch.settings.sensitivity;s2.value=touch.settings.zoomSensitivity;s3.value=touch.settings.size;
   setFill(s1);setFill(s2);setFill(s3);
@@ -155,6 +194,8 @@ export function mountTouchSettings(settingsUI,touch){
   panel.querySelector('#touch-size-value').textContent=Math.round(touch.settings.size*100)+'%';
  };
  sync();
+ subscribeDeviceType(()=>{sync();});
  mountTouchLayout(panel,modal,touch);
  for(const [id,key] of [['touch-mode','mode'],['touch-sensitivity','sensitivity'],['touch-zoom-sensitivity','zoomSensitivity'],['touch-size','size']])panel.querySelector('#'+id).addEventListener('input',e=>{touch.configure({[key]:key==='mode'?e.target.value:Number(e.target.value)});sync();});
+ for(const [id,key] of [['touch-mode','mode']])panel.querySelector('#'+id).addEventListener('change',e=>{touch.configure({[key]:e.target.value});sync();});
 }

@@ -6,6 +6,7 @@ import {AimAssist,smokeOccludes} from '../shared/aim-assist.js';
 import {sampleShotDirection} from '../shared/aim.js';
 import {getWeapon} from '../shared/weapons.js';
 import {touchModeEnabled,shouldTryUnadjustedPointerLock} from '../shared/touch-input.js';
+import {DEVICE_TYPE_KEY,normalizeDeviceType,deviceTypeToTouchMode,getStoredDeviceType,setStoredDeviceType,mobileDevice,subscribeDeviceType} from '../client/device-profile.js';
 const rad=Math.PI/180,settings=normalizeMotion();
 test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without breaking Windows/Mac desktops',()=>{
   assert.equal(touchModeEnabled('auto',false,'Android DustIIAndroid/1.2.0'),true);
@@ -20,16 +21,68 @@ test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without bre
   assert.equal(touchModeEnabled('on',false,'Desktop',0),true);
   assert.equal(touchModeEnabled('auto',false,'Desktop',0),false);
   assert.equal(touchModeEnabled('auto',true,'Android',5),true);
+  // Windows 2-in-1 / touch laptop with mouse attached must stay desktop mode in auto
+  assert.equal(touchModeEnabled('auto',true,'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',10,{finePointer:true}),false);
+  // Mac desktop with external touch display / Sidecar (finePointer: true) must stay desktop mode
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15',5,{finePointer:true}),false);
+  // Explicit real mouse interaction overrides touch auto mode on any hybrid/tablet device
+  assert.equal(touchModeEnabled('auto',true,'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36',5,{mouseObserved:true}),false);
+  // Explicit touch tap enables touch mode even on Windows 2-in-1
+  assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0',10,{finePointer:true,touchObserved:true}),true);
 });
 test('unadjustedMovement pointer lock is only attempted on Windows Chromium desktop browsers',()=>{
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),true);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'),true);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{inIframe:true}),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 QQBrowser/13.0'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Electron/28.0.0 Chrome/120.0.0.0 Safari/537.36'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'),false);
+});
+test('manual device type preference normalizes, syncs with touch storage, notifies listeners, and overrides mobileDevice()',()=>{
+  const map=new Map();
+  const memStorage={
+    getItem:k=>map.has(k)?map.get(k):null,
+    setItem:(k,v)=>map.set(k,String(v)),
+    readJSON:(k,fb={})=>{try{const v=map.get(k);return v?JSON.parse(v):fb;}catch{return fb;}},
+  };
+  assert.equal(normalizeDeviceType('pc'),'desktop');
+  assert.equal(normalizeDeviceType('off'),'desktop');
+  assert.equal(normalizeDeviceType('touch'),'mobile');
+  assert.equal(normalizeDeviceType('on'),'mobile');
+  assert.equal(normalizeDeviceType('weird'),'auto');
+  assert.equal(deviceTypeToTouchMode('desktop'),'off');
+  assert.equal(deviceTypeToTouchMode('mobile'),'on');
+  assert.equal(deviceTypeToTouchMode('auto'),'auto');
+
+  map.set('dust2.touch.v1',JSON.stringify({mode:'on',sensitivity:1.2}));
+  assert.equal(getStoredDeviceType(memStorage),'mobile');
+
+  const events=[];
+  const unsub=subscribeDeviceType(mode=>events.push(mode));
+  setStoredDeviceType('desktop',memStorage);
+  assert.equal(map.get(DEVICE_TYPE_KEY),'desktop');
+  assert.equal(JSON.parse(map.get('dust2.touch.v1')).mode,'off');
+  assert.equal(JSON.parse(map.get('dust2.touch.v1')).sensitivity,1.2);
+  assert.deepEqual(events,['desktop']);
+
+  setStoredDeviceType('mobile',memStorage);
+  assert.equal(JSON.parse(map.get('dust2.touch.v1')).mode,'on');
+  assert.deepEqual(events,['desktop','mobile']);
+  unsub();
+
+  const prev=getStoredDeviceType();
+  try{
+    setStoredDeviceType('mobile');
+    assert.equal(mobileDevice(),true);
+    setStoredDeviceType('desktop');
+    assert.equal(mobileDevice(),false);
+  }finally{
+    setStoredDeviceType(prev);
+  }
 });
 const near=(a,b,t=1e-8)=>assert.ok(Math.abs(a-b)<t,`${a} != ${b}`);
 const q=(degrees,axis=new Vector3(1,0,0))=>new Quaternion().setFromAxisAngle(axis,degrees*rad).toArray();

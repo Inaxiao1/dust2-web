@@ -9,7 +9,7 @@ import {combatPhase,equipmentPhase} from '../shared/round-actions.js';
 import {ShotPrediction} from './shot-prediction.js';
 import {RevolverTrigger,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval} from '../shared/revolver.js';
 import {normalizeClarity,renderPixelRatio,flatDrawingBuffer,normalizeFlatScale} from '../shared/render-quality.js';
-import {mobileDevice} from './device-profile.js';
+import {mobileDevice,deviceTypeSummary,setStoredDeviceType,subscribeDeviceType} from './device-profile.js';
 import './mobile-layout.css';
 import {mountMobileShell} from './mobile-shell.js';
 import {mountToySafeArea} from './toy-safe-area.js';
@@ -306,9 +306,10 @@ let pendingBurstMode=null,lastGlockTrigger=null;
 let zoomLevel=0, resumeZoom=0, zoomResumeAt=0, lastSlot=2, jumpId=0, reloadId=0;
 let touchControls=null,touchPlaying=false,mobileShell=null;
 let dragMousePlaying=false,dragLookActive=false,dragButton=-1,dragMoved=false,dragStartAt=0,dragStartX=0,dragStartY=0,lastDragX=0,lastDragY=0;
-let preferDragLook=false,lastResumeTouchAt=-Infinity,lastPointerUnlockAt=-Infinity;
-let touchEntryGuardUntil=0,motionPromptActive=false,pointerLockAttemptSeq=0;
-let unadjustedLockSupported=shouldTryUnadjustedPointerLock(globalThis.navigator?.userAgent||'');
+let preferDragLook=false,lastResumeTouchAt=-Infinity,lastPointerUnlockAt=-Infinity,lastResumePointerType='';
+let touchEntryGuardUntil=0,fullscreenTransitionUntil=0,motionPromptActive=false,pointerLockAttemptSeq=0;
+const inEmbeddedIframe=(()=>{try{return globalThis.self!==globalThis.top;}catch{return true;}})();
+let unadjustedLockSupported=shouldTryUnadjustedPointerLock(globalThis.navigator?.userAgent||'',{inIframe:inEmbeddedIframe});
 function exitDragFallback(){
   dragMousePlaying=false;
   dragLookActive=false;
@@ -478,11 +479,12 @@ $('desktop-fullscreen-btn')?.addEventListener('click',async()=>{
     hud.toast('已退出全屏模式 · 推荐按 C 蹲下防误关');
     return;
   }
+  fullscreenTransitionUntil=performance.now()+900;
   const res=await shortcutGuard.enterFullscreenLock();
   if(res.ok&&res.keyboardLocked)hud.toast('已开启全屏并锁定 Ctrl+W 等浏览器快捷键');
   else if(res.ok)hud.toast('已进入全屏模式 · 推荐按 C 蹲下防误关');
   else hud.toast('浏览器未允许全屏 · 推荐按 C 蹲下防误关');
-  if(connected&&snapshot?.match?.status!=='ended')void lockPointer();
+  if(connected&&snapshot?.match?.status!=='ended')void lockPointer({allowFallbackResume:true});
 });
 let volume=Number(preferences.getItem('dust2.volume')??.6);
 
@@ -491,6 +493,7 @@ $('nickname').value=getStoredOperatorName();
 if($('pause-visual-style'))upgradeSelect($('pause-visual-style'),{variant:'pills',compact:true});
 upgradeSelect($('host-bots'),{variant:'stepper',compact:true});
 upgradeAllSelects(settingsUI.element,{
+  'cs-device-type':{variant:'pills'},
   'cs-aspect':{variant:'pills'},
   'cs-display':{variant:'pills'},
   'cs-radar-direction':{variant:'pills'},
@@ -1368,7 +1371,44 @@ fallbackResumeButton.type='button';
 fallbackResumeButton.className='pause-fallback-btn';
 fallbackResumeButton.textContent='无法锁定鼠标？点此用拖拽视角直接进入战场';
 fallbackResumeButton.hidden=true;
-$('resume-button')?.after(pauseEntryHint,fallbackResumeButton);
+const pauseDeviceRow=document.createElement('div');
+pauseDeviceRow.id='pause-device-row';
+pauseDeviceRow.className='pause-device-row';
+pauseDeviceRow.innerHTML=`<span class="pause-device-label">设备类型</span><div class="pause-device-pills" role="group" aria-label="切换设备类型"><button type="button" data-device-mode="auto">自动识别</button><button type="button" data-device-mode="desktop">电脑键鼠</button><button type="button" data-device-mode="mobile">手机触屏</button></div>`;
+$('resume-button')?.after(pauseEntryHint,fallbackResumeButton,pauseDeviceRow);
+
+function syncPauseDeviceUI(){
+  const info=deviceTypeSummary(preferences);
+  pauseDeviceRow.querySelectorAll('[data-device-mode]').forEach(btn=>{
+    const selected=btn.dataset.deviceMode===info.mode;
+    btn.classList.toggle('active',selected);
+    btn.setAttribute('aria-pressed',String(selected));
+  });
+  const first=$('pause-menu')?.dataset?.entry==='first';
+  if($('pause-context')&&first){
+    $('pause-context').textContent=`房间 ${room||'------'} · 点击下方按钮启用${touchControls?.enabled?'触屏控制':'鼠标控制'}`;
+  }
+}
+pauseDeviceRow.querySelectorAll('[data-device-mode]').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    const mode=setStoredDeviceType(btn.dataset.deviceMode,preferences);
+    setPauseEntryHint('',{showFallback:false});
+    syncPauseDeviceUI();
+    syncShortcutGuardUI();
+    resizeViewport();
+    hud.toast(mode==='desktop'
+      ? '已切换为「电脑键鼠」· 点击进入战场锁定鼠标'
+      : mode==='mobile'
+        ? '已切换为「手机 / 平板触屏」· 点击进入战场启用虚拟摇杆'
+        : `已恢复「${deviceTypeSummary(preferences).statusText}」`);
+  });
+});
+subscribeDeviceType(()=>{
+  syncPauseDeviceUI();
+  syncShortcutGuardUI();
+  resizeViewport();
+});
+syncPauseDeviceUI();
 
 function setPauseEntryHint(message='',{showFallback=false}={}){
   pauseEntryHint.textContent=message||'';
@@ -1411,7 +1451,7 @@ function trySinglePointerLock(options){
     document.addEventListener('pointerlockerror',onError);
     const timer=setTimeout(()=>{
       finish(document.pointerLockElement===canvas?{ok:true}:{ok:false,reason:'timeout',errorName:'TimeoutError'});
-    },650);
+    },1800);
     let pending;
     try{
       pending=options?canvas.requestPointerLock(options):canvas.requestPointerLock();
@@ -1435,13 +1475,12 @@ async function requestCanvasPointerLock(){
   if(unadjustedLockSupported){
     const rawRes=await trySinglePointerLock({unadjustedMovement:true});
     if(rawRes.ok)return rawRes;
-    if(rawRes.errorName==='NotSupportedError'||rawRes.errorName==='TypeError'){
-      unadjustedLockSupported=false;
-      const plainRes=await trySinglePointerLock(null);
-      if(plainRes.ok)return plainRes;
-      return {...plainRes,unadjustedFallbackRetry:true};
-    }
-    return rawRes;
+    // Any failure on unadjustedMovement (NotSupportedError, SecurityError, PointerLockError, TimeoutError)
+    // permanently downgrades to standard requestPointerLock so subsequent clicks never get stuck.
+    unadjustedLockSupported=false;
+    const plainRes=await trySinglePointerLock(null);
+    if(plainRes.ok)return plainRes;
+    return {...plainRes,unadjustedFallbackRetry:true};
   }
   return trySinglePointerLock(null);
 }
@@ -1493,13 +1532,16 @@ async function lockPointer(arg=null){
     hud.toast(msg);
     return;
   }
-  const eventPointerType=isDomEvent?String(arg.pointerType||''):'';
+  const eventPointerType=isDomEvent?String(arg.pointerType||lastResumePointerType||''):'';
+  const isMouseClick=eventPointerType==='mouse'||(isDomEvent&&arg.type==='mousedown'&&performance.now()-lastResumeTouchAt>800);
   const isRecentTouchTap=(
     eventPointerType==='touch'||eventPointerType==='pen'||
-    performance.now()-lastResumeTouchAt<1500
+    (!isMouseClick&&performance.now()-lastResumeTouchAt<1500)
   );
   const lacksPointerLock=typeof canvas.requestPointerLock!=='function';
-  if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(isRecentTouchTap||lacksPointerLock)){
+  if(isMouseClick&&!lacksPointerLock&&touchControls?.enabled&&touchControls?.settings?.mode==='auto'){
+    touchControls.disableForMouseInteraction();
+  }else if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(isRecentTouchTap||lacksPointerLock)){
     touchControls.enableForTouchInteraction();
   }
   if(touchControls?.enabled){
@@ -1535,12 +1577,14 @@ async function lockPointer(arg=null){
   }
   exitDragFallback();
   const attemptId=++pointerLockAttemptSeq;
-  focusGameCanvas();
+  // Hide menus synchronously BEFORE requesting pointer lock so pointerGuard never sees an open menu
+  // and never cancels a freshly acquired lock; keep requestCanvasPointerLock synchronous inside the click gesture.
   closeBattleOverlays();
   clearGameInput();
-  // Request mouse capture within the click before audio resumes or fullscreen transitions race it.
+  const lockPromise=requestCanvasPointerLock();
+  focusGameCanvas();
   void audio.start().catch(()=>{});
-  const lockRes=await requestCanvasPointerLock();
+  const lockRes=await lockPromise;
   if(attemptId!==pointerLockAttemptSeq)return;
   if(!lockRes.ok&&document.pointerLockElement!==canvas){
     if(!connected||contextLost||snapshot?.match?.status==='ended')return;
@@ -1548,9 +1592,11 @@ async function lockPointer(arg=null){
     const escCooldown=(performance.now()-lastPointerUnlockAt<1800)||/exited the lock/i.test(lockRes.message||'');
     const msg=escCooldown
       ? '刚按 Esc 退出鼠标锁定，浏览器需冷却约 1 秒，请稍等片刻再点击。'
-      : lockRes.unadjustedFallbackRetry
-        ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」；如仍无法锁定，可点下方拖拽视角进入。'
-        : '当前浏览器未允许锁定鼠标（常见于部分内置浏览器或应用内嵌页）。可再点一次重试，或点击下方「拖拽视角直接进入」。';
+      : allowFallbackResume
+        ? '请点击「进入战场」或直接点击游戏画面重新锁定鼠标。'
+        : lockRes.unadjustedFallbackRetry
+          ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」；如仍无法锁定，可点下方拖拽视角进入。'
+          : '当前浏览器未允许锁定鼠标（常见于部分内置浏览器或应用内嵌页）。可再点一次重试，或点击下方「拖拽视角直接进入」。';
     setPauseEntryHint(msg,{showFallback:!escCooldown||preferDragLook});
     hud.toast(msg);
     return;
@@ -1559,6 +1605,7 @@ async function lockPointer(arg=null){
   setPauseEntryHint('',{showFallback:false});
   setPauseMenuState(false);
   if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()){
+    fullscreenTransitionUntil=performance.now()+900;
     void shortcutGuard.enterFullscreenLock().catch(()=>{});
   }
 }
@@ -1674,8 +1721,8 @@ for(const id of ['menu-music','game-music']) if($(id))$(id).onclick=()=>openHome
 for(const id of ['menu-progression','game-progression']) if($(id))$(id).onclick=()=>openHomePanel('progression');
 $('menu-skins').onclick=()=>armory.open();$('game-loadout').onclick=()=>armory.open();$('game-skins').onclick=()=>skins.open();$('menu-offline').onclick=()=>offlineMenu.open();
 $('game-settings').addEventListener('click',()=>settingsUI.open());$('menu-settings').addEventListener('click',()=>settingsUI.open());
-$('resume-button').addEventListener('pointerdown',e=>{if(e.pointerType==='touch'||e.pointerType==='pen')lastResumeTouchAt=performance.now();else if(e.pointerType==='mouse'&&performance.now()-lastResumeTouchAt>800)lastResumeTouchAt=-Infinity;});
-$('resume-button').addEventListener('touchstart',()=>{lastResumeTouchAt=performance.now();},{passive:true});
+$('resume-button').addEventListener('pointerdown',e=>{lastResumePointerType=String(e.pointerType||'');if(e.pointerType==='touch'||e.pointerType==='pen')lastResumeTouchAt=performance.now();else if(e.pointerType==='mouse'&&performance.now()-lastResumeTouchAt>800)lastResumeTouchAt=-Infinity;});
+$('resume-button').addEventListener('touchstart',()=>{lastResumePointerType='touch';lastResumeTouchAt=performance.now();},{passive:true});
 $('resume-button').addEventListener('click',lockPointer);
 fallbackResumeButton.addEventListener('click',enterDragFallback);
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
@@ -1722,8 +1769,12 @@ function applyMouseLookDelta(dx,dy,scale=1){
   lookPitch=THREE.MathUtils.clamp(lookPitch+(invertY?pitchDelta:-pitchDelta),-1.48,1.48);
 }
 canvas.addEventListener('mousedown',e=>{
-  if(!dragMousePlaying||document.pointerLockElement===canvas||!gameSurfaceActive())return;
   if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
+  if(connected&&!touchControls?.enabled&&!dragMousePlaying&&document.pointerLockElement!==canvas&&gameSurfaceActive()&&e.button===0){
+    void lockPointer(e);
+    return;
+  }
+  if(!dragMousePlaying||document.pointerLockElement===canvas||!gameSurfaceActive())return;
   if(e.button===2||e.button===1||e.button===0){
     dragLookActive=true;dragButton=e.button;dragMoved=false;dragStartAt=performance.now();
     dragStartX=lastDragX=e.clientX;dragStartY=lastDragY=e.clientY;
@@ -1755,10 +1806,20 @@ window.addEventListener('mouseup',e=>{
   }
 });
 document.addEventListener('contextmenu',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
+document.addEventListener('auxclick',e=>{if((document.pointerLockElement===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
+document.addEventListener('mousedown',e=>{if((document.pointerLockElement===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
+document.addEventListener('dragstart',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
+document.addEventListener('selectstart',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
 function suspendInput(){touchPlaying=false;exitDragFallback();clearGameInput();if(connected&&self)sendInput({...currentInput(),cancelGrenade:true});fixed=0;networkAcc=0;lastTime=performance.now();}
 window.addEventListener('blur',()=>{
   if(touchControls?.enabled&&touchPlaying&&!document.hidden&&(motionPromptActive||performance.now()<touchEntryGuardUntil)){
     clearGameInput();
+    return;
+  }
+  // Do not force-release an active pointer lock on transient iframe/OS toast/fullscreen blur;
+  // if the user genuinely switched windows, the browser fires pointerlockchange itself.
+  if(!document.hidden&&(document.pointerLockElement===canvas||performance.now()<fullscreenTransitionUntil)){
+    clearGameInput();mouseFire=false;
     return;
   }
   suspendInput();mouseFire=false;resetScope();document.exitPointerLock?.();document.body.classList.remove('mouse-captured');

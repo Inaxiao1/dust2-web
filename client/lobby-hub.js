@@ -175,6 +175,7 @@ function createHub() {
     mountTouchSettings(settingsUI, lobbyTouch);
 
     upgradeAllSelects(settingsUI.element, {
+      'cs-device-type': { variant: 'pills' },
       'cs-aspect': { variant: 'pills' },
       'cs-display': { variant: 'pills' },
       'cs-radar-direction': { variant: 'pills' },

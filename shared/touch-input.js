@@ -2,21 +2,35 @@ const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 // Embedded Android / Harmony / BiliApp WebViews and iPadOS desktop-UA Safari can report
 // `(pointer: coarse)` as false before the first touch.
 const MOBILE_TOUCH_UA=/\b(?:DustIIAndroid|BiliHarmony|HarmonyOS|OpenHarmony|Android|iPhone|iPad|iPod|Mobile)\b/i;
-export function touchModeEnabled(mode,coarse,userAgent='',maxTouchPoints=0){
+const DESKTOP_OS_UA=/(?:Windows NT|X11;\s*Linux)/i;
+export function touchModeEnabled(mode,coarse,userAgent='',maxTouchPoints=0,opts=null){
  if(mode==='on')return true;
  if(mode!=='auto')return false;
- if(coarse)return true;
+ if(opts?.mouseObserved)return false;
+ if(opts?.touchObserved)return true;
  const ua=String(userAgent||'');
+ const finePointer=Boolean(opts?.finePointer);
  if(MOBILE_TOUCH_UA.test(ua))return true;
  if(/\bBiliApp\b/i.test(ua)&&!/Windows NT/i.test(ua)&&(!/Macintosh/i.test(ua)||Number(maxTouchPoints)>0))return true;
- if(Number(maxTouchPoints)>0&&/Macintosh/i.test(ua))return true;
+ // Desktop Windows/Linux 2-in-1s and touch laptops can report `(pointer: coarse)` even with a mouse attached.
+ if(coarse){
+  if(DESKTOP_OS_UA.test(ua)&&finePointer)return false;
+  return true;
+ }
+ // iPadOS desktop-UA Safari reports Macintosh + maxTouchPoints > 0 without a fine pointer.
+ if(Number(maxTouchPoints)>0&&/Macintosh/i.test(ua)){
+  if(finePointer)return false;
+  return true;
+ }
  return false;
 }
-// `{ unadjustedMovement: true }` rejects with NotSupportedError on macOS, Linux, Firefox, Safari,
-// and some desktop Electron WebViews, which can consume transient user activation before fallback runs.
-export function shouldTryUnadjustedPointerLock(userAgent=''){
+// `{ unadjustedMovement: true }` rejects with NotSupportedError/PointerLockError/SecurityError on macOS,
+// Linux, Firefox, Safari, sandboxed iframes (e.g. Bilibili Toy), and desktop WebView wrappers,
+// which can consume transient user activation before fallback runs.
+export function shouldTryUnadjustedPointerLock(userAgent='',opts=null){
+ if(opts?.inIframe)return false;
  const ua=String(userAgent||'');
- return /Windows/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod/i.test(ua);
+ return /Windows/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod|QQBrowser|MicroMessenger|Quark|UCBrowser|360SE|Sogou|LBBROWSER|HuaweiBrowser/i.test(ua);
 }
 export function joystickVector(dx,dy,radius=52,deadzone=.12){
  const length=Math.hypot(dx,dy),strength=clamp((length/radius-deadzone)/(1-deadzone),0,1);

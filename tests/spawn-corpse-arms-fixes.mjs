@@ -7,7 +7,11 @@ import { normalizePrivateSpawnYaw, normalizePrivateSpawns, refinePrivateSpawnsWi
 import { initPhysics, createPlayerState, stepCorpse, resolveCorpseFallSupport, floorHeight, raycastWorld } from '../shared/physics.js';
 import { loadPrivatePhysicsShared, readFileOrCompressed } from '../scripts/maps/load-private-physics.mjs';
 import { AGENT_ARM_ASSETS } from '../shared/agent-arm-assets.js';
+import { SKINS } from '../shared/skins.js';
+import { cs2FovToVertical } from '../shared/cs2-settings.js';
 import { fixAgentArmSleeveClipping, buildSlopedArmAxes } from '../client/arm-clipping-fix.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 
 function parseGlbToThreeScene(filePath) {
   const buf = fs.readFileSync(filePath);
@@ -175,12 +179,12 @@ test('fixAgentArmSleeveClipping eliminates bare-arm sleeve clipping on all 10 ag
     });
 
     if (!sleeveMeshes.length) {
-      // Sleeveless agents (ct-ricksaw, t-miami, t-silent-darryl): bare-arm volume stays
-      // untouched, and both proximal shoulder ends (L/R) are extended to prevent stump exposure.
+      // Sleeveless agents (ct-ricksaw, t-miami, t-silent-darryl): bare-arm geometry stays
+      // 100% native (no shoulder extrusion that swings past the shoulder pivot during knife slashes).
       assert.equal(report.mode, 'none', `${id} should keep mode none`);
       assert.equal(report.culledTriangles, 0, `${id} must not cull triangles`);
       assert.equal(report.recessedVertices, 0, `${id} must not compress bare arm vertices`);
-      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R shoulder loops`);
+      assert.equal(report.extendedShoulderLoops, 0, `${id} must not extrude proximal shoulder loops`);
       assert.ok(bareMeshes.every((m) => m.visible), `${id} bare arm must stay visible`);
       continue;
     }
@@ -189,17 +193,17 @@ test('fixAgentArmSleeveClipping eliminates bare-arm sleeve clipping on all 10 ag
       assert.equal(report.mode, 'full-sleeve-hide', `${id} should hide covered bare arm`);
       assert.equal(report.culledTriangles, 0, `${id} must not cull triangles`);
       assert.equal(report.recessedVertices, 0, `${id} must not compress vertices`);
-      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R sleeve shoulder loops`);
+      assert.equal(report.extendedShoulderLoops, 0, `${id} must not extrude sleeve shoulder loops`);
       assert.ok(bareMeshes.every((m) => !m.visible), `${id} bare arm must be hidden under full sleeve`);
       assert.ok(sleeveMeshes.every((m) => m.visible), `${id} sleeve must remain visible`);
     } else {
       // Short-sleeve agents (t-phoenix, t-enforcer): keep 100% of main bare-arm vertices &
       // triangles untouched (zero hollow gaps AND zero elbow/muscle compression), expand ONLY
-      // the rolled sleeve radially outward, and extend both proximal shoulder loops.
+      // the rolled sleeve radially outward, and never extrude shoulder stumps past the shoulder pivot.
       assert.equal(report.mode, 'short-sleeve-fit', `${id} should radially fit short sleeve`);
       assert.equal(report.culledTriangles, 0, `${id} must not delete main bare-arm triangles`);
       assert.equal(report.recessedVertices, 0, `${id} must not recess/compress bare-arm muscles`);
-      assert.equal(report.extendedShoulderLoops, 2, `${id} should extend both L/R bare-arm shoulder loops`);
+      assert.equal(report.extendedShoulderLoops, 0, `${id} must not extrude bare-arm shoulder loops`);
       const visibleBare = bareMeshes.filter((m) => m.visible);
       assert.equal(visibleBare.length, 1, `${id} should keep exactly 1 visible continuous bare arm mesh`);
       // Verify zero remaining bare_arm vertices poke outside the outer sleeve cloth
@@ -247,6 +251,88 @@ test('viewmodel camera uses cs2FovToVertical(68) instead of raw 68 deg vertical 
   assert.match(vmSrc, /cs2FovToVertical\(68\)/, 'client/viewmodel.js must convert CS2 viewmodel_fov 68 via cs2FovToVertical');
   assert.doesNotMatch(vmSrc, /camera\.fov\s*=\s*68\b/, 'client/viewmodel.js must not assign raw vertical fov 68');
   assert.doesNotMatch(vmSrc, /lerp\(\s*68\b/, 'client/viewmodel.js must not lerp from raw vertical fov 68');
+});
+
+// 5. Default CT/T knife light slashes must NEVER swing a shoulder stump across the camera
+test('default CT/T knife light slashes keep proximal arm ends out of the camera frustum', async () => {
+  const prevSelf = globalThis.self;
+  const prevDoc = globalThis.document;
+  const prevCib = globalThis.createImageBitmap;
+  globalThis.self = globalThis;
+  globalThis.document = { createElementNS: () => ({ getContext: () => null }) };
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+  try {
+    const loader = new GLTFLoader();
+    const loadGlb = async (rel) => {
+      const buf = fs.readFileSync(path.resolve('public', rel));
+      return loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+    };
+    const cases = [
+      ['ct-sas', 'default-ct-vanilla', 'default_ct'],
+      ['t-phoenix', 'default-t-vanilla', 'default_t'],
+    ];
+    for (const [agentId, skinId, family] of cases) {
+      const armSrc = await loadGlb(AGENT_ARM_ASSETS[agentId].model);
+      fixAgentArmSleeveClipping(armSrc.scene);
+      const animSrc = await loadGlb(SKINS.find((s) => s.id === skinId).animation.model);
+      const cam = new THREE.PerspectiveCamera(cs2FovToVertical(68), 16 / 9, 0.01, 50);
+      const group = new THREE.Group();
+      cam.add(group);
+      const rig = new THREE.Group();
+      rig.rotation.y = Math.PI;
+      group.add(rig);
+      const root = new THREE.Group();
+      const arms = cloneSkeleton(armSrc.scene);
+      root.add(arms);
+      rig.add(root);
+      const names = new Set();
+      root.traverse((o) => names.add(o.name));
+      const meshes = [];
+      arms.traverse((o) => {
+        if (o.isSkinnedMesh && o.visible && !/glove|watch/i.test(o.material?.name || '')) meshes.push(o);
+      });
+      const mixer = new THREE.AnimationMixer(root);
+      const v = new THREE.Vector3();
+      const p = new THREE.Vector3();
+
+      for (const actKey of ['shoot', 'shoot2']) {
+        const orig = animSrc.animations.find((a) => a.name === `${family}/${actKey}`);
+        assert.ok(orig, `missing clip ${family}/${actKey}`);
+        const clip = orig.clone();
+        clip.tracks = clip.tracks.filter((t) => names.has(THREE.PropertyBinding.parseTrackName(t.name).nodeName));
+        mixer.stopAllAction();
+        const act = mixer.clipAction(clip);
+        act.reset().setLoop(THREE.LoopOnce, 1);
+        act.play();
+        for (let step = 0; step <= 24; step++) {
+          act.time = (clip.duration * step) / 24;
+          mixer.update(0);
+          cam.updateMatrixWorld(true);
+          for (const m of meshes) {
+            m.skeleton.update();
+            const pos = m.geometry.attributes.position;
+            for (let i = 0; i < pos.count; i++) {
+              v.fromBufferAttribute(pos, i);
+              if (Math.abs(v.x) > 0.25) continue;
+              m.applyBoneTransform(i, v);
+              v.applyMatrix4(m.matrixWorld);
+              p.copy(v).project(cam);
+              const inView = v.z < -0.005 && Math.abs(p.x) <= 0.95 && Math.abs(p.y) <= 0.90;
+              assert.equal(
+                inView,
+                false,
+                `${agentId} ${family}/${actKey} t=${act.time.toFixed(2)}s exposed proximal shoulder vertex (bindX=${pos.getX(i).toFixed(2)}, camZ=${v.z.toFixed(3)}, ndc=${p.x.toFixed(2)},${p.y.toFixed(2)})`
+              );
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    globalThis.self = prevSelf;
+    globalThis.document = prevDoc;
+    globalThis.createImageBitmap = prevCib;
+  }
 });
 
 // 5. Room / team modal stacks above pause & settings overlays and lockPointer closes sub-modals

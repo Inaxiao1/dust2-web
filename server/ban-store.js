@@ -31,6 +31,8 @@ const PROTECTED_INFRA_IPS = new Set([
   '160.30.230.81',   // kunming relay & node
   '156.225.18.250',  // server-156 gateway & relay
   '111.170.156.109', // xiangyang32 flagship
+  '122.228.116.58',  // wenzhou node
+  '175.178.168.136', // guangzhou node
   '111.170.156.78',  // xiangyang
   '211.154.19.71',   // shiyan
   '114.66.0.56',     // ningbo

@@ -1,4 +1,4 @@
-import {mobileDevice} from './device-profile.js';
+import {mobileDevice, deviceTypeSummary, setStoredDeviceType, subscribeDeviceType} from './device-profile.js';
 import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
 import { VISUAL_STYLE_PRESETS, normalizeVisualStyle } from './arena-look-presets.js';
@@ -121,6 +121,21 @@ export function mountSettings({
             <button id="reset-video" class="btn-subtle" type="button">恢复默认画面</button>
           </div>
 
+          <div class="settings-group" data-video-group="device">
+            <div class="group-header-row">
+              <h4>设备类型与操作模式</h4>
+              <span id="cs-device-type-badge" class="settings-badge badge-live">自动识别</span>
+            </div>
+            <label class="config-row" id="cs-device-type-row">
+              <span><strong>设备类型</strong><small>触屏笔记本、平板接键鼠或自动识别不准时，可直接手动锁定设备类型</small></span>
+              <select id="cs-device-type" aria-label="设备类型">
+                <option value="auto">自动识别</option>
+                <option value="desktop">电脑键鼠</option>
+                <option value="mobile">手机 / 平板触屏</option>
+              </select>
+            </label>
+          </div>
+
           <div class="settings-group" data-video-group="style">
             <div class="group-header-row">
               <h4>视觉风格</h4>
@@ -158,9 +173,9 @@ export function mountSettings({
               <h4>显示、雷达与性能</h4>
               <span class="settings-badge badge-live">实时生效</span>
             </div>
-            <label class="config-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>屏幕比例</strong><small>4:3 经典竞技视野或 16:9 宽屏</small></span><select id="cs-aspect"><option value="16:9">16:9 · 宽屏</option><option value="4:3">4:3 · 经典</option></select></label>
-            <label class="config-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>显示模式</strong><small>4:3 在宽屏下选择黑边或全屏拉伸</small></span><select id="cs-display"><option value="bars">保持比例 · 黑边</option><option value="stretch">拉伸至全屏</option></select></label>
-            <p class="group-hint" ${mobileDevice() ? '' : 'hidden'}>移动端自动适配原生屏幕比例（横屏/竖屏零拉伸），无需手动设置 4:3 拉伸。</p>
+            <label class="config-row" id="cs-aspect-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>屏幕比例</strong><small>4:3 经典竞技视野或 16:9 宽屏</small></span><select id="cs-aspect"><option value="16:9">16:9 · 宽屏</option><option value="4:3">4:3 · 经典</option></select></label>
+            <label class="config-row" id="cs-display-row" ${mobileDevice() ? 'hidden' : ''}><span><strong>显示模式</strong><small>4:3 在宽屏下选择黑边或全屏拉伸</small></span><select id="cs-display"><option value="bars">保持比例 · 黑边</option><option value="stretch">拉伸至全屏</option></select></label>
+            <p class="group-hint" id="cs-mobile-aspect-hint" ${mobileDevice() ? '' : 'hidden'}>移动端自动适配原生屏幕比例（横屏/竖屏零拉伸），无需手动设置 4:3 拉伸。</p>
             <label class="config-row"><span><strong>雷达方向</strong><small>小地图随视角旋转或保持固定北向</small></span><select id="cs-radar-direction"><option value="view">跟随视角</option><option value="north">固定北方</option></select></label>
             <label class="config-row"><span><strong>渲染清晰度比例</strong><small>当前分辨率：<output id="cs-render-dimensions"></output></small></span><select id="cs-flat-render-scale" aria-label="渲染清晰度比例"><option value="0.75">75%</option><option value="1">100% · 原生优先</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label>
             <label class="config-row" id="cs-mobile-clarity-row" ${mobileDevice() ? '' : 'hidden'}><span><strong>手机清晰度</strong><small>默认「清晰」兼顾细节与流畅，立即生效</small></span><select id="cs-mobile-clarity"><option value="performance">省电 · 降低分辨率</option><option value="clear">清晰 · 推荐</option><option value="sharp">高清 · 更精细</option></select></label>
@@ -390,6 +405,17 @@ export function mountSettings({
   };
 
   for (const key of ['aspect', 'display']) select('#cs-' + key).onchange = e => onSettings({ [key]: e.target.value });
+  const deviceTypeSelect = select('#cs-device-type');
+  if (deviceTypeSelect) {
+    const applyDeviceType = e => {
+      const next = setStoredDeviceType(e.target.value, preferences);
+      onSettings({ deviceType: next });
+      videoRefresh();
+    };
+    deviceTypeSelect.onchange = applyDeviceType;
+    deviceTypeSelect.oninput = applyDeviceType;
+  }
+  subscribeDeviceType(() => { videoRefresh(); });
   select('#cs-radar-direction').onchange = e => onSettings({ radarRotate: e.target.value === 'view' });
   select('#cs-flat-render-scale').onchange = e => { onSettings({ flatRenderScale: Number(e.target.value) }); videoRefresh(); };
   select('#cs-mobile-clarity').onchange = e => { onSettings({ mobileClarity: e.target.value }); videoRefresh(); };
@@ -426,6 +452,23 @@ export function mountSettings({
         styleNote.textContent = '当前对局正运行 CS2 原版贴图；所选「高精电影 / 竞技清透」已保存，将在性能重制 PBR 地图中生效。';
       }
     }
+
+    const devInfo = deviceTypeSummary(preferences);
+    const devSelect = select('#cs-device-type');
+    if (devSelect) {
+      devSelect.value = devInfo.mode;
+      devSelect._tacticalControl?.sync?.();
+    }
+    const devBadge = select('#cs-device-type-badge');
+    if (devBadge) {
+      devBadge.textContent = devInfo.statusText;
+      devBadge.className = 'settings-badge ' + (devInfo.mode === 'auto' ? 'badge-ready' : 'badge-live');
+    }
+    const isMobNow = devInfo.effective === 'mobile';
+    if (select('#cs-aspect-row')) select('#cs-aspect-row').hidden = isMobNow;
+    if (select('#cs-display-row')) select('#cs-display-row').hidden = isMobNow;
+    if (select('#cs-mobile-aspect-hint')) select('#cs-mobile-aspect-hint').hidden = !isMobNow;
+    if (select('#cs-mobile-clarity-row')) select('#cs-mobile-clarity-row').hidden = !isMobNow;
 
     select('#cs-radar-direction').value = s.radarRotate === false ? 'north' : 'view';
     select('#cs-flat-render-scale').value = String(s.flatRenderScale || 1);
