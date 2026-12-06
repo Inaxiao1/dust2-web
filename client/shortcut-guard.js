@@ -109,11 +109,11 @@ export class DesktopShortcutGuard {
   _loadAutoFullscreen() {
     try {
       const raw = this.storage?.getItem?.(STORAGE_KEY);
-      if (!raw) return false;
+      if (!raw) return true;
       const parsed = JSON.parse(raw);
-      return parsed?.autoFullscreen === true;
+      return typeof parsed?.autoFullscreen === 'boolean' ? parsed.autoFullscreen : true;
     } catch {
-      return false;
+      return true;
     }
   }
 

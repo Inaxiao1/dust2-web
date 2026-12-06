@@ -33,7 +33,8 @@ test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without bre
 test('unadjustedMovement pointer lock is only attempted on Windows Chromium desktop browsers',()=>{
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),true);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'),true);
-  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{inIframe:true}),false);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{inIframe:true}),true);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{allowUnadjusted:false}),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 QQBrowser/13.0'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'),false);

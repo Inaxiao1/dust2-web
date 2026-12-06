@@ -952,7 +952,14 @@ body.drag-look-active #game-canvas {
 .menu-footer button { white-space: nowrap; }
 
 body { cursor: default; }
-body.mouse-captured #game-canvas { cursor: none; }
+body.mouse-captured, body.mouse-captured * { cursor: none !important; user-select: none; -webkit-user-select: none; }
+body.mouse-captured, body.drag-look-active { overscroll-behavior: none; touch-action: none; }
+body.drag-look-active #game-canvas { cursor: grab; user-select: none; -webkit-user-select: none; }
+body.drag-look-active #game-canvas:active { cursor: grabbing; }
+.mouse-status-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+.mouse-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; font-size: 11px; line-height: 1.25; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); color: #bfd0d6; }
+.mouse-status-pill.is-ok { background: rgba(46, 204, 113, 0.14); border-color: rgba(46, 204, 113, 0.42); color: #9cf2bf; }
+.mouse-status-pill.is-warn { background: rgba(241, 196, 15, 0.14); border-color: rgba(241, 196, 15, 0.4); color: #f6df8c; }
 .overlay, .screen { cursor: default; }
 .overlay button, .screen button { cursor: pointer; }
 .overlay input, .screen input { cursor: text; }

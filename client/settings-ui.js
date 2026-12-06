@@ -19,6 +19,12 @@ const ZOOM_PRESETS = [
   { value: 1.25, label: '1.25', tag: '快速甩狙' },
 ];
 
+const PITCH_SCALE_PRESETS = [
+  { value: 0.75, label: '0.75', tag: '4:3 拉伸' },
+  { value: 1.0, label: '1.00', tag: '原生 1:1' },
+  { value: 1.25, label: '1.25', tag: '快压枪' },
+];
+
 const CROSSHAIR_PRESETS = [
   { id: 'donk', label: 'donk 默认', settings: DEFAULT_CROSSHAIR },
   { id: 'classic-green', label: '经典绿十字', settings: { ...DEFAULT_CROSSHAIR, style: 4, size: 2.5, thickness: 1, gap: -2, color: 5, red: 50, green: 255, blue: 80, outline: true, outlineThickness: 1, dot: false, tStyle: false } },
@@ -80,6 +86,7 @@ export function mountSettings({
   crosshair,
   getSettings,
   onSettings,
+  getMouseTelemetry = () => null,
   videoDefaults = { aspect: '16:9', display: 'bars' },
   isInMatch = () => false,
 }) {
@@ -227,7 +234,7 @@ export function mountSettings({
           </div>
 
           <div class="settings-group">
-            <h4>开镜与反转</h4>
+            <h4>开镜与轴向</h4>
             <div class="slider-control-head">
               <div><label class="control-title" for="cs-zoom-sensitivity">开镜灵敏度倍率</label><span class="control-sub">AWP / 狙击镜缩放比例，范围 0.05 – 10.00</span></div>
               <div class="stepper-box">
@@ -240,12 +247,63 @@ export function mountSettings({
             <div class="preset-strip" data-presets="zoomSensitivity">
               ${ZOOM_PRESETS.map(p=>`<button type="button" class="preset-chip" data-preset-key="zoomSensitivity" data-preset-value="${p.value}"><b>${p.label}</b><span>${p.tag}</span></button>`).join('')}
             </div>
+
+            <div class="slider-control-head" style="margin-top:14px;border-top:1px solid rgba(255,255,255,0.1);padding-top:14px">
+              <div><label class="control-title" for="cs-pitch-scale">纵向（Y 轴）灵敏度比例</label><span class="control-sub">4:3 拉伸常用 0.75 对齐横纵手感，默认 1.00（范围 0.25 – 2.00）</span></div>
+              <div class="stepper-box">
+                <button type="button" class="step-btn" data-step-target="pitchScale" data-step-delta="-0.05" aria-label="降低纵向灵敏度比例">−</button>
+                <input id="cs-pitch-scale" type="number" min="0.25" max="2" step="0.05">
+                <button type="button" class="step-btn" data-step-target="pitchScale" data-step-delta="0.05" aria-label="提高纵向灵敏度比例">+</button>
+              </div>
+            </div>
+            <input id="cs-pitch-scale-range" class="cs-range" aria-label="纵向灵敏度比例滑块" type="range" min="0.25" max="2" step="0.05">
+            <div class="preset-strip" data-presets="pitchScale">
+              ${PITCH_SCALE_PRESETS.map(p=>`<button type="button" class="preset-chip" data-preset-key="pitchScale" data-preset-value="${p.value}"><b>${p.label}</b><span>${p.tag}</span></button>`).join('')}
+            </div>
+
             <label class="config-row" style="margin-top:12px;border-top:1px solid rgba(255,255,255,0.1);padding-top:13px">
+              <span><strong>按住右键开镜（Hold to Zoom）</strong><small>开启后按住右键开 1 倍镜、松开立即关镜；关闭为 CS 经典点按切换（支持 AWP 双倍镜）</small></span>
+              <input id="cs-hold-to-zoom" type="checkbox">
+            </label>
+            <label class="config-row">
               <span><strong>反转鼠标 Y 轴</strong><small>向上移动鼠标时视角向下俯看（飞行摇杆习惯）</small></span>
               <input id="cs-invert-y" type="checkbox">
             </label>
           </div>
-          <small class="settings-footnote">优先请求浏览器原始鼠标输入（unadjustedMovement）。AWP 右键依次切换 40°、10°、不开镜（4:3 水平视野）。</small>
+
+          <div class="settings-group">
+            <div class="group-header-row">
+              <h4>输入延迟与滚轮优化</h4>
+              <span class="settings-badge badge-live">竞技调校</span>
+            </div>
+            <div class="mouse-status-pills" aria-live="polite">
+              <span id="mouse-raw-pill" class="mouse-status-pill">原始输入：检测中</span>
+              <span id="mouse-ll-pill" class="mouse-status-pill">高频直采：检测中</span>
+              <span id="mouse-filter-pill" class="mouse-status-pill">防闪断：已开启</span>
+            </div>
+            <label class="config-row">
+              <span><strong>原始鼠标输入（Raw Input）</strong><small>绕过 Windows 系统加速与光标回中（unadjustedMovement），不支持时自动降级，下次锁鼠标生效</small></span>
+              <input id="cs-raw-input" type="checkbox">
+            </label>
+            <label class="config-row">
+              <span><strong>高频低延迟采集（pointerrawupdate）</strong><small>原始输入生效时绕过 1 帧事件合并，提升甩枪开火精度；极少数 4K/8KHz 鼠标如遇掉帧可关闭</small></span>
+              <input id="cs-low-latency-mouse" type="checkbox">
+            </label>
+            <label class="config-row">
+              <span><strong>视角防闪断 / 跳变过滤</strong><small>零延迟剔除浏览器光标回中导致的瞬时大角度闪视角，正常高速拉枪零平滑直通</small></span>
+              <input id="cs-spike-filter" type="checkbox">
+            </label>
+            <div style="margin-top:12px;border-top:1px solid rgba(255,255,255,0.1);padding-top:12px">
+              <div class="control-title">滚轮快捷方案</div>
+              <span class="control-sub">同步更新「键盘按键」中的滚轮绑定；已内置触控板/无极滚轮微抖动过滤</span>
+              <div class="preset-strip" data-presets="wheel" style="margin-top:8px">
+                <button type="button" class="preset-chip" data-wheel-preset="weapons"><b>滚轮切枪</b><span>默认</span></button>
+                <button type="button" class="preset-chip" data-wheel-preset="bhop"><b>滚轮下滑跳</b><span>CS 连跳</span></button>
+                <button type="button" class="preset-chip" data-wheel-preset="off"><b>禁用滚轮切枪</b><span>防误触</span></button>
+              </div>
+            </div>
+          </div>
+          <small class="settings-footnote">建议 Windows 关闭系统「提高指针精确度」，电竞鼠标回报率推荐 500–1000 Hz（网页端最稳）。已主动禁用高风险渲染选项以避免跨源 iframe 闪烁。</small>
         </section>
 
         <section data-panel="keys" hidden><div id="keybindings"></div></section>
@@ -295,6 +353,7 @@ export function mountSettings({
     modal.querySelectorAll('.config-scroll [data-panel]').forEach(p => { p.hidden = p.dataset.panel !== name; });
     if (name === 'crosshair') preview.refreshLayout();
     if (name === 'video') videoRefresh();
+    if (name === 'mouse') syncMouse();
     tabHooks.get(name)?.();
   }
 
@@ -337,26 +396,104 @@ export function mountSettings({
     const s = getSettings();
     const sens = Number(s.sensitivity) || DEFAULT_SENSITIVITY;
     const zoom = Number(s.zoomSensitivity) || 1;
+    const pitchScale = clampNumber(Number(s.pitchScale) || 1, 0.25, 2);
+    const rawOn = s.rawInput !== false;
+    const lowLatencyOn = s.lowLatencyMouse !== false;
+    const spikeFilterOn = s.spikeFilter !== false;
     const sensNum = select('#cs-sensitivity'), sensRange = select('#cs-sensitivity-range');
     const zoomNum = select('#cs-zoom-sensitivity'), zoomRange = select('#cs-zoom-sensitivity-range');
+    const pitchNum = select('#cs-pitch-scale'), pitchRange = select('#cs-pitch-scale-range');
     if (document.activeElement !== sensNum) sensNum.value = sens.toFixed(2).replace(/\.?0+$/, '') || String(sens);
     sensRange.value = String(clampNumber(sens, 0.1, 50));
     setRangeFill(sensRange);
     if (document.activeElement !== zoomNum) zoomNum.value = zoom.toFixed(2).replace(/\.?0+$/, '') || String(zoom);
     zoomRange.value = String(clampNumber(zoom, 0.1, 5));
     setRangeFill(zoomRange);
+    if (pitchNum && pitchRange) {
+      if (document.activeElement !== pitchNum) pitchNum.value = pitchScale.toFixed(2).replace(/\.?0+$/, '') || '1';
+      pitchRange.value = String(pitchScale);
+      setRangeFill(pitchRange);
+    }
     select('#cs-invert-y').checked = !!s.invertY;
+    const holdEl = select('#cs-hold-to-zoom');
+    if (holdEl) holdEl.checked = !!s.holdToZoom;
+    const rawEl = select('#cs-raw-input');
+    if (rawEl) rawEl.checked = rawOn;
+    const llEl = select('#cs-low-latency-mouse');
+    if (llEl) llEl.checked = lowLatencyOn;
+    const spfEl = select('#cs-spike-filter');
+    if (spfEl) spfEl.checked = spikeFilterOn;
     modal.querySelectorAll('[data-preset-key]').forEach(btn => {
-      const current = btn.dataset.presetKey === 'sensitivity' ? sens : zoom;
+      const k = btn.dataset.presetKey;
+      const current = k === 'sensitivity' ? sens : k === 'zoomSensitivity' ? zoom : pitchScale;
       btn.classList.toggle('active', Math.abs(current - Number(btn.dataset.presetValue)) < 0.015);
     });
+    const wheelPreset = typeof controls?.getWheelPreset === 'function' ? controls.getWheelPreset() : 'custom';
+    modal.querySelectorAll('[data-wheel-preset]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.wheelPreset === wheelPreset);
+    });
+    const tel = getMouseTelemetry?.() || null;
+    const rawPill = select('#mouse-raw-pill');
+    const llPill = select('#mouse-ll-pill');
+    const filterPill = select('#mouse-filter-pill');
+    if (rawPill) {
+      rawPill.classList.remove('is-ok', 'is-warn');
+      if (!rawOn) {
+        rawPill.textContent = '原始输入：已手动关闭';
+      } else if (tel?.rawActive) {
+        rawPill.textContent = '✓ 原始输入：已生效';
+        rawPill.classList.add('is-ok');
+      } else if (tel?.rawVerified && !tel?.rawDowngraded) {
+        rawPill.textContent = '✓ 原始输入：已验证可用';
+        rawPill.classList.add('is-ok');
+      } else if (tel?.rawDowngraded) {
+        rawPill.textContent = '原始输入：已自动降级标准锁';
+        rawPill.classList.add('is-warn');
+      } else if (tel && tel.platformRawSupported === false) {
+        rawPill.textContent = '原始输入：当前系统/浏览器使用标准锁';
+      } else {
+        rawPill.textContent = '原始输入：就绪（锁鼠标后启用）';
+      }
+    }
+    if (llPill) {
+      llPill.classList.remove('is-ok', 'is-warn');
+      if (!lowLatencyOn) {
+        llPill.textContent = '高频直采：已关闭';
+      } else if (tel?.lowLatencyActive) {
+        llPill.textContent = '✓ 高频直采：已启用';
+        llPill.classList.add('is-ok');
+      } else if (tel && tel.platformLowLatencySupported === false) {
+        llPill.textContent = '高频直采：当前浏览器使用帧同步';
+      } else if (!rawOn || tel?.rawDowngraded) {
+        llPill.textContent = '高频直采：需原始输入生效';
+      } else {
+        llPill.textContent = '高频直采：就绪';
+      }
+    }
+    if (filterPill) {
+      filterPill.classList.remove('is-ok', 'is-warn');
+      if (!spikeFilterOn) {
+        filterPill.textContent = '防闪断：已关闭';
+        filterPill.classList.add('is-warn');
+      } else {
+        const drops = Number(tel?.droppedSpikes) || 0;
+        filterPill.textContent = drops > 0 ? `✓ 防闪断：已拦截 ${drops} 次跳变` : '✓ 防闪断：已开启';
+        filterPill.classList.add('is-ok');
+      }
+    }
     updateMouseTelemetry(sens);
   }
 
+  function mouseKeyBounds(key) {
+    if (key === 'sensitivity') return [0.05, 100];
+    if (key === 'pitchScale') return [0.25, 2];
+    return [0.05, 10];
+  }
+
   function setMouseValue(key, rawValue, commit = true) {
-    const max = key === 'sensitivity' ? 100 : 10;
+    const [min, max] = mouseKeyBounds(key);
     const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 0.05 || n > max) {
+    if (!Number.isFinite(n) || n < min || n > max) {
       if (commit) syncMouse();
       return;
     }
@@ -365,13 +502,18 @@ export function mountSettings({
     syncMouse();
   }
 
-  for (const [id, rangeId, key] of [['cs-sensitivity', 'cs-sensitivity-range', 'sensitivity'], ['cs-zoom-sensitivity', 'cs-zoom-sensitivity-range', 'zoomSensitivity']]) {
+  for (const [id, rangeId, key] of [
+    ['cs-sensitivity', 'cs-sensitivity-range', 'sensitivity'],
+    ['cs-zoom-sensitivity', 'cs-zoom-sensitivity-range', 'zoomSensitivity'],
+    ['cs-pitch-scale', 'cs-pitch-scale-range', 'pitchScale'],
+  ]) {
     const num = select('#' + id), range = select('#' + rangeId);
+    const [min, max] = mouseKeyBounds(key);
     range.addEventListener('input', () => setMouseValue(key, range.value, false));
     range.addEventListener('change', () => setMouseValue(key, range.value, true));
     num.addEventListener('input', () => {
       const n = Number(num.value);
-      if (Number.isFinite(n) && n >= 0.05 && n <= (key === 'sensitivity' ? 100 : 10)) {
+      if (Number.isFinite(n) && n >= min && n <= max) {
         onSettings({ [key]: n });
         range.value = String(clampNumber(n, Number(range.min), Number(range.max)));
         setRangeFill(range);
@@ -383,14 +525,22 @@ export function mountSettings({
   modal.querySelectorAll('[data-step-target]').forEach(btn => {
     btn.onclick = () => {
       const key = btn.dataset.stepTarget, rawDelta = Number(btn.dataset.stepDelta);
+      const [min, max] = mouseKeyBounds(key);
       const cur = Number(getSettings()[key]) || 1;
       const step = key === 'sensitivity' ? (cur >= 10 ? 1 : cur >= 3 ? 0.25 : 0.1) * Math.sign(rawDelta) : rawDelta;
-      setMouseValue(key, clampNumber(Math.round((cur + step) * 100) / 100, 0.05, key === 'sensitivity' ? 100 : 10), true);
+      setMouseValue(key, clampNumber(Math.round((cur + step) * 100) / 100, min, max), true);
     };
   });
   modal.querySelectorAll('[data-preset-key]').forEach(btn => {
     btn.onclick = () => setMouseValue(btn.dataset.presetKey, Number(btn.dataset.presetValue), true);
   });
+  modal.querySelectorAll('[data-wheel-preset]').forEach(btn => {
+    btn.onclick = () => {
+      controls?.applyWheelPreset?.(btn.dataset.wheelPreset);
+      syncMouse();
+    };
+  });
+  controls?.subscribe?.(() => syncMouse());
   modal.querySelectorAll('[data-dpi]').forEach(btn => {
     btn.onclick = () => {
       referenceDpi = Number(btn.dataset.dpi);
@@ -399,8 +549,21 @@ export function mountSettings({
     };
   });
   select('#cs-invert-y').onchange = e => onSettings({ invertY: e.target.checked });
+  select('#cs-hold-to-zoom').onchange = e => { onSettings({ holdToZoom: e.target.checked }); syncMouse(); };
+  select('#cs-raw-input').onchange = e => { onSettings({ rawInput: e.target.checked }); syncMouse(); };
+  select('#cs-low-latency-mouse').onchange = e => { onSettings({ lowLatencyMouse: e.target.checked }); syncMouse(); };
+  select('#cs-spike-filter').onchange = e => { onSettings({ spikeFilter: e.target.checked }); syncMouse(); };
   select('#reset-mouse').onclick = () => {
-    onSettings({ sensitivity: DEFAULT_SENSITIVITY, zoomSensitivity: 1, invertY: false });
+    onSettings({
+      sensitivity: DEFAULT_SENSITIVITY,
+      zoomSensitivity: 1,
+      invertY: false,
+      pitchScale: 1,
+      holdToZoom: false,
+      rawInput: true,
+      lowLatencyMouse: true,
+      spikeFilter: true,
+    });
     syncMouse();
   };
 

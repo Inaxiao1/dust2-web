@@ -98,11 +98,16 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   assert.equal(guard.getState().keyboardLocked, false);
   assert.ok(env.getUnlockCalls() >= 1);
 
-  // Auto-fullscreen preference persists across instances.
-  guard.setAutoFullscreen(true);
+  // Auto-fullscreen defaults to enabled on desktop and persists opt-out / re-enable across instances.
+  assert.equal(guard.getState().autoFullscreen, true);
+  guard.setAutoFullscreen(false);
+  const optedOut = new DesktopShortcutGuard({ ...env, isMatchActive: () => false });
+  assert.equal(optedOut.getState().autoFullscreen, false);
+  optedOut.setAutoFullscreen(true);
   const reloaded = new DesktopShortcutGuard({ ...env, isMatchActive: () => false });
   assert.equal(reloaded.getState().autoFullscreen, true);
 
+  optedOut.destroy();
   reloaded.destroy();
   guard.destroy();
 });

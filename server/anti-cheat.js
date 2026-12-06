@@ -145,11 +145,11 @@ export function createAntiCheat({
     }
   }
 
-  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false } = {}) {
+  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false, cooldownMs = RULE_COOLDOWN_MS } = {}) {
     if (enforceMode === 'off') return false;
     decayRisk(s, now);
     const lastAt = s.ruleCooldowns[rule] || 0;
-    if (!bypassCooldown && now - lastAt < RULE_COOLDOWN_MS) return false;
+    if (!bypassCooldown && now - lastAt < cooldownMs) return false;
     s.ruleCooldowns[rule] = now;
     s.ruleHits[rule] = (s.ruleHits[rule] || 0) + 1;
     s.risk = Math.min(300, s.risk + points);
@@ -377,13 +377,20 @@ export function createAntiCheat({
     const postDelta = angleDeltaDeg(shot.aim.yaw, shot.aim.pitch, postAim.yaw, postAim.pitch);
     const returnErr = angleDeltaDeg(shot.preAim.yaw, shot.preAim.pitch, postAim.yaw, postAim.pitch);
     if (shot.preDelta >= 12 && postDelta >= 12 && returnErr <= Math.min(1.8, shot.preDelta * 0.15)) {
-      const pts = shot.killed ? 55 : 42;
-      addStrike(s, 'PSILENT_VSPIKE', pts, 2, {
+      // Only a V-spike shot that actually hits or kills a player counts as a deterministic
+      // auto-ban strike; missed shots can be caused by browser Pointer Lock cursor-warp spikes
+      // (+170 deg then -170 deg bounce) and are logged as low-weight telemetry only.
+      const landed = Boolean(shot.hit || shot.killed);
+      const pts = shot.killed ? 55 : (shot.hit ? 48 : 12);
+      const sev = landed ? 2 : 1;
+      addStrike(s, 'PSILENT_VSPIKE', pts, sev, {
         preDeg: Number(shot.preDelta.toFixed(1)),
         postDeg: Number(postDelta.toFixed(1)),
         retDeg: Number(returnErr.toFixed(1)),
         dtMs: dtAfter,
-      }, now, { deterministic: true, bypassCooldown: s.ruleHits.PSILENT_VSPIKE < 3 });
+        hit: Boolean(shot.hit),
+        killed: Boolean(shot.killed),
+      }, now, { deterministic: landed, bypassCooldown: landed && s.ruleHits.PSILENT_VSPIKE < 3 });
       return true;
     }
     return false;
@@ -519,13 +526,17 @@ export function createAntiCheat({
         const extreme = desyncDeg >= 28;
         const severe = desyncDeg >= 35;
         if (repeated || extreme) {
+          // Neutralize every desynced shot immediately so zero illegal damage lands,
+          // but enforce a 20s strike cooldown so a single browser cursor-warp burst /
+          // mirror bounce (+warp / -warp) never double-counts into an instant 7-day false ban.
           addStrike(s, 'SILENT_AIM_DESYNC', severe ? 50 : 38, 2, {
             desyncDeg: Number(desyncDeg.toFixed(1)),
             hits6s: s.desyncHits.length,
             wpn: player.weapon,
           }, now, {
             deterministic: severe || (repeated && desyncDeg >= 18),
-            bypassCooldown: severe,
+            bypassCooldown: false,
+            cooldownMs: 20000,
           });
           if ((repeated || extreme) && (enforceMode === 'soft' || enforceMode === 'strict')) {
             counters.shotsNeutralized++;
@@ -548,6 +559,7 @@ export function createAntiCheat({
           aim: { yaw: input.yaw, pitch: input.pitch },
           preAim: { yaw: pre.yaw, pitch: pre.pitch },
           preDelta,
+          hit: false,
           killed: false,
         };
         const alreadyPost = shotSeq > 0 ? findPostShotAim(s, shotAt, shotSeq) : null;
@@ -567,9 +579,12 @@ export function createAntiCheat({
     if (!Array.isArray(events) || !events.length || enforceMode === 'off') return;
     for (const ev of events) {
       if (!ev || typeof ev !== 'object') continue;
-      if (ev.type === 'hit' && ev.headshot && ev.weapon !== 'knife') {
+      if (ev.type === 'hit' && ev.weapon !== 'knife') {
         const s = sessions.get(ev.shooterId);
-        if (!s || !s.lastShotAim || now - s.lastShotAt > 200) continue;
+        if (!s) continue;
+        const recentPendingHit = s.pendingShots[s.pendingShots.length - 1];
+        if (recentPendingHit && now - recentPendingHit.t <= 150) recentPendingHit.hit = true;
+        if (!ev.headshot || !s.lastShotAim || now - s.lastShotAt > 200) continue;
         const shooter = room.players.get(ev.shooterId);
         const victim = room.players.get(ev.targetId);
         if (!shooter || !victim) continue;

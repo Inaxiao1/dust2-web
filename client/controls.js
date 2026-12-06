@@ -1,6 +1,15 @@
 const VERSION = 1;
 const STORAGE_KEY = 'dust2.controls.v1';
 const MAX_BINDINGS = 3;
+const WHEEL_SWITCH_PIXEL_THRESHOLD = 28;
+const WHEEL_SWITCH_IDLE_MS = 180;
+const MOUSE_BUTTON_BITS = Object.freeze([
+  ['Mouse0', 1],
+  ['Mouse2', 2],
+  ['Mouse1', 4],
+  ['Mouse3', 8],
+  ['Mouse4', 16],
+]);
 export const CONTROL_ACTIONS = Object.freeze([
   ['forward', '向前移动', '移动'], ['back', '向后移动', '移动'], ['left', '向左移动', '移动'], ['right', '向右移动', '移动'],
   ['jump', '跳跃', '移动'], ['walk', '静步', '移动'], ['crouch', '蹲下', '移动'],
@@ -36,6 +45,7 @@ export class GameControls {
   constructor({ target = globalThis.window, storage = browserStorage(), enabled = () => true, onAction = () => {}, onUntrusted = null, requireTrusted = (typeof globalThis.window !== 'undefined' && typeof globalThis.document !== 'undefined'), mouse = true } = {}) {
     this.target = target; this.storage = storage; this.enabled = enabled; this.onAction = onAction; this.onUntrusted = onUntrusted; this.requireTrusted = Boolean(requireTrusted); this.mouse = mouse;
     this.bindings = copy(DEFAULT_BINDINGS); this.held = new Set(); this.sources = new Map(); this.edges = new Map(); this.listeners = new Set(); this.capture = null; this.persistenceError = null;
+    this._wheelSwitchAccum = 0; this._wheelSwitchAt = -Infinity;
     this._load(); this._index();
     this.handlers = {
       keydown: event => this._keyDown(event), keyup: event => this._release(event.code, event),
@@ -133,10 +143,76 @@ export class GameControls {
     const token = event.deltaY < 0 ? 'WheelUp' : 'WheelDown';
     if (this._captureEvent(token, event)) return;
     const action = this.byToken.get(token); if (!this._allowed(action, event)) return;
-    event.preventDefault?.(); this._edge(action); this.onAction(action, { pressed: true, source: token, event });
+    event.preventDefault?.();
+    // Filter micro pixel-scroll jitter from trackpads / free-spin wheels during weapon cycling
+    // while keeping standard mechanical notches (>= 28px or line/page mode) and scroll-jump instant.
+    if (action === 'previousWeapon' || action === 'nextWeapon') {
+      const deltaMode = Number(event.deltaMode) || 0;
+      const dy = Number(event.deltaY);
+      if (deltaMode === 0 && Math.abs(dy) < WHEEL_SWITCH_PIXEL_THRESHOLD) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - this._wheelSwitchAt > WHEEL_SWITCH_IDLE_MS || Math.sign(this._wheelSwitchAccum) !== Math.sign(dy)) {
+          this._wheelSwitchAccum = 0;
+        }
+        this._wheelSwitchAt = now;
+        this._wheelSwitchAccum += dy;
+        if (Math.abs(this._wheelSwitchAccum) < WHEEL_SWITCH_PIXEL_THRESHOLD) return;
+        this._wheelSwitchAccum = 0;
+      } else {
+        this._wheelSwitchAccum = 0;
+      }
+    }
+    this._edge(action); this.onAction(action, { pressed: true, source: token, event });
     if (!this.held.has(action)) this.onAction(action, { pressed: false, source: token, event });
   }
+  /**
+   * Release any tracked Mouse0..Mouse4 bindings whose `MouseEvent.buttons` bit is already 0
+   * (prevents stuck auto-fire or stuck scope when an embedded iframe misses an outside `mouseup`).
+   * Never affects keyboard or touch bindings.
+   */
+  reconcileMouseButtons(buttonsMask, event = null) {
+    if (!this.mouse || this.sources.size === 0 || !Number.isInteger(buttonsMask) || buttonsMask < 0) return 0;
+    let released = 0;
+    for (let i = 0; i < MOUSE_BUTTON_BITS.length; i++) {
+      const [token, bit] = MOUSE_BUTTON_BITS[i];
+      if (this.sources.has(token) && (buttonsMask & bit) === 0) {
+        this._release(token, event);
+        released++;
+      }
+    }
+    return released;
+  }
+  getWheelPreset() {
+    const up = this.byToken.get('WheelUp') || null;
+    const down = this.byToken.get('WheelDown') || null;
+    if (up === 'previousWeapon' && down === 'nextWeapon') return 'weapons';
+    if (down === 'jump' && (up === null || up === 'jump')) return 'bhop';
+    if (up === null && down === null) return 'off';
+    return 'custom';
+  }
+  applyWheelPreset(preset) {
+    if (!['weapons', 'bhop', 'off'].includes(preset)) return false;
+    this.cancelCapture();
+    this.clear();
+    for (const { id } of CONTROL_ACTIONS) {
+      this.bindings[id] = this.bindings[id].filter(t => t !== 'WheelUp' && t !== 'WheelDown');
+    }
+    if (preset === 'weapons') {
+      if (this.bindings.previousWeapon.length < MAX_BINDINGS) this.bindings.previousWeapon.push('WheelUp');
+      else this.bindings.previousWeapon[MAX_BINDINGS - 1] = 'WheelUp';
+      if (this.bindings.nextWeapon.length < MAX_BINDINGS) this.bindings.nextWeapon.push('WheelDown');
+      else this.bindings.nextWeapon[MAX_BINDINGS - 1] = 'WheelDown';
+    } else if (preset === 'bhop') {
+      if (!this.bindings.jump.includes('WheelDown')) {
+        if (this.bindings.jump.length < MAX_BINDINGS) this.bindings.jump.push('WheelDown');
+        else this.bindings.jump[MAX_BINDINGS - 1] = 'WheelDown';
+      }
+    }
+    this._index(); this._save(); this._notify();
+    return true;
+  }
   clear() {
+    this._wheelSwitchAccum = 0; this._wheelSwitchAt = -Infinity;
     const active = [...this.held]; this.held.clear(); this.sources.clear(); this.edges.clear();
     for (const action of active) this.onAction(action, { pressed: false, source: 'clear', event: null });
   }

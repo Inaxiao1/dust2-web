@@ -142,3 +142,51 @@ test('crouch defaults to web-safe KeyC plus ControlLeft, migrates legacy Ctrl-on
   assert.deepEqual(preserved.controls.getBindings().jump, ['Space', 'KeyC']);
   preserved.controls.destroy();
 });
+
+test('reconcileMouseButtons releases stuck mouse buttons without affecting keyboard binds', () => {
+  const { controls, target, press, release } = setup();
+  controls.setBinding('fire', 'KeyK', { slot: 1 });
+  event(target, 'mousedown', { button: 0 });
+  event(target, 'mousedown', { button: 2 });
+  press('KeyK');
+  assert.equal(controls.down('fire'), true);
+  assert.equal(controls.down('altFire'), true);
+  // Lost mouseup outside iframe: buttons bitmask is now 0, so Mouse0 & Mouse2 release,
+  // while KeyK keeps fire held!
+  const released = controls.reconcileMouseButtons(0);
+  assert.equal(released, 2);
+  assert.equal(controls.down('altFire'), false);
+  assert.equal(controls.down('fire'), true);
+  release('KeyK');
+  assert.equal(controls.down('fire'), false);
+  controls.destroy();
+});
+
+test('wheel weapon switch filters trackpad micro-drift while keeping mechanical clicks and presets crisp', () => {
+  const { controls, target } = setup();
+  // Small smooth-scroll ticks (< 28px) do not spam weapon switches until accumulated >= 28px
+  for (let i = 0; i < 4; i++) event(target, 'wheel', { deltaY: 6, deltaMode: 0 });
+  assert.equal(controls.consume('nextWeapon'), false);
+  event(target, 'wheel', { deltaY: 6, deltaMode: 0 }); // total 30px >= 28px
+  assert.equal(controls.consume('nextWeapon'), true);
+  // Direction flip resets partial drift
+  event(target, 'wheel', { deltaY: 20, deltaMode: 0 });
+  event(target, 'wheel', { deltaY: -10, deltaMode: 0 });
+  assert.equal(controls.consume('previousWeapon'), false);
+  // Standard mechanical wheel notch fires immediately
+  event(target, 'wheel', { deltaY: -120, deltaMode: 0 });
+  assert.equal(controls.consume('previousWeapon'), true);
+
+  // Wheel presets round-trip cleanly without erasing Space jump
+  assert.equal(controls.getWheelPreset(), 'weapons');
+  assert.equal(controls.applyWheelPreset('bhop'), true);
+  assert.equal(controls.getWheelPreset(), 'bhop');
+  assert.deepEqual(controls.getBindings().jump, ['Space', 'WheelDown']);
+  assert.deepEqual(controls.getBindings().nextWeapon, []);
+  assert.equal(controls.applyWheelPreset('off'), true);
+  assert.equal(controls.getWheelPreset(), 'off');
+  assert.deepEqual(controls.getBindings().jump, ['Space']);
+  assert.equal(controls.applyWheelPreset('weapons'), true);
+  assert.equal(controls.getWheelPreset(), 'weapons');
+  controls.destroy();
+});

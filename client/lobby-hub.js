@@ -11,7 +11,8 @@ import touchLayoutEditorCss from './touch-layout-editor.css?inline';
 import { preferences } from './persistence.js';
 import { getSharedToyProgress } from './toy-cloud-progress.js';
 import { initDownloadOrigin } from './download-origin.js';
-import { DEFAULT_CROSSHAIR, normalizeCrosshair } from '../shared/cs2-settings.js';
+import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, normalizeMousePrefs } from '../shared/cs2-settings.js';
+import { shouldTryUnadjustedPointerLock, shouldTryPointerRawUpdate } from '../shared/touch-input.js';
 import { normalizeVideo, viewportSize } from '../shared/video-settings.js';
 import { normalizeBotDifficulty } from '../shared/bot-difficulty.js';
 import { normalizeClarity, normalizeFlatScale } from '../shared/render-quality.js';
@@ -54,9 +55,21 @@ function createHub() {
     const storedSettings = preferences.readJSON('dust2.cs-settings.v1');
     const videoDefaults = { aspect: '4:3', display: 'stretch' };
     let video = normalizeVideo({ ...videoDefaults, ...storedSettings });
-    let sensitivity = Math.max(0.05, Math.min(100, Number(storedSettings.sensitivity) || 1));
+    let sensitivity = Math.max(0.05, Math.min(100, Number(storedSettings.sensitivity) || DEFAULT_SENSITIVITY));
     let zoomSensitivity = Math.max(0.05, Math.min(10, Number(storedSettings.zoomSensitivity) || 1));
     let invertY = Boolean(storedSettings.invertY);
+    const initialMousePrefs = normalizeMousePrefs(storedSettings);
+    let pitchScale = initialMousePrefs.pitchScale;
+    let holdToZoom = initialMousePrefs.holdToZoom;
+    let rawInput = initialMousePrefs.rawInput;
+    let lowLatencyMouse = initialMousePrefs.lowLatencyMouse;
+    let spikeFilter = initialMousePrefs.spikeFilter;
+    const ua = globalThis.navigator?.userAgent || '';
+    const platformRawSupported = shouldTryUnadjustedPointerLock(ua);
+    const platformLowLatencySupported = shouldTryPointerRawUpdate(ua, {
+      secureContext: Boolean(globalThis.isSecureContext),
+      supported: typeof document !== 'undefined' && 'onpointerrawupdate' in document,
+    });
     let crosshairSettings = normalizeCrosshair(storedSettings.crosshair || DEFAULT_CROSSHAIR);
     let quality = preferences.getItem('dust2.quality.v2') === 'high' ? 'high' : 'low';
     let visualStyle = getStoredVisualStyle();
@@ -75,6 +88,11 @@ function createHub() {
           sensitivity,
           zoomSensitivity,
           invertY,
+          pitchScale,
+          holdToZoom,
+          rawInput,
+          lowLatencyMouse,
+          spikeFilter,
           crosshair: crosshairSettings,
           quality,
           brightness,
@@ -110,10 +128,26 @@ function createHub() {
       crosshair,
       videoDefaults,
       isInMatch: () => false,
+      getMouseTelemetry: () => ({
+        platformRawSupported,
+        rawActive: false,
+        rawVerified: false,
+        rawDowngraded: false,
+        rawInput,
+        platformLowLatencySupported,
+        lowLatencyActive: false,
+        droppedSpikes: 0,
+        lockMode: 'none',
+      }),
       getSettings: () => ({
         sensitivity,
         zoomSensitivity,
         invertY,
+        pitchScale,
+        holdToZoom,
+        rawInput,
+        lowLatencyMouse,
+        spikeFilter,
         crosshair: crosshairSettings,
         quality,
         visualStyle,
@@ -132,6 +166,11 @@ function createHub() {
         if (values.sensitivity !== undefined) sensitivity = values.sensitivity;
         if (values.zoomSensitivity !== undefined) zoomSensitivity = values.zoomSensitivity;
         if (values.invertY !== undefined) invertY = Boolean(values.invertY);
+        if (values.pitchScale !== undefined) pitchScale = normalizeMousePrefs({ pitchScale: values.pitchScale }).pitchScale;
+        if (values.holdToZoom !== undefined) holdToZoom = Boolean(values.holdToZoom);
+        if (values.rawInput !== undefined) rawInput = Boolean(values.rawInput);
+        if (values.lowLatencyMouse !== undefined) lowLatencyMouse = Boolean(values.lowLatencyMouse);
+        if (values.spikeFilter !== undefined) spikeFilter = Boolean(values.spikeFilter);
         if (values.crosshair) crosshairSettings = values.crosshair;
         if (values.visualStyle !== undefined) {
           visualStyle = setStoredVisualStyle(values.visualStyle);

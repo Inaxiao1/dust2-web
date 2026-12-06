@@ -62,6 +62,31 @@ export function normalizeAimSettings(settings = {}) {
   };
 }
 
+export const DEFAULT_PITCH_SCALE = 1;
+export const MIN_PITCH_SCALE = 0.25;
+export const MAX_PITCH_SCALE = 2;
+
+export function normalizeMousePrefs(settings = {}) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  return {
+    pitchScale: Math.round(finite(s.pitchScale, DEFAULT_PITCH_SCALE, MIN_PITCH_SCALE, MAX_PITCH_SCALE) * 100) / 100,
+    holdToZoom: flag(s.holdToZoom, false),
+    rawInput: flag(s.rawInput, true),
+    lowLatencyMouse: flag(s.lowLatencyMouse, true),
+    spikeFilter: flag(s.spikeFilter, true),
+  };
+}
+
+export function wrapAngleRad(rad) {
+  if (!Number.isFinite(rad)) return 0;
+  let r = rad;
+  const twoPi = Math.PI * 2;
+  if (r > Math.PI || r < -Math.PI) {
+    r = ((r + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
+  }
+  return r;
+}
+
 export const DONK_CROSSHAIR_SOURCE = Object.freeze({
   player: 'donk', date: '2026-09-06', match: 'Spirit vs MOUZ', map: 'Nuke',
   url: 'https://totalcsgo.com/crosshairs/donk',

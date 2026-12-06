@@ -853,3 +853,75 @@ test('hardened anti-cheat kicks 2 spaced >=35deg SILENT_AIM_DESYNC shots (7-day 
   }
   assert.equal(ac.getSession(tabber.id).risk, 0, 'alt-tab return incurs 0 BACKTRACK_SPOOF noise');
 });
+
+test('browser cursor-warp glitches (rapid desync burst & missed V-spikes) never auto-ban 0-hit players, while landed pSilent V-spikes still kick', () => {
+  const events = [];
+  let legitKicked = null;
+  let vspikeLegitKicked = null;
+  let realCheaterKicked = null;
+  const ac = createAntiCheat({
+    mapId: 'de_dust2',
+    enforceMode: 'soft',
+    emitEvent: (ev) => events.push(ev),
+  });
+
+  // 1. Two >=35 deg desync shots inside 5s (e.g. cursor warp + bounce) are both neutralized,
+  //    but 20s strike cooldown prevents double-counting into an instant 7-day false ban.
+  const warpPlayer = makePlayer('p_warp', 'T', { weapon: 'usp' });
+  ac.startSession({
+    playerId: warpPlayer.id,
+    uid: 'toid_warp_legit',
+    ipHash: '333333333333',
+    name: 'sincere888',
+    room: 'R2',
+    onKick: (info) => { legitKicked = info; },
+  });
+  assert.equal(ac.evaluateShot(warpPlayer, { seq: 10, yaw: 0.9, pitch: 0, moves: [{ yaw: 0, pitch: 0 }] }, null, 100_000).allow, false);
+  assert.equal(ac.evaluateShot(warpPlayer, { seq: 12, yaw: 2.2, pitch: 0, moves: [{ yaw: 0, pitch: 0 }] }, null, 105_000).allow, false);
+  assert.equal(ac.evaluateShot(warpPlayer, { seq: 14, yaw: 1.5, pitch: 0, moves: [{ yaw: 0, pitch: 0 }] }, null, 113_000).allow, false);
+  assert.equal(legitKicked, null, 'rapid cursor-warp desync cluster within 20s must not false-ban');
+
+  // 2. Two MISSED 170-deg V-spike shots (browser warp-back, 0 hits / 0 kills) log sev=1 only and never auto-ban.
+  const vspikeLegit = makePlayer('p_vs_miss', 'CT', { weapon: 'ak47' });
+  ac.startSession({
+    playerId: vspikeLegit.id,
+    uid: 'toid_vs_miss',
+    ipHash: '444444444444',
+    name: '熬熬夜是山',
+    room: 'R2',
+    onKick: (info) => { vspikeLegitKicked = info; },
+  });
+  for (let round = 0; round < 2; round++) {
+    const baseT = 200_000 + round * 40_000;
+    const baseSeq = 10 + round * 20;
+    ac.onInput(vspikeLegit, { seq: baseSeq, forward: 0, right: 0, yaw: 0, pitch: 0, fire: false, moves: [] }, null, baseT);
+    ac.evaluateShot(vspikeLegit, { seq: baseSeq + 1, yaw: 2.95, pitch: 0, moves: [{ yaw: 2.95, pitch: 0 }] }, { receivedAt: baseT + 33 }, baseT + 33);
+    ac.onInput(vspikeLegit, { seq: baseSeq + 1, forward: 0, right: 0, yaw: 2.95, pitch: 0, fire: true, moves: [] }, null, baseT + 33);
+    ac.onInput(vspikeLegit, { seq: baseSeq + 2, forward: 0, right: 0, yaw: 0.01, pitch: 0, fire: false, moves: [] }, null, baseT + 66);
+  }
+  assert.equal(vspikeLegitKicked, null, 'missed V-spikes (0 hit / 0 kill) must never auto-ban');
+  assert.equal(ac.getSession(vspikeLegit.id).deterministicHits, 0);
+
+  // 3. Real pSilent aimbot landing 2 actual hits with V-spikes STILL triggers deterministic kick + 7-day ban.
+  const psilentReal = makePlayer('c_vs_hit', 'T', { weapon: 'ak47', x: 0, y: 0, z: 0 });
+  const victim = makePlayer('v_vs', 'CT', { x: 0, y: 0, z: -15 });
+  const mockRoom = { players: new Map([[psilentReal.id, psilentReal], [victim.id, victim]]) };
+  ac.startSession({
+    playerId: psilentReal.id,
+    uid: 'toid_vs_cheat',
+    ipHash: '555555555555',
+    name: 'RealPSilent',
+    room: 'R2',
+    onKick: (info) => { realCheaterKicked = info; },
+  });
+  for (let shot = 0; shot < 2; shot++) {
+    const baseT = 300_000 + shot * 2000;
+    const baseSeq = 10 + shot * 10;
+    ac.onInput(psilentReal, { seq: baseSeq, forward: 0, right: 0, yaw: 0, pitch: 0, fire: false, moves: [] }, null, baseT);
+    ac.evaluateShot(psilentReal, { seq: baseSeq + 1, yaw: 0.8, pitch: 0, moves: [{ yaw: 0.8, pitch: 0 }] }, { receivedAt: baseT + 33 }, baseT + 33);
+    ac.observeRoomEvents(mockRoom, [{ type: 'hit', headshot: false, weapon: 'ak47', shooterId: psilentReal.id, targetId: victim.id }], baseT + 34);
+    ac.onInput(psilentReal, { seq: baseSeq + 1, forward: 0, right: 0, yaw: 0.8, pitch: 0, fire: true, moves: [] }, null, baseT + 33);
+    ac.onInput(psilentReal, { seq: baseSeq + 2, forward: 0, right: 0, yaw: 0.005, pitch: 0, fire: false, moves: [] }, null, baseT + 66);
+  }
+  assert.ok(realCheaterKicked !== null, 'real pSilent V-spike landing 2 hits must still kick and ban');
+});

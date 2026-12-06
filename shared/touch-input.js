@@ -24,13 +24,23 @@ export function touchModeEnabled(mode,coarse,userAgent='',maxTouchPoints=0,opts=
  }
  return false;
 }
-// `{ unadjustedMovement: true }` rejects with NotSupportedError/PointerLockError/SecurityError on macOS,
-// Linux, Firefox, Safari, sandboxed iframes (e.g. Bilibili Toy), and desktop WebView wrappers,
-// which can consume transient user activation before fallback runs.
+// `{ unadjustedMovement: true }` provides OS raw mouse input on Windows Chrome/Edge
+// (preventing cursor-warp movementX spikes even inside embedded iframes such as Bilibili Toy).
+// Exclude macOS, Linux, Firefox, Safari, Electron, mobile, and Chinese WebView wrappers where
+// it rejects immediately; runtime callers still permanently downgrade to standard pointer lock
+// on any error or timeout.
 export function shouldTryUnadjustedPointerLock(userAgent='',opts=null){
- if(opts?.inIframe)return false;
+ if(opts?.allowUnadjusted===false)return false;
  const ua=String(userAgent||'');
  return /Windows/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod|QQBrowser|MicroMessenger|Quark|UCBrowser|360SE|Sogou|LBBROWSER|HuaweiBrowser/i.test(ua);
+}
+// `pointerrawupdate` bypasses rAF event coalescing on secure-context desktop Chromium,
+// delivering sub-frame mouse deltas before mid-frame `mousedown` flick shots.
+// Excluded on macOS (HiDPI scaling & uneven OS coalescing quirks), Firefox, Safari, and mobile WebViews.
+export function shouldTryPointerRawUpdate(userAgent='',opts=null){
+ if(opts?.enabled===false||opts?.secureContext===false||opts?.supported===false)return false;
+ const ua=String(userAgent||'');
+ return /(?:Windows|X11;\s*Linux)/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod|QQBrowser|MicroMessenger|Quark|UCBrowser|360SE|Sogou|LBBROWSER|HuaweiBrowser/i.test(ua);
 }
 export function joystickVector(dx,dy,radius=52,deadzone=.12){
  const length=Math.hypot(dx,dy),strength=clamp((length/radius-deadzone)/(1-deadzone),0,1);

@@ -457,6 +457,11 @@ export function encodeToyCloudSnapshot({ progress, loadout = null, settings = nu
       if (Number.isFinite(Number(s.sensitivity))) csCompact.sens = round3(s.sensitivity);
       if (Number.isFinite(Number(s.zoomSensitivity))) csCompact.zsens = round3(s.zoomSensitivity);
       if (s.invertY === true) csCompact.invY = 1;
+      if (Number.isFinite(Number(s.pitchScale)) && Math.abs(Number(s.pitchScale) - 1) > 1e-4) csCompact.ps = round3(s.pitchScale);
+      if (s.holdToZoom === true) csCompact.htz = 1;
+      if (s.rawInput === false) csCompact.raw = 0;
+      if (s.lowLatencyMouse === false) csCompact.llm = 0;
+      if (s.spikeFilter === false) csCompact.spf = 0;
       const chDiff = compactCrosshair(s.crosshair);
       if (chDiff) csCompact.ch = chDiff;
       if (typeof s.aspect === 'string') csCompact.asp = s.aspect;
@@ -645,6 +650,11 @@ export function decodeToyCloudSnapshot(rawCloudMap, fallbackUid = '') {
         ...(c.sens !== undefined ? { sensitivity: c.sens } : {}),
         ...(c.zsens !== undefined ? { zoomSensitivity: c.zsens } : {}),
         invertY: Boolean(c.invY),
+        ...(c.ps !== undefined ? { pitchScale: c.ps } : {}),
+        ...(c.htz ? { holdToZoom: true } : {}),
+        ...(c.raw === 0 ? { rawInput: false } : {}),
+        ...(c.llm === 0 ? { lowLatencyMouse: false } : {}),
+        ...(c.spf === 0 ? { spikeFilter: false } : {}),
         crosshair: expandCrosshair(c.ch),
         ...(mainCfg.q ? { quality: mainCfg.q } : {}),
         ...(mainCfg.br !== undefined ? { brightness: mainCfg.br } : {}),
