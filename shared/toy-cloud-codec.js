@@ -58,7 +58,11 @@ export const CLOUD_SLOT_BUDGET = Object.freeze({
   weaponKills: { prefix: 'cs2_wk_', maxKeys: 2 },
   grantedSkins: { prefix: 'cs2_gs_', maxKeys: 10 },
   grantedAgents: { prefix: 'cs2_ga_', maxKeys: 2 },
+  grantedGloves: { prefix: 'cs2_glv', maxKeys: 1 },
+  economy: { prefix: 'cs2_econ', maxKeys: 1 },
+  caseHistory: { prefix: 'cs2_hist', maxKeys: 1 },
   readMails: { prefix: 'cs2_mr_', maxKeys: 8 },
+  claimedVideos: { prefix: 'cs2_vid_', maxKeys: 8 },
   claimedMails: { prefix: 'cs2_mc_', maxKeys: 8 },
   customItems: { prefix: 'cs2_ci_', maxKeys: 32 },
   loadoutMeta: { prefix: 'cs2_lo_meta', maxKeys: 1 },
@@ -87,6 +91,7 @@ export const SYNCED_SETTING_KEYS = Object.freeze([
   'dust2.motion.v1',
   'dust2.fullscreen.v1',
   'dust2.touch-layout.v1',
+  'dust2.gloves.v1',
 ]);
 
 const textEncoder = new TextEncoder();
@@ -318,17 +323,19 @@ export function readLocalSettingsSnapshot(storage, updatedAt = 0) {
   const motionRaw = storage.readJSON ? storage.readJSON('dust2.motion.v1', null) : safeParseJSON(storage.getItem?.('dust2.motion.v1'));
   const fullscreenRaw = storage.readJSON ? storage.readJSON('dust2.fullscreen.v1', null) : safeParseJSON(storage.getItem?.('dust2.fullscreen.v1'));
   const touchLayoutRaw = storage.readJSON ? storage.readJSON('dust2.touch-layout.v1', null) : safeParseJSON(storage.getItem?.('dust2.touch-layout.v1'));
+  const glovesRaw = storage.readJSON ? storage.readJSON('dust2.gloves.v1', null) : safeParseJSON(storage.getItem?.('dust2.gloves.v1'));
 
   const hasAny = Boolean(
     csRaw || quality !== null || brightnessRaw !== null || visualStyle !== null || mapStyle !== null ||
     frameLimitRaw !== null || mouseDpiRaw !== null || volumeRaw !== null || musicKit !== null ||
-    musicVolumeRaw !== null || controlsRaw || touchRaw || motionRaw || fullscreenRaw || touchLayoutRaw,
+    musicVolumeRaw !== null || controlsRaw || touchRaw || motionRaw || fullscreenRaw || touchLayoutRaw || glovesRaw,
   );
   if (!hasAny) return null;
 
   return {
     updatedAt: Math.max(0, Math.floor(Number(updatedAt) || 0)),
     csSettings: csRaw && typeof csRaw === 'object' ? csRaw : null,
+    gloveId: typeof glovesRaw?.equipped === 'string' && glovesRaw.equipped.length <= 48 ? glovesRaw.equipped : null,
     quality: quality === 'high' || quality === 'low' ? quality : null,
     brightness: brightnessRaw !== null && Number.isFinite(Number(brightnessRaw)) ? Math.max(60, Math.min(160, Number(brightnessRaw))) : null,
     visualStyle: typeof visualStyle === 'string' && visualStyle.length <= 24 ? visualStyle : null,
@@ -357,6 +364,9 @@ export function applySettingsSnapshotToStorage(storage, settings) {
   };
   if (settings.csSettings && typeof settings.csSettings === 'object') {
     set('dust2.cs-settings.v1', JSON.stringify(settings.csSettings));
+  }
+  if (typeof settings.gloveId === 'string' && settings.gloveId) {
+    set('dust2.gloves.v1', JSON.stringify({ equipped: settings.gloveId }));
   }
   if (settings.quality !== null && settings.quality !== undefined) set('dust2.quality.v2', settings.quality);
   if (settings.brightness !== null && settings.brightness !== undefined) set('dust2.brightness', String(settings.brightness));
@@ -413,11 +423,49 @@ export function encodeToyCloudSnapshot({ progress, loadout = null, settings = nu
   // 2. Per-weapon mastery kills (0..2 keys)
   Object.assign(entries, packObjectChunks(p.weaponKills, CLOUD_SLOT_BUDGET.weaponKills.prefix, CLOUD_SLOT_BUDGET.weaponKills.maxKeys));
 
-  // 3. Mailbox / event granted skins & agents (0..12 keys)
+  // 3. Mailbox / event / case granted skins, agents, gloves & case economy
   Object.assign(entries, packArrayChunks(p.grantedSkins, CLOUD_SLOT_BUDGET.grantedSkins.prefix, CLOUD_SLOT_BUDGET.grantedSkins.maxKeys));
   Object.assign(entries, packArrayChunks(p.grantedAgents, CLOUD_SLOT_BUDGET.grantedAgents.prefix, CLOUD_SLOT_BUDGET.grantedAgents.maxKeys));
+  if (p.grantedGloves.length > 0) {
+    const glvEncoded = JSON.stringify(p.grantedGloves);
+    if (utf8ByteLength(glvEncoded) <= TOY_CLOUD_SAFE_VALUE_BYTES) entries.cs2_glv = glvEncoded;
+  }
+  const e = p.economy;
+  const hasEconomy = Boolean(
+    e.points || e.totalPointsEarned || e.totalPointsSpent || e.totalCasesOpened ||
+    e.pityRare || e.pityGold || e.matchesSinceDrop || e.claimedLevel ||
+    e.dailyDrops || e.dailyDropDay || Object.keys(e.cases || {}).length,
+  );
+  if (hasEconomy) {
+    const econCompact = {
+      v: TOY_CLOUD_SCHEMA_VERSION,
+      pt: e.points,
+      te: e.totalPointsEarned,
+      ts: e.totalPointsSpent,
+      co: e.totalCasesOpened,
+      pr: e.pityRare,
+      pg: e.pityGold,
+      md: e.matchesSinceDrop,
+      cl: e.claimedLevel,
+      ...(e.dailyDropDay ? { dd: e.dailyDropDay, dc: e.dailyDrops } : {}),
+      ...(Object.keys(e.cases || {}).length ? { c: e.cases } : {}),
+    };
+    const econEncoded = JSON.stringify(econCompact);
+    if (utf8ByteLength(econEncoded) <= TOY_CLOUD_SAFE_VALUE_BYTES) entries.cs2_econ = econEncoded;
+  }
+  if (e.recentDrops && e.recentDrops.length > 0) {
+    const histCompact = [];
+    for (const d of e.recentDrops.slice(0, 12)) {
+      const row = [d.caseId, d.kind === 'glove' ? 1 : 0, d.itemId, d.rarity, d.duplicate ? 1 : 0, d.refund || 0, d.at || 0];
+      const next = [...histCompact, row];
+      if (utf8ByteLength(JSON.stringify(next)) <= TOY_CLOUD_SAFE_VALUE_BYTES) histCompact.push(row);
+      else break;
+    }
+    if (histCompact.length > 0) entries.cs2_hist = JSON.stringify(histCompact);
+  }
 
   // 4. Mailbox claimed & read-only IDs (deduped: claimed IDs are implicitly read!)
+  Object.assign(entries, packArrayChunks(p.claimedVideoIds, CLOUD_SLOT_BUDGET.claimedVideos.prefix, CLOUD_SLOT_BUDGET.claimedVideos.maxKeys));
   const claimedSet = new Set(p.claimedMailIds);
   const readOnlyIds = p.readMailIds.filter((id) => !claimedSet.has(id));
   Object.assign(entries, packArrayChunks(p.claimedMailIds, CLOUD_SLOT_BUDGET.claimedMails.prefix, CLOUD_SLOT_BUDGET.claimedMails.maxKeys));
@@ -484,6 +532,7 @@ export function encodeToyCloudSnapshot({ progress, loadout = null, settings = nu
     if (settings.mapStyle) mainCfg.ms = settings.mapStyle;
     if (settings.frameLimit !== null && settings.frameLimit !== undefined) mainCfg.fps = settings.frameLimit;
     if (settings.mouseDpi !== null && settings.mouseDpi !== undefined) mainCfg.dpi = settings.mouseDpi;
+    if (typeof settings.gloveId === 'string' && settings.gloveId) mainCfg.glv = settings.gloveId;
     if (Object.keys(mainCfg).length > 2) {
       const mainEncoded = JSON.stringify(mainCfg);
       if (utf8ByteLength(mainEncoded) <= TOY_CLOUD_SAFE_VALUE_BYTES) {
@@ -542,6 +591,8 @@ export function decodeToyCloudSnapshot(rawCloudMap, fallbackUid = '') {
   const hasLegacyProgress = typeof map[LEGACY_CLOUD_KEY_PROGRESS] === 'string';
   const hasLegacyLoadout = typeof map[LEGACY_CLOUD_KEY_LOADOUT] === 'string';
   const hasV2Progress = typeof map.cs2_core === 'string' ||
+    typeof map.cs2_econ === 'string' ||
+    typeof map.cs2_glv === 'string' ||
     Object.keys(map).some((k) => /^(?:cs2_wk_|cs2_gs_|cs2_ga_|cs2_mr_|cs2_mc_|cs2_ci_)\d+$/.test(k));
 
   let legacyProgress = null;
@@ -556,6 +607,35 @@ export function decodeToyCloudSnapshot(rawCloudMap, fallbackUid = '') {
     const weaponKills = unpackObjectChunks(map, CLOUD_SLOT_BUDGET.weaponKills.prefix);
     const grantedSkins = unpackArrayChunks(map, CLOUD_SLOT_BUDGET.grantedSkins.prefix);
     const grantedAgents = unpackArrayChunks(map, CLOUD_SLOT_BUDGET.grantedAgents.prefix);
+    const grantedGlovesRaw = safeParseJSON(map.cs2_glv);
+    const grantedGloves = Array.isArray(grantedGlovesRaw) ? grantedGlovesRaw : [];
+    const econRaw = safeParseJSON(map.cs2_econ);
+    const histRaw = safeParseJSON(map.cs2_hist);
+    const recentDrops = Array.isArray(histRaw)
+      ? histRaw.map((row) => Array.isArray(row) ? ({
+          caseId: row[0],
+          kind: row[1] === 1 ? 'glove' : 'skin',
+          itemId: row[2],
+          rarity: row[3],
+          duplicate: Boolean(row[4]),
+          refund: row[5] || 0,
+          at: row[6] || 0,
+        }) : row)
+      : [];
+    const economy = econRaw && typeof econRaw === 'object' ? {
+      points: econRaw.pt ?? 0,
+      totalPointsEarned: econRaw.te ?? 0,
+      totalPointsSpent: econRaw.ts ?? 0,
+      totalCasesOpened: econRaw.co ?? 0,
+      pityRare: econRaw.pr ?? 0,
+      pityGold: econRaw.pg ?? 0,
+      matchesSinceDrop: econRaw.md ?? 0,
+      dailyDropDay: econRaw.dd ?? '',
+      dailyDrops: econRaw.dc ?? 0,
+      claimedLevel: econRaw.cl ?? 0,
+      cases: econRaw.c && typeof econRaw.c === 'object' ? econRaw.c : {},
+      recentDrops,
+    } : { recentDrops };
     const claimedMailIds = unpackArrayChunks(map, CLOUD_SLOT_BUDGET.claimedMails.prefix);
     const readOnlyIds = unpackArrayChunks(map, CLOUD_SLOT_BUDGET.readMails.prefix);
     const rawItems = unpackArrayChunks(map, CLOUD_SLOT_BUDGET.customItems.prefix);
@@ -576,8 +656,11 @@ export function decodeToyCloudSnapshot(rawCloudMap, fallbackUid = '') {
       weaponKills,
       grantedSkins,
       grantedAgents,
+      grantedGloves,
       bonusXp: core.xp ?? 0,
+      economy,
       customItems,
+      claimedVideoIds: unpackArrayChunks(map, CLOUD_SLOT_BUDGET.claimedVideos.prefix),
       claimedMailIds,
       readMailIds: [...readOnlyIds, ...claimedMailIds],
       social: {
@@ -676,6 +759,7 @@ export function decodeToyCloudSnapshot(rawCloudMap, fallbackUid = '') {
       mapStyle: mainCfg?.ms ?? null,
       frameLimit: mainCfg?.fps ?? null,
       mouseDpi: mainCfg?.dpi ?? null,
+      gloveId: typeof mainCfg?.glv === 'string' && mainCfg.glv ? mainCfg.glv : null,
       volume: audCfg?.vol ?? null,
       musicKit: audCfg?.kit ?? null,
       musicVolume: audCfg?.mvol ?? null,
@@ -769,8 +853,10 @@ export function measureToyCloudUsage(entries) {
       k.startsWith('cs2_gs_') ? 'grantedSkins' :
       k.startsWith('cs2_ga_') ? 'grantedAgents' :
       k.startsWith('cs2_mr_') ? 'readMails' :
+      k.startsWith('cs2_vid_') ? 'claimedVideos' :
       k.startsWith('cs2_mc_') ? 'claimedMails' :
       k.startsWith('cs2_ci_') ? 'customItems' :
+      k === 'cs2_glv' || k === 'cs2_econ' || k === 'cs2_hist' ? 'economy' :
       k.startsWith('cs2_lo_') ? 'loadout' :
       k.startsWith('cs2_cfg_') ? 'settings' : 'legacy';
     if (!breakdown[group]) breakdown[group] = { keys: 0, bytes: 0 };

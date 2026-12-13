@@ -83,10 +83,10 @@ function node(tag, className, text) {
 }
 
 export function mountRoomDirectory(section, {
-  graphics, onJoin, onCount, lastSession, visible = () => true,
+  graphics, onJoin, onCount, lastSession, thumbnail, visible = () => true,
 }) {
   const heading = node('div', 'directory-heading', '');
-  const title = node('h2', '', '联机大厅');
+  const title = node('h2', '', thumbnail ? '在线房间' : '联机大厅');
   const refreshButton = node('button', 'directory-refresh', '刷新房间');
   refreshButton.type = 'button';
   heading.append(title, refreshButton);
@@ -95,6 +95,7 @@ export function mountRoomDirectory(section, {
   const list = node('div', 'directory-list', '');
   section.append(heading, status, list);
   let rooms = null, clusterMeta = null, signature = null, request = null, nextPoll, deadline;
+  let expandedRoom = null;
   let away = false, disposed = false, partial = false;
 
   function setStatus(value) {
@@ -108,7 +109,6 @@ export function mountRoomDirectory(section, {
     const targetTag = Number.isInteger(room.winTarget) && room.winTarget > 0
       ? (room.mode === 'deathmatch' ? ` · ${room.winTarget}杀` : ` · ${room.winTarget}胜`)
       : '';
-    const header = node('header', 'directory-card-header', '');
     const heading = node('div', 'directory-match', '');
     const mode = node('div', 'directory-mode', '');
     mode.append(node('span', '', modeLabels[room.mode] + targetTag));
@@ -121,7 +121,6 @@ export function mountRoomDirectory(section, {
     heading.append(node('h3', '', name), mode);
     const code = node('div', 'directory-code', '');
     code.append(node('span', '', '房间号'), node('strong', '', room.code));
-    header.append(heading, code);
 
     const stats = node('dl', 'directory-stats', '');
     const statItems = [
@@ -160,6 +159,39 @@ export function mountRoomDirectory(section, {
         if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !disposed) onJoin?.(event, room);
       };
     }
+    if (thumbnail) {
+      // Lobby rows keep the join action visible while secondary stats expand in place.
+      const key = room.mapId + ':' + room.code;
+      const details = node('details', 'room-details', '');
+      const summary = node('summary', 'room-summary', '');
+      const src = thumbnail(room.mapId);
+      if (src) {
+        const thumb = node('img', 'directory-thumb', '');
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumb.onerror = () => thumb.remove();
+        thumb.src = src;
+        summary.append(thumb);
+      }
+      summary.append(heading, node('strong', 'room-players', room.humans + '/' + room.capacity));
+      summary.title = '查看房间号、区域和对局信息';
+      summary.dataset.room = 'details:' + key;
+      footer.append(region, code);
+      details.append(summary, footer, stats);
+      details.open = expandedRoom === key;
+      details.ontoggle = () => {
+        if (!details.isConnected) return;
+        if (details.open) {
+          expandedRoom = key;
+          for (const other of list.querySelectorAll('details[open]')) if (other !== details) other.open = false;
+        } else if (expandedRoom === key) expandedRoom = null;
+      };
+      action.textContent = joinable ? (rejoin ? '重连' : locked ? '密码' : '加入') : (seats ? '节点满' : '已满');
+      card.append(details, action);
+      return card;
+    }
+    const header = node('header', 'directory-card-header', '');
+    header.append(heading, code);
     footer.append(region, action);
     card.append(header, stats, footer);
     return card;
@@ -175,7 +207,7 @@ export function mountRoomDirectory(section, {
     const focusedRoom = document.activeElement?.dataset?.room;
     list.replaceChildren(...rooms.map(room => row(room, graphicsMode, last)));
     if (focusedRoom) {
-      const next = Array.from(list.querySelectorAll('a')).find(link => link.dataset.room === focusedRoom);
+      const next = Array.from(list.querySelectorAll('[data-room]')).find(link => link.dataset.room === focusedRoom);
       (next || refreshButton).focus({preventScroll:true});
     }
     const humans = rooms.reduce((count, room) => count + room.humans, 0);

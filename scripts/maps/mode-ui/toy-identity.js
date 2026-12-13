@@ -6,9 +6,21 @@
  */
 const SDK_URL = 'https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js';
 const IDENTITY_KEY = 'cs.toy.identity.v1';
+const IDENTITY_TOKEN_KEY = 'cs.toy.id-token.v1';
 const GUEST_ID_KEY = 'cs.toy.guest-id.v1';
+const TOKEN_REFRESH_LEAD_MS = 90 * 1000;
 const BVID_PATTERN = /^BV1[0-9A-Za-z]{9}$/;
 const loaders = new WeakMap();
+
+function safeSessionStorage() {
+  try { return globalThis.sessionStorage ?? null; } catch { return null; }
+}
+
+function normalizeExpiryMs(rawExpiresAt, now = Date.now()) {
+  const n = Number(rawExpiresAt);
+  if (!Number.isFinite(n) || n <= 0) return now + 9 * 60 * 1000;
+  return n < 1e12 ? Math.floor(n * 1000) : Math.floor(n);
+}
 
 export const DEFAULT_TOY_SOCIAL_CONFIG = Object.freeze({
   authorMid: '49800433',
@@ -307,6 +319,10 @@ export class ToyIdentity extends EventTarget {
         : fallback
     );
     this._pending = null;
+    this._tokenCache = null;
+    this._tokenPending = null;
+    this._tokenUnsupported = false;
+    this._sessionStorage = safeSessionStorage();
   }
 
   get state() { return this._state; }
@@ -345,7 +361,7 @@ export class ToyIdentity extends EventTarget {
         const nickname = cleanText(user?.nickname ?? user?.name, 18) || ('干员#' + shortId);
         const avatar = typeof user?.avatar === 'string' && /^https?:\/\//i.test(user.avatar) ? user.avatar : '';
         if (!openId) throw Object.assign(new Error('toy id not available'), { type: 'not_logged_in' });
-        return this._update({
+        const nextState = this._update({
           source: 'toy',
           authenticated: true,
           inToy: true,
@@ -357,6 +373,9 @@ export class ToyIdentity extends EventTarget {
           loginRequired: false,
           message: 'Toy SDK 身份已同步',
         });
+        // Warm short-lived JWT in background so subsequent match joins & reports have zero extra RTT.
+        void this.getIdentityToken({ timeoutMs: 3000 }).catch(() => null);
+        return nextState;
       } catch (error) {
         const needsLogin = error?.type === 'not_logged_in' ||
           String(error?.code ?? '') === '-101' ||
@@ -383,7 +402,97 @@ export class ToyIdentity extends EventTarget {
   }
 
   authorize() {
+    this._tokenUnsupported = false;
     return this.init({ explicit: true });
+  }
+
+  _readCachedIdentityToken(now = Date.now()) {
+    const uid = this._state.uid || '';
+    const isFresh = (entry) => (
+      entry
+      && typeof entry.token === 'string'
+      && entry.token.length > 20
+      && Number(entry.expiresAt) - now > TOKEN_REFRESH_LEAD_MS
+      && (!uid || !entry.uid || entry.uid === uid)
+    );
+    if (isFresh(this._tokenCache)) return this._tokenCache;
+    try {
+      const raw = this._sessionStorage?.getItem(IDENTITY_TOKEN_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (isFresh(parsed)) {
+          this._tokenCache = parsed;
+          return parsed;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  clearIdentityToken() {
+    this._tokenCache = null;
+    try { this._sessionStorage?.removeItem(IDENTITY_TOKEN_KEY); } catch {}
+  }
+
+  /**
+   * Fetch & cache Bilibili Toy signed short-lived ES256 JWT (`toy.getIdentityToken()`).
+   * Returns `null` gracefully outside Toy, on preview/unsupported environments, or when unauthenticated.
+   */
+  async getIdentityToken({ forceRefresh = false, timeoutMs = 2000 } = {}) {
+    if (!this._inToy) return null;
+    if (!forceRefresh) {
+      const cached = this._readCachedIdentityToken();
+      if (cached) return cached.token;
+      if (this._tokenUnsupported) return null;
+    } else {
+      this._tokenUnsupported = false;
+      this.clearIdentityToken();
+    }
+    if (this._tokenPending) return this._tokenPending;
+
+    this._tokenPending = (async () => {
+      try {
+        const sdk = await this.ensureSdk();
+        if (!sdk || typeof sdk.getIdentityToken !== 'function') {
+          this._tokenUnsupported = true;
+          return null;
+        }
+        if (typeof sdk.isSupport === 'function') {
+          const supported = await sdk.isSupport('getIdentityToken').catch(() => true);
+          if (!supported) {
+            this._tokenUnsupported = true;
+            return null;
+          }
+        }
+        let timer = null;
+        const raw = await Promise.race([
+          sdk.getIdentityToken(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('identity_token_timeout')), Math.max(300, Number(timeoutMs) || 2000));
+          }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+
+        const token = typeof raw?.token === 'string' ? raw.token.trim() : '';
+        if (!token) return null;
+        const entry = {
+          token,
+          expiresAt: normalizeExpiryMs(raw?.expiresAt),
+          uid: this._state.uid || '',
+        };
+        this._tokenCache = entry;
+        try { this._sessionStorage?.setItem(IDENTITY_TOKEN_KEY, JSON.stringify(entry)); } catch {}
+        return token;
+      } catch (err) {
+        const msg = String(err?.message || '');
+        if (err?.type === 'unsupported' || msg.includes('unsupported') || msg.includes('toy id not available')) {
+          this._tokenUnsupported = true;
+        }
+        return null;
+      } finally {
+        this._tokenPending = null;
+      }
+    })();
+    return this._tokenPending;
   }
 
   async getAuthorProfile() {
@@ -443,7 +552,7 @@ export class ToyIdentity extends EventTarget {
    * Strictly check whether the current Bilibili Toy user completed Triple (一键三连：点赞+投币+收藏)
    * on the bound promotional video (BV1ia1KzyEXy / aid 117691784432598).
    */
-  async checkAuthorTriple({ videos = null, aids = null, bvid = null, aid = null } = {}) {
+  async checkAuthorTriple({ videos = null, aids = null, bvid = null, aid = null, allowAuthor = true } = {}) {
     if (!this._inToy) {
       return {
         ok: false,
@@ -508,7 +617,7 @@ export class ToyIdentity extends EventTarget {
       });
 
       // Creator cannot coin their own video on Bilibili; if SDK verifies isAuthor, unlock for self-testing.
-      if (parsed.ok && !parsed.tripled && sdk.getAuthorRelation) {
+      if (allowAuthor && parsed.ok && !parsed.tripled && sdk.getAuthorRelation) {
         try {
           const relRaw = await sdk.getAuthorRelation();
           const rel = parseAuthorFollowResult(relRaw);
@@ -580,19 +689,19 @@ export class ToyIdentity extends EventTarget {
    * Jump to the bound promotional video using official toy.navigate({ type: 'video', id: bvid }).
    * Invoked synchronously inside the click gesture whenever window.toy is already loaded.
    */
-  openAuthorVideo() {
-    const campaign = resolveSocialCampaign(this._window);
+  openAuthorVideo(bvid = resolveSocialCampaign(this._window).bvid) {
+    if (!BVID_PATTERN.test(bvid)) return Promise.resolve(false);
     const syncSdk = this._sdk || this._window?.toy;
     if (syncSdk?.navigate) {
       try {
-        return Promise.resolve(syncSdk.navigate({ type: 'video', id: campaign.bvid })).then(() => true, () => false);
+        return Promise.resolve(syncSdk.navigate({ type: 'video', id: bvid })).then(() => true, () => false);
       } catch {
         return Promise.resolve(false);
       }
     }
     return this.ensureSdk().then((sdk) => {
       if (!sdk?.navigate) return false;
-      return Promise.resolve(sdk.navigate({ type: 'video', id: campaign.bvid })).then(() => true, () => false);
+      return Promise.resolve(sdk.navigate({ type: 'video', id: bvid })).then(() => true, () => false);
     }).catch(() => false);
   }
 }
@@ -607,4 +716,18 @@ export function getStoredOperatorUid() {
   const cached = readCachedIdentity();
   if (cached?.uid) return cached.uid;
   return getOrCreateGuestIdentity().uid;
+}
+
+// Both the lightweight lobby and the Vite client use this per-account browser record.
+export function videoNoticeKey(uid) {
+  return 'cs.video.seen.v1.' + encodeURIComponent(uid || 'guest');
+}
+
+export function seenVideos(uid) {
+  try {
+    const ids = JSON.parse(localStorage.getItem(videoNoticeKey(uid)) || '[]');
+    return new Set(Array.isArray(ids) ? ids : []);
+  } catch {
+    return new Set();
+  }
 }

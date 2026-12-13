@@ -6,8 +6,10 @@
  * automated tests, lobby UI, and in-match progression stores.
  */
 import { getSkin } from './skins.js';
+import { getGlove } from './gloves.js';
 import { getAgent } from './agents.js';
 import { getWeapon } from './weapons.js';
+import { getCase, createEmptyEconomy } from './cases.js';
 
 export const MAIL_CATEGORIES = Object.freeze({
   announcement: { id: 'announcement', label: '公告', accent: 'blue' },
@@ -18,6 +20,16 @@ export const MAIL_CATEGORIES = Object.freeze({
 
 const VALID_CATEGORIES = new Set(Object.keys(MAIL_CATEGORIES));
 const VALID_ITEM_CATEGORIES = new Set(['badge', 'title', 'currency', 'consumable', 'collectible', 'misc']);
+const CASE_ID_ALIASES = Object.freeze({
+  pioneer: 'case_pioneer_sport',
+  sport: 'case_pioneer_sport',
+  tactical: 'case_tactical_spec',
+  spec: 'case_tactical_spec',
+  cyber: 'case_cyber_neon',
+  neon: 'case_cyber_neon',
+  legacy: 'case_legacy_master',
+  master: 'case_legacy_master',
+});
 
 function cleanStr(raw, maxLen = 120) {
   if (typeof raw !== 'string') return '';
@@ -57,6 +69,24 @@ export function normalizeRewardGrant(raw, depth = 0) {
     const agent = getAgent(raw.agentId || raw.id);
     if (!agent) return null;
     return Object.freeze({ type: 'agent', agentId: agent.id });
+  }
+  if (type === 'glove') {
+    const glove = getGlove(raw.gloveId || raw.id);
+    if (!glove) return null;
+    return Object.freeze({ type: 'glove', gloveId: glove.id });
+  }
+  if (type === 'case') {
+    const rawId = cleanStr(raw.caseId || raw.id, 64);
+    const resolvedId = CASE_ID_ALIASES[rawId.toLowerCase()] || rawId;
+    const c = getCase(resolvedId);
+    if (!c) return null;
+    const quantity = cleanPositiveInt(raw.quantity ?? raw.amount, 999, 1);
+    return Object.freeze({ type: 'case', caseId: c.id, quantity });
+  }
+  if (type === 'points') {
+    const amount = cleanPositiveInt(raw.amount ?? raw.quantity, 500000, 0);
+    if (amount <= 0) return null;
+    return Object.freeze({ type: 'points', amount });
   }
   if (type === 'xp') {
     const amount = cleanPositiveInt(raw.amount ?? raw.quantity, 500000, 0);
@@ -191,6 +221,49 @@ export function describeRewardGrant(grant, { skinPreview = null, agentPreview = 
       alreadyOwned: owned?.agents ? owned.agents.has(g.agentId) : false,
     };
   }
+  if (g.type === 'glove') {
+    const glove = getGlove(g.gloveId);
+    return {
+      type: 'glove',
+      key: `glove:${g.gloveId}`,
+      title: glove?.name || g.gloveId,
+      subtitle: '★ 珍藏 3D 手套',
+      badge: '手套 ★',
+      rarity: 'gold',
+      previewImage: glove?.preview ? assetUrl(glove.preview) : '',
+      quantity: 1,
+      alreadyOwned: owned?.gloves ? owned.gloves.has(g.gloveId) : false,
+    };
+  }
+  if (g.type === 'case') {
+    const c = getCase(g.caseId);
+    return {
+      type: 'case',
+      key: `case:${g.caseId}:${g.quantity}`,
+      title: c?.name || g.caseId,
+      subtitle: c?.subtitle || '免钥匙直接开启',
+      badge: '武器箱',
+      rarity: 'gold',
+      previewImage: c?.icon ? assetUrl(c.icon) : '',
+      glyph: '箱',
+      quantity: g.quantity,
+      alreadyOwned: false,
+    };
+  }
+  if (g.type === 'points') {
+    return {
+      type: 'points',
+      key: `points:${g.amount}`,
+      title: `${g.amount} 军需点`,
+      subtitle: '可在开箱工坊购买任意主题武器箱',
+      badge: '军需点',
+      rarity: 'gold',
+      previewImage: '',
+      glyph: 'CP',
+      quantity: g.amount,
+      alreadyOwned: false,
+    };
+  }
   if (g.type === 'xp') {
     return {
       type: 'xp',
@@ -244,6 +317,27 @@ const REWARD_APPLIERS = Object.freeze({
       summary.duplicates.push(`agent:${grant.agentId}`);
     }
   },
+  glove(progress, grant, summary) {
+    if (!Array.isArray(progress.grantedGloves)) progress.grantedGloves = [];
+    if (!progress.grantedGloves.includes(grant.gloveId)) {
+      progress.grantedGloves.push(grant.gloveId);
+      summary.gloves.push(grant.gloveId);
+    } else {
+      summary.duplicates.push(`glove:${grant.gloveId}`);
+    }
+  },
+  case(progress, grant, summary) {
+    if (!progress.economy) progress.economy = createEmptyEconomy();
+    if (!progress.economy.cases) progress.economy.cases = {};
+    progress.economy.cases[grant.caseId] = Math.min(9999, (progress.economy.cases[grant.caseId] || 0) + grant.quantity);
+    summary.cases.push({ caseId: grant.caseId, quantity: grant.quantity });
+  },
+  points(progress, grant, summary) {
+    if (!progress.economy) progress.economy = createEmptyEconomy();
+    progress.economy.points = Math.min(100000000, (progress.economy.points || 0) + grant.amount);
+    progress.economy.totalPointsEarned = Math.min(100000000, (progress.economy.totalPointsEarned || 0) + grant.amount);
+    summary.points += grant.amount;
+  },
   xp(progress, grant, summary) {
     progress.bonusXp = Math.min(10000000, (progress.bonusXp || 0) + grant.amount);
     summary.xp += grant.amount;
@@ -266,7 +360,7 @@ const REWARD_APPLIERS = Object.freeze({
 
 export function applyRewardsToProgress(progress, grants, now = Date.now()) {
   const flat = flattenRewardGrants(grants);
-  const summary = { skins: [], agents: [], xp: 0, items: [], duplicates: [] };
+  const summary = { skins: [], agents: [], gloves: [], cases: [], points: 0, xp: 0, items: [], duplicates: [] };
   for (const grant of flat) {
     const handler = REWARD_APPLIERS[grant.type];
     if (handler) handler(progress, grant, summary, now);

@@ -103,7 +103,7 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
       controller.signal.throwIfAborted();
       const item = items[next++];
       try {
-        if (ephemeral.has(item.sha256) || await saved(item.sha256,item.bytes)) stats.cached++;
+        if (ephemeral.has(item.sha256) || await saved(item.sha256,item.bytes,item.model)) stats.cached++;
         else {
           let persistent = false,fromCache = false;
           const response = await fetchAsset(new URL(item.model,pageURL), {

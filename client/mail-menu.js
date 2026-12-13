@@ -5,6 +5,8 @@
 import { AGENT_ASSETS } from '../shared/agent-assets.js';
 import { getSkin } from '../shared/skins.js';
 import { getAgent } from '../shared/agents.js';
+import { getGlove } from '../shared/gloves.js';
+import { getCase } from '../shared/cases.js';
 import {
   MAIL_CATEGORIES,
   normalizeMailRecord,
@@ -14,7 +16,7 @@ import {
   mailNeedsAttention,
   countMailboxBadges,
 } from '../shared/rewards.js';
-import { isSkinUnlocked, isAgentUnlocked } from '../shared/progression.js';
+import { isSkinUnlocked, isAgentUnlocked, isGloveUnlocked } from '../shared/progression.js';
 import { fetchGameApi } from '../shared/static-runtime.js';
 import { preferences } from './persistence.js';
 import { getSharedToyProgress } from './toy-cloud-progress.js';
@@ -39,6 +41,16 @@ function formatMailTime(ts) {
 function formatClaimSummary(summary) {
   if (!summary) return '已领取附件奖励。';
   const parts = [];
+  for (const entry of summary.cases || []) {
+    const c = getCase(entry.caseId);
+    const label = c ? c.name : entry.caseId;
+    parts.push(`${label} ×${entry.quantity || 1}`);
+  }
+  if (summary.points > 0) parts.push(`${summary.points} 军需点`);
+  for (const id of summary.gloves || []) {
+    const g = getGlove(id);
+    parts.push(g ? g.name : id);
+  }
   for (const id of summary.skins || []) {
     const s = getSkin(id);
     parts.push(s ? s.name.replace(' · 原厂涂装', '') : id);
@@ -52,7 +64,7 @@ function formatClaimSummary(summary) {
     parts.push(item.quantity > 1 ? `${item.title} ×${item.quantity}` : item.title);
   }
   if (!parts.length && summary.duplicates?.length) {
-    return '附件中的皮肤/探员你此前已拥有，邮件已标记为已领取。';
+    return '附件中的皮肤/探员/手套你此前已拥有，邮件已标记为已领取。';
   }
   if (!parts.length) return '邮件已标记为已领取。';
   const shown = parts.slice(0, 4).join('、');
@@ -77,10 +89,11 @@ function writeCachedMails(mails) {
 }
 
 export class MailMenu {
-  constructor({ progressStore = null, onOpenSkins = () => {}, onOpenAgents = () => {} } = {}) {
+  constructor({ progressStore = null, onOpenSkins = () => {}, onOpenAgents = () => {}, onOpenCases = null } = {}) {
     this.store = progressStore || getSharedToyProgress();
     this.onOpenSkins = onOpenSkins;
     this.onOpenAgents = onOpenAgents;
+    this.onOpenCases = typeof onOpenCases === 'function' ? onOpenCases : null;
     this.mails = readCachedMails();
     this.selectedId = this.mails[0]?.id || null;
     this.loading = false;
@@ -98,8 +111,8 @@ export class MailMenu {
       <section class="mail-card">
         <header class="mail-header">
           <div>
-            <span class="eyebrow">SYSTEM MAILBOX // 系统公告与奖励信箱</span>
-            <h2 id="mail-menu-title">邮件信箱</h2>
+            <span class="eyebrow">MAILBOX</span>
+            <h2 id="mail-menu-title">系统邮箱</h2>
           </div>
           <div class="mail-header-actions">
             <button type="button" class="mail-btn-subtle" data-mail-refresh>刷新</button>
@@ -138,7 +151,7 @@ export class MailMenu {
     modal.querySelector('[data-mail-jump-skins]').onclick = () => { this.close(); this.onOpenSkins(); };
     modal.querySelector('[data-mail-jump-agents]').onclick = () => { this.close(); this.onOpenAgents(); };
     modal.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape') { e.preventDefault(); this.close(); }
+      if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(); }
     });
 
     this._onStoreChange = () => {
@@ -361,7 +374,7 @@ export class MailMenu {
     if (!mail) {
       const empty = document.createElement('div');
       empty.className = 'mail-reader-empty';
-      empty.innerHTML = '<strong>选择左侧邮件查看详情</strong><p>官方公告、活动补偿以及皮肤、匕首、探员、经验与专属道具奖励都会发放到这里。</p>';
+      empty.innerHTML = '<strong>选择邮件查看详情</strong><p>官方公告、活动补偿以及皮肤、匕首、探员、经验与专属道具奖励都会发放到这里。</p>';
       reader.append(empty);
       this._appendOwnedItemsStrip(reader, progress);
       return;
@@ -433,6 +446,7 @@ export class MailMenu {
       const owned = {
         skins: new Set(flatGrants.filter((g) => g.type === 'skin' && isSkinUnlocked(g.skinId, progress)).map((g) => g.skinId)),
         agents: new Set(flatGrants.filter((g) => g.type === 'agent' && isAgentUnlocked(g.agentId, progress)).map((g) => g.agentId)),
+        gloves: new Set(flatGrants.filter((g) => g.type === 'glove' && isGloveUnlocked(g.gloveId, progress)).map((g) => g.gloveId)),
       };
       for (const grant of flatGrants) {
         const desc = describeRewardGrant(grant, {
@@ -507,6 +521,19 @@ export class MailMenu {
         claimBtn.textContent = '已领取全部附件';
       }
       actionBar.append(claimBtn);
+      const firstCaseGrant = flatGrants.find((g) => g.type === 'case');
+      const hasCaseOrPoints = Boolean(firstCaseGrant || flatGrants.some((g) => g.type === 'points'));
+      if (hasCaseOrPoints && this.onOpenCases) {
+        const goCasesBtn = document.createElement('button');
+        goCasesBtn.type = 'button';
+        goCasesBtn.className = claimable ? 'mail-btn-subtle mail-claim-btn' : 'mail-btn-gold mail-claim-btn';
+        goCasesBtn.textContent = '前往开箱工坊 →';
+        goCasesBtn.onclick = () => {
+          this.close();
+          this.onOpenCases(firstCaseGrant?.caseId || null);
+        };
+        actionBar.append(goCasesBtn);
+      }
       rewardSection.append(actionBar);
       reader.append(rewardSection);
     }

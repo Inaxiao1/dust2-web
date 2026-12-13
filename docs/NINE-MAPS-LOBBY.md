@@ -1,4 +1,6 @@
-# 九图联机大厅运行说明
+# 九图联机大厅发行包
+
+> **版本快照**　本文适用于上游 `online-v1.4.0-perf.6` 发行附件。从本仓库启动时请看[本地使用说明](../本地使用说明.md)。
 
 发行标签 `online-v1.4.0-perf.6` 对应客户端 `1.4.0-perf.6`。[下载程序、九图、素材包与校验文件](https://github.com/ETO-ze/dust2-web/releases/tag/online-v1.4.0-perf.6)
 

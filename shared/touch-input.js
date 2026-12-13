@@ -24,13 +24,13 @@ export function touchModeEnabled(mode,coarse,userAgent='',maxTouchPoints=0,opts=
  }
  return false;
 }
-// `{ unadjustedMovement: true }` provides OS raw mouse input on Windows Chrome/Edge
-// (preventing cursor-warp movementX spikes even inside embedded iframes such as Bilibili Toy).
-// Exclude macOS, Linux, Firefox, Safari, Electron, mobile, and Chinese WebView wrappers where
-// it rejects immediately; runtime callers still permanently downgrade to standard pointer lock
-// on any error or timeout.
+// `{ unadjustedMovement: true }` provides OS raw mouse input on top-level Windows Chrome/Edge,
+// while embedded iframes (e.g. Bilibili Toy), macOS, Linux, Firefox, Safari, Electron, mobile,
+// and Chinese WebView wrappers can reject or stall on `{ unadjustedMovement: true }` and consume
+// transient user activation before fallback runs; PointerLockLookFilter handles warp spikes in
+// standard lock mode inside iframes.
 export function shouldTryUnadjustedPointerLock(userAgent='',opts=null){
- if(opts?.allowUnadjusted===false)return false;
+ if(opts?.allowUnadjusted===false||opts?.inIframe)return false;
  const ua=String(userAgent||'');
  return /Windows/i.test(ua)&&/(?:Chrome|Chromium|Edg)\//i.test(ua)&&!/Firefox|Electron|BiliApp|Android|Mobile|iPhone|iPad|iPod|QQBrowser|MicroMessenger|Quark|UCBrowser|360SE|Sogou|LBBROWSER|HuaweiBrowser/i.test(ua);
 }

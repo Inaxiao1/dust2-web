@@ -16,7 +16,9 @@ import {
   evaluateRequirement,
 } from '../shared/progression.js';
 import { getSharedToyProgress } from './toy-cloud-progress.js';
+import { totalOwnedCases } from '../shared/cases.js';
 import { skinPreviewURL } from './skin-preview.js';
+import { mountVideoActivities } from './video-activities.js';
 import './progression.css';
 
 const FOLLOW_SHOWCASE_IDS = [
@@ -52,10 +54,11 @@ const ROADMAP_ITEMS = [
 ];
 
 export class ProgressionMenu {
-  constructor({ progressStore = null, onOpenSkins = () => {}, onOpenAgents = () => {} } = {}) {
+  constructor({ progressStore = null, onOpenSkins = () => {}, onOpenAgents = () => {}, onOpenCases = null } = {}) {
     this.store = progressStore || getSharedToyProgress();
     this.onOpenSkins = onOpenSkins;
     this.onOpenAgents = onOpenAgents;
+    this.onOpenCases = onOpenCases;
     this.busy = false;
     this.destroyed = false;
 
@@ -70,16 +73,21 @@ export class ProgressionMenu {
       <section class="prog-card">
         <header class="prog-header">
           <div>
-            <span class="eyebrow">TOY PROGRESSION // 云端成长与互动福利</span>
-            <h2 id="prog-menu-title">成长任务 &amp; Toy 专属奖励</h2>
+            <span class="eyebrow">PROGRESSION</span>
+            <h2 id="prog-menu-title">福利中心</h2>
           </div>
           <div class="prog-header-actions">
-            <button type="button" class="prog-btn-subtle" data-prog-sync>同步云存档</button>
+            <button type="button" class="prog-btn-subtle" data-prog-sync>同步存档</button>
             <button type="button" class="prog-close" aria-label="关闭成长任务">完成 ×</button>
           </div>
         </header>
 
         <div class="prog-body">
+          <section data-activities hidden aria-label="视频三连活动">
+            <nav class="video-nav" aria-label="活动导航"></nav>
+            <div data-activity-list></div>
+            <button type="button" class="prog-btn-subtle" data-refresh-activities hidden>重新加载活动</button>
+          </section>
           <section class="prog-hero">
             <div class="prog-profile">
               <div class="prog-avatar" data-prog-avatar><span>OP</span></div>
@@ -95,7 +103,7 @@ export class ProgressionMenu {
                   <span data-prog-cloud-badge>本地存档</span>
                 </div>
               </div>
-              <button type="button" class="prog-btn-gold" data-prog-auth hidden>授权 B站 Toy 身份</button>
+              <button type="button" class="prog-btn-gold" data-prog-auth hidden>授权身份</button>
             </div>
 
             <div class="prog-stats-grid" data-prog-stats></div>
@@ -103,27 +111,26 @@ export class ProgressionMenu {
 
           <section class="prog-section">
             <div class="prog-section-head">
-              <h3>B站 Toy 专属互动解锁（关注 &amp; 一键三连）</h3>
-              <small>通过官方 Toy SDK 自动核验，验证后即时永久写入 Toy 云存档</small>
+              <h3>常驻礼包</h3>
             </div>
             <div class="prog-social-grid">
               <article class="prog-social-card" data-social-card="follow">
                 <div class="prog-social-top">
                   <div>
                     <div class="prog-tag-row">
-                      <span class="prog-tag prog-tag-follow">关注 UP 主礼包</span>
+                      <span class="prog-tag prog-tag-follow">关注礼包</span>
                       <span class="prog-gift-dot" data-follow-dot aria-label="可领取"></span>
                     </div>
-                    <h4>刺刀 / 折叠刀 + 可燃冰 AK-47 等 12 件免费领</h4>
+                    <h4>刺刀 / 折叠刀等 12 件</h4>
                   </div>
                   <span class="prog-state-pill" data-follow-state>待领取</span>
                 </div>
                 <div class="prog-gift-showcase" data-follow-showcase></div>
-                <p class="prog-social-items" data-follow-items></p>
+                <p class="prog-social-items" data-follow-items hidden></p>
                 <div class="prog-social-actions">
-                  <button type="button" class="prog-btn-subtle" data-go-follow>前往 UP 主主页</button>
+                  <button type="button" class="prog-btn-subtle" data-go-follow>前往关注</button>
                   <button type="button" class="prog-btn-gold prog-claim-cta" data-check-follow>
-                    <span data-check-follow-label>验证关注并领取</span>
+                    <span data-check-follow-label>验证领取</span>
                     <i class="prog-cta-dot" data-follow-btn-dot aria-hidden="true"></i>
                   </button>
                 </div>
@@ -133,20 +140,20 @@ export class ProgressionMenu {
                 <div class="prog-social-top">
                   <div>
                     <div class="prog-tag-row">
-                      <span class="prog-tag prog-tag-triple">一键三连礼包</span>
+                      <span class="prog-tag prog-tag-triple">三连礼包</span>
                       <span class="prog-gift-dot" data-triple-dot aria-label="可领取"></span>
                     </div>
-                    <h4>蝴蝶刀 / 爪子刀 + 火神 / 二西莫夫等 12 件免费领</h4>
+                    <h4>蝴蝶刀 / 爪子刀等 12 件</h4>
                   </div>
                   <span class="prog-state-pill" data-triple-state>待领取</span>
                 </div>
                 <div class="prog-gift-showcase" data-triple-showcase></div>
                 <div class="prog-triple-steps" data-triple-steps></div>
-                <p class="prog-social-items" data-triple-items></p>
+                <p class="prog-social-items" data-triple-items hidden></p>
                 <div class="prog-social-actions">
-                  <button type="button" class="prog-btn-subtle" data-go-video>前往视频三连</button>
+                  <button type="button" class="prog-btn-subtle" data-go-video>前往三连</button>
                   <button type="button" class="prog-btn-gold prog-claim-cta" data-check-triple>
-                    <span data-check-triple-label>验证三连并领取</span>
+                    <span data-check-triple-label>验证领取</span>
                     <i class="prog-cta-dot" data-triple-btn-dot aria-hidden="true"></i>
                   </button>
                 </div>
@@ -156,28 +163,31 @@ export class ProgressionMenu {
 
           <section class="prog-section">
             <div class="prog-section-head">
-              <h3>实战成长解锁路线（武器专精 &amp; 生涯战绩）</h3>
-              <small data-prog-unlock-summary>已解锁 36 / 216 皮肤 · 2 / 10 探员</small>
+              <h3>实战解锁路线</h3>
+              <small data-prog-unlock-summary>36 / 216 皮肤 · 2 / 10 探员</small>
             </div>
             <div class="prog-roadmap" data-prog-roadmap></div>
           </section>
         </div>
 
         <footer class="prog-footer">
-          <div class="prog-status" role="status" aria-live="polite" data-prog-status>开局仅配备原厂基础枪械与默认匕首；使用对应武器累计击杀可解锁专属涂装，累计生涯战绩可解锁匕首与探员。</div>
+          <div class="prog-status" role="status" aria-live="polite" data-prog-status>实战击杀与互动奖励自动存档</div>
           <div class="prog-footer-links">
-            <button type="button" class="prog-btn-subtle" data-jump-agents>前往探员仓库</button>
-            <button type="button" class="prog-btn-subtle" data-jump-skins>前往皮肤库</button>
+            ${onOpenCases ? '<button type="button" class="prog-btn-gold" data-jump-cases>去开箱 →</button>' : ''}
+            <button type="button" class="prog-btn-subtle" data-jump-agents>探员</button>
+            <button type="button" class="prog-btn-subtle" data-jump-skins>皮肤</button>
           </div>
         </footer>
       </section>
     `;
     document.body.append(modal);
     this.element = modal;
+    this.activities = mountVideoActivities(this);
 
     modal.querySelector('.prog-close').onclick = () => this.close();
     modal.querySelector('[data-jump-agents]').onclick = () => { this.close(); this.onOpenAgents(); };
     modal.querySelector('[data-jump-skins]').onclick = () => { this.close(); this.onOpenSkins(); };
+    modal.querySelector('[data-jump-cases]')?.addEventListener('click', () => { this.close(); this.onOpenCases?.(); });
     modal.querySelector('[data-prog-auth]').onclick = () => this.runAction(async () => {
       await this.store.identity.authorize();
       await this.store.loadFromCloud();
@@ -214,7 +224,7 @@ export class ProgressionMenu {
     });
 
     modal.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape') { e.preventDefault(); this.close(); }
+      if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(); }
     });
 
     this._onStoreChange = () => { if (!this.element.hidden) this.render(); };
@@ -241,9 +251,11 @@ export class ProgressionMenu {
     }
   }
 
-  open() {
+  open(bvid) {
     if (this.destroyed) return;
     this.element.hidden = false;
+    this.element.querySelector('.prog-body').scrollTop = 0;
+    this.activities.open(bvid);
     this.render();
     this.element.querySelector('.prog-close')?.focus();
   }
@@ -254,6 +266,7 @@ export class ProgressionMenu {
 
   render() {
     if (this.destroyed) return;
+    this.activities.render();
     const p = this.store.progress;
     const idState = this.store.identity.state;
     const career = this.store.career;
@@ -292,16 +305,17 @@ export class ProgressionMenu {
     authBtn.hidden = !(idState.inToy && !idState.authenticated);
     authBtn.disabled = this.busy;
 
+    const econ = p.economy || {};
     this.element.querySelector('[data-prog-stats]').innerHTML = [
+      ['军需点数', econ.points || 0],
+      ['持有箱数', totalOwnedCases(econ)],
       ['累计击杀', p.kills],
-      ['爆头击杀', p.headshots],
       ['完成局数', p.matches],
-      ['完成回合', p.rounds],
       ['总胜场', p.wins],
     ].map(([label, val]) => `<div class="prog-stat-box"><strong>${val}</strong><span>${label}</span></div>`).join('');
 
     this.element.querySelector('[data-prog-unlock-summary]').textContent =
-      `已解锁 ${summary.skinsUnlocked} / ${summary.skinsTotal} 皮肤与匕首 · ${summary.agentsUnlocked} / ${summary.agentsTotal} 探员`;
+      `已解锁 ${summary.skinsUnlocked} / ${summary.skinsTotal} 皮肤与匕首 · ${summary.glovesUnlocked} / ${summary.glovesTotal} 手套 · ${summary.agentsUnlocked} / ${summary.agentsTotal} 探员`;
 
     // Render real bundled knife & gun preview showcase cards for Follow & Triple gifts
     const renderGiftShowcase = (container, skinIds, unlocked) => {

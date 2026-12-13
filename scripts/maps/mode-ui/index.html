@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="arena-theme">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/perf/ui/room-directory.css">
   <script type="module" src="/perf/ui/screen.js"></script>
 </head>
-<body data-faction="CT">
+<body class="arena-lobby" data-faction="CT">
   <!-- Full-Screen Crisp Living Map Stage (Zero heavy blur — real FPS lobby stage) -->
   <div class="lobby-backdrop" aria-hidden="true">
     <img id="backdropA" class="lobby-bg-layer" decoding="async" alt="">
@@ -24,22 +24,44 @@
   <header class="lobby-topbar">
     <div class="lobby-topbar-left">
       <a class="portal-brand" href="/perf/" aria-label="随时随地CS 大厅">
-        <span class="portal-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <strong>随时随地CS</strong>
+        <span class="portal-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none" focusable="false">
+            <path d="M16 3.5H48L60.5 16V48L48 60.5H16L3.5 48V16L16 3.5Z" fill="#12151a" stroke="#eef0f2" stroke-opacity="0.26" stroke-width="2"/>
+            <path d="M5.4 17.4L17.4 5.4H27" stroke="#d4a857" stroke-width="2.4"/>
+            <path d="M58.6 46.6L46.6 58.6H37" stroke="#d4a857" stroke-width="2.4"/>
+            <rect x="30.8" y="7" width="2.4" height="5.4" fill="#d4a857"/>
+            <rect x="30.8" y="51.6" width="2.4" height="5.4" fill="#d4a857"/>
+            <path d="M30 19.5H19L13.5 25V39L19 44.5H30V38.6H21.6L19.4 36.4V27.6L21.6 25.4H30V19.5Z" fill="#eef0f2"/>
+            <path d="M50.5 19.5H38.2L33.5 24.2V31.2L37.4 34.9H44.6V38.6H33.5V44.5H45.8L50.5 39.8V32.8L46.6 29.1H39.4V25.4H50.5V19.5Z" fill="#d4a857"/>
+          </svg>
+        </span>
+        <span class="portal-wordmark">
+          <strong>随时随地<em>CS</em></strong>
+          <small>TACTICAL 5V5</small>
+        </span>
       </a>
     </div>
 
     <nav class="lobby-topnav" aria-label="主导航">
-      <button type="button" class="lobby-tab active" data-tab-home aria-current="page">对战大厅</button>
-      <button type="button" class="lobby-tab" data-hub="progression" id="progNavTab">成长福利<span class="nav-red-dot" id="progRedDot" hidden aria-label="有未领取福利"></span></button>
-      <button type="button" class="lobby-tab" data-hub="agents">探员仓库</button>
-      <button type="button" class="lobby-tab" data-hub="loadout">装备携带</button>
-      <button type="button" class="lobby-tab" data-hub="skins">皮肤库</button>
-      <button type="button" class="lobby-tab" data-hub="settings">游戏设置</button>
+      <button type="button" class="lobby-tab active" data-tab-home aria-current="page">大厅</button>
+      <button type="button" class="lobby-tab" data-hub="cases" id="casesNavTab">开箱<span class="nav-red-dot" id="caseRedDot" hidden aria-label="有待开启武器箱"></span></button>
+      <button type="button" class="lobby-tab" data-hub="progression" id="progNavTab">福利<span class="nav-red-dot" id="progRedDot" hidden aria-label="有未领取福利"></span></button>
+      <button type="button" class="lobby-tab" data-hub="agents">探员</button>
+      <button type="button" class="lobby-tab" data-hub="loadout">配装</button>
+      <button type="button" class="lobby-tab" data-hub="skins">皮肤</button>
+      <button type="button" class="lobby-tab" data-hub="settings">设置</button>
     </nav>
 
-    <!-- Top-Right Mailbox + Non-UGC Operator Card (Bilibili Toy SDK) -->
+    <!-- Top-Right Report + Mailbox + Non-UGC Operator Card (Bilibili Toy SDK) -->
     <div class="lobby-topbar-right">
+      <button type="button" class="lobby-mail-btn lobby-report-btn" id="reportNavBtn" aria-label="举报最近对局遇到的玩家" title="举报最近对局遇到的玩家">
+        <svg class="lobby-mail-ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 2.5L16.5 5.1V10.1C16.5 14 13.7 16.9 10 18C6.3 16.9 3.5 14 3.5 10.1V5.1L10 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M10 7.1V10.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
+          <circle cx="10" cy="13.4" r="0.9" fill="currentColor"/>
+        </svg>
+        <span class="lobby-mail-label">举报</span>
+      </button>
       <button type="button" class="lobby-mail-btn" data-hub="mail" id="mailNavBtn" aria-label="系统邮箱">
         <svg class="lobby-mail-ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <rect x="2.25" y="4.25" width="15.5" height="11.5" rx="1" stroke="currentColor" stroke-width="1.5"/>
@@ -82,7 +104,7 @@
         <h1 class="stage-map-en" id="stageMapEn" lang="en">DUST II</h1>
       </div>
 
-      <!-- Top-Right Agent Nameplate & CT/T Switcher -->
+      <!-- Agent Nameplate & CT/T Switcher -->
       <div class="stage-agent-plate">
         <div class="stage-faction-switch" role="group" aria-label="切换展示阵营探员">
           <button type="button" class="stage-faction-btn active" data-preview-faction="CT">CT</button>
@@ -103,11 +125,18 @@
 
       <!-- Bottom-Left Open Map Stage Switcher Strip (9 Maps — Click to switch live stage!) -->
       <div class="stage-map-dock">
+        <button type="button" id="stagePromo" hidden>
+          <span><small>视频三连福利<i class="nav-red-dot" hidden></i></small><strong></strong></span>
+          <img alt="" referrerpolicy="no-referrer" hidden>
+        </button>
         <div class="stage-dock-head">
           <span>首选作战地图</span>
           <small>点击切换实时大厅背景与开战首选图</small>
         </div>
-        <div class="stage-map-strip" id="stageMapStrip" role="group" aria-label="切换首选地图"></div>
+        <div class="stage-map-row">
+          <div class="stage-map-strip" id="stageMapStrip" role="group" aria-label="切换首选地图"></div>
+          <button id="nextMapPage" aria-label="查看下一组地图" type="button" hidden>›</button>
+        </div>
       </div>
     </section>
 
@@ -309,6 +338,72 @@
           <button type="submit" id="roomPasswordSubmit" class="cs-btn-gold">验证并加入 →</button>
         </div>
       </form>
+    </section>
+  </div>
+
+  <!-- Recent Match Player Report Modal (Unified CS2 Tactical Style) -->
+  <div id="reportModal" class="cs-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="reportModalTitle" hidden>
+    <section class="cs-modal-card cs-report-modal-card">
+      <header class="cs-modal-header">
+        <div>
+          <span class="cs-eyebrow">FAIR PLAY · ANTI-CHEAT</span>
+          <h2 id="reportModalTitle">举报最近对局玩家</h2>
+        </div>
+        <button type="button" id="closeReportModal" class="cs-modal-close" aria-label="关闭举报中心">完成 ×</button>
+      </header>
+      <p class="cs-modal-desc">选择最近在线对局中遇到的真人玩家并勾选违规行为，系统将结合服务端战绩与反作弊数据进行核查处理（离线人机不计入列表）。</p>
+
+      <div class="cs-modal-columns cs-report-columns">
+        <!-- Left Column: Recent Encountered Human Players -->
+        <section class="cs-modal-col cs-report-list-col" data-accent="blue">
+          <div class="cs-report-col-head">
+            <h3>最近遇到的真人</h3>
+            <span class="cs-report-count" id="reportRecentCount">0 人</span>
+          </div>
+          <div class="cs-report-search-wrap">
+            <input id="reportSearchInput" class="cs-input cs-report-search" type="search" maxlength="32" autocomplete="off" placeholder="按玩家昵称、房间码或地图筛选…" aria-label="筛选最近遇到的玩家">
+          </div>
+          <div id="reportPlayerList" class="cs-report-player-list" role="listbox" aria-label="最近对局遇到的真人玩家"></div>
+          <div id="reportEmptyState" class="cs-report-empty" hidden>
+            <strong>暂无可举报的近期对局记录</strong>
+            <p>完成或参与一局在线联机对战后，同局遇到的真人队友和对手会自动记录在这里，方便返回大厅后随时举报异常玩家。</p>
+          </div>
+        </section>
+
+        <!-- Right Column: Report Form -->
+        <section class="cs-modal-col cs-report-form-col" data-accent="gold">
+          <h3>填写举报信息</h3>
+
+          <div id="reportSelectedCard" class="cs-report-selected is-empty">
+            <span class="cs-report-selected-hint">请先选择一名最近遇到的玩家</span>
+          </div>
+
+          <div class="cs-field">
+            <div class="cs-field-head">
+              <span class="cs-field-label">违规类型（可多选，最多 4 项）</span>
+              <small class="cs-field-note" id="reportReasonCount">已选 0 项</small>
+            </div>
+            <div id="reportReasonGrid" class="cs-report-reason-grid" role="group" aria-label="选择举报原因"></div>
+          </div>
+
+          <div class="cs-field">
+            <div class="cs-field-head">
+              <span class="cs-field-label">补充说明（选填）</span>
+              <small class="cs-field-note" id="reportNoteCount">0 / 120</small>
+            </div>
+            <textarea id="reportNoteInput" class="cs-input cs-report-textarea" rows="2" maxlength="120" placeholder="例如：第 4 回合隔墙提前锁头、全程瞬移或秒爆头（选填）" aria-label="举报补充说明"></textarea>
+          </div>
+
+          <div id="reportFeedback" class="cs-report-feedback" role="status" hidden></div>
+        </section>
+      </div>
+
+      <footer class="cs-modal-footer">
+        <div class="cs-modal-summary" id="reportFooterHint">恶意刷举报无效 · 核实外挂后将全服封禁账号与 IP</div>
+        <div class="cs-modal-actions">
+          <button type="button" id="reportSubmitBtn" class="cs-btn-gold" disabled>提交举报 →</button>
+        </div>
+      </footer>
     </section>
   </div>
 

@@ -1,5 +1,7 @@
 # Dedicated game host
 
+> **Upstream snapshot.** The host and port assignments below describe a previous deployment. See the [operations guide](../docs/handbook/OPERATIONS.md) for the nine-map gateway.
+
 The dedicated origin is `https://cs2.duskrain.cn/`. It uses nginx on ports 80/443
 and forwards game HTTP/WebSocket traffic to `127.0.0.1:3005`. Existing `/dust2/`
 links redirect to the equivalent root path. Large assets are served directly by

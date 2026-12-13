@@ -1,5 +1,7 @@
 # Cloudflare asset publication
 
+> **Upstream snapshot.** The domains and deployment status below refer to the earlier two-map release. See the [build guide](handbook/DEVELOPMENT.md) for the current static bundles.
+
 The public `main` branch now includes the CDN client changes and the two-map
 web homepage. Earlier baseline and patch references below describe the October
 4 installer release, not the current web source. The published installers still

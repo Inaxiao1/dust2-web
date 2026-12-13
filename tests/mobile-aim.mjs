@@ -7,7 +7,7 @@ import {sampleShotDirection} from '../shared/aim.js';
 import {getWeapon} from '../shared/weapons.js';
 import {touchModeEnabled,shouldTryUnadjustedPointerLock} from '../shared/touch-input.js';
 import {DEVICE_TYPE_KEY,normalizeDeviceType,deviceTypeToTouchMode,getStoredDeviceType,setStoredDeviceType,mobileDevice,subscribeDeviceType} from '../client/device-profile.js';
-const rad=Math.PI/180,settings=normalizeMotion();
+const rad=Math.PI/180,settings=normalizeMotion({mode:'always'});
 test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without breaking Windows/Mac desktops',()=>{
   assert.equal(touchModeEnabled('auto',false,'Android DustIIAndroid/1.2.0'),true);
   assert.equal(touchModeEnabled('auto',false,'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36 BiliApp/77500100'),true);
@@ -33,7 +33,7 @@ test('touch auto mode detects mobile/tablet/BiliApp/HarmonyOS/iPadOS without bre
 test('unadjustedMovement pointer lock is only attempted on Windows Chromium desktop browsers',()=>{
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),true);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'),true);
-  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{inIframe:true}),true);
+  assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{inIframe:true}),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',{allowUnadjusted:false}),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 QQBrowser/13.0'),false);
   assert.equal(shouldTryUnadjustedPointerLock('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),false);
@@ -89,7 +89,15 @@ const near=(a,b,t=1e-8)=>assert.ok(Math.abs(a-b)<t,`${a} != ${b}`);
 const q=(degrees,axis=new Vector3(1,0,0))=>new Quaternion().setFromAxisAngle(axis,degrees*rad).toArray();
 const enemy=(id='e',angle=2)=>({id,alive:true,team:'T',x:-Math.tan(angle*rad)*20,y:0,z:-20});
 const base=()=>({now:1000,dt:1/60,yaw:0,pitch:0,origin:{x:0,y:1.206,z:0},self:{id:'me',team:'CT',alive:true},players:[enemy()],weapon:getWeapon('ak47'),active:true,intent:true,snapshotAge:10,visible:()=>true});
-test('gyro defaults and persisted ranges are safe',()=>{assert.equal(settings.mode,'always');assert.equal(settings.assist,'standard');assert.equal(settings.horizontal,1);assert.equal(normalizeMotion({horizontal:Infinity,vertical:-4,scope:99}).scope,2);});
+test('gyro defaults to off and preserves saved modes and valid ranges',()=>{
+ const defaults=normalizeMotion();
+ assert.equal(defaults.mode,'off');
+ assert.equal(defaults.assist,'standard');
+ assert.equal(defaults.horizontal,1);
+ for(const mode of ['always','scope','off'])assert.equal(normalizeMotion({mode}).mode,mode);
+ assert.equal(normalizeMotion({mode:'unknown',horizontal:Infinity,vertical:-4,scope:99}).mode,'off');
+ assert.equal(normalizeMotion({horizontal:Infinity,vertical:-4,scope:99}).scope,2);
+});
 test('both landscape orientations map native device axes correctly',()=>{for(const rotation of [90,270]){const m=new MotionInput();m.push({quaternion:q(0),time:0,rotation});m.push({quaternion:q(1),time:10,rotation});const d=m.consume(settings);near(d.yaw,rotation===90?-rad:rad);near(d.pitch,0);}const d=screenRotation({x:0,y:rad,z:0},90);near(d.pitch,rad);near(d.yaw,0);});
 test('quaternion sign and 360 degree crossings never jump',()=>{const m=new MotionInput();m.push({quaternion:q(359),time:0,rotation:90});m.push({quaternion:q(360).map(v=>-v),time:10,rotation:90});near(m.consume(settings).yaw,-rad);m.push({quaternion:q(1),time:20,rotation:90});near(m.consume(settings).yaw,-rad);});
 test('pause, calibration, orientation change and interrupted sensors establish a fresh baseline',()=>{const m=new MotionInput();m.push({quaternion:q(0),time:0});m.push({quaternion:q(1),time:10});m.reset();m.push({quaternion:q(50),time:20});near(m.consume(settings).pitch,0);m.push({quaternion:q(90),time:1000});near(m.consume(settings).pitch,0);m.push({quaternion:q(100),time:1010,rotation:90});near(m.consume(settings).yaw,0);assert.equal(m.push({quaternion:q(30),time:900}),false);});

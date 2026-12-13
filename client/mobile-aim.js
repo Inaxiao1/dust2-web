@@ -2,22 +2,42 @@ import {MotionInput,MOTION_KEY,normalizeMotion,browserQuaternion} from '../share
 import {AimAssist,smokeOccludes} from '../shared/aim-assist.js';
 import {nativeHost} from './native-host.js';
 const ZERO=()=>({yaw:0,pitch:0}),RAD=Math.PI/180;
+const OFF_STATUS='陀螺仪已关闭',READY_STATUS='进入对局后启用';
 export class MobileAim{
  constructor({storage,raycast,onStatus=()=>{}}){
-  Object.assign(this,{storage,raycast,onStatus});this.settings=normalizeMotion(storage.readJSON(MOTION_KEY));this.motion=new MotionInput();this.assist=new AimAssist();this.manual=ZERO();this.active=false;this.source='none';this.lastInput='none';this.lastManualAt=-Infinity;this.lastSensorAt=-Infinity;this.authorized=false;this._permissionPrompted=false;this.status='进入对局后启用';this.native=false;this.generation=0;
+  Object.assign(this,{storage,raycast,onStatus});this.settings=normalizeMotion(storage.readJSON(MOTION_KEY));this.motion=new MotionInput();this.assist=new AimAssist();this.manual=ZERO();this.active=false;this.source='none';this.lastInput='none';this.lastManualAt=-Infinity;this.lastSensorAt=-Infinity;this.authorized=false;this._permissionPrompted=false;this.status=this.settings.mode==='off'?OFF_STATUS:READY_STATUS;this.native=false;this.generation=0;
   this.handleMotion=e=>{const r=e.rotationRate;if(!r||![r.beta,r.gamma,r.alpha].every(Number.isFinite)||this.source==='orientation')return;this.source='motion';this.sample({rate:{x:r.beta*RAD,y:r.gamma*RAD,z:r.alpha*RAD},time:e.timeStamp,rotation:this.screenAngle()});};
   this.handleOrientation=e=>{if(this.source==='motion'||![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;this.source='orientation';this.sample({quaternion:browserQuaternion(e.alpha,e.beta,e.gamma),time:e.timeStamp,rotation:this.screenAngle()});};
   nativeHost.listeners.add(m=>{if(m.type==='motion'&&this.native&&this.active)this.sample(m);});
   document.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'){this.lastInput='mouse';this.assist.reset();}else if(e.pointerType==='touch')this.lastInput='touch';},true);
   window.addEventListener('blur',()=>this.setActive(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)this.setActive(false);});
   screen.orientation?.addEventListener?.('change',()=>this.calibrate());
-  if(nativeHost.installed)nativeHost.request('motionCapabilities').then(m=>{this.native=!!m.available;this.engine=m.engine;this.status=m.available?'原生陀螺仪就绪':'设备没有可用陀螺仪';this.onStatus(this.status);}).catch(()=>{this.status='使用浏览器传感器';});
+  storage.subscribe?.(key=>{if(key===MOTION_KEY)this.applySettings(normalizeMotion(storage.readJSON(MOTION_KEY)));});
+  if(nativeHost.installed)nativeHost.request('motionCapabilities').then(m=>{this.native=!!m.available;this.engine=m.engine;this.reportStatus(m.available?'原生陀螺仪就绪':'设备没有可用陀螺仪');}).catch(()=>this.reportStatus('使用浏览器传感器'));
  }
  screenAngle(){return screen.orientation?.angle??window.orientation??0;}
- configure(v){this.settings=normalizeMotion({...this.settings,...v});this.storage.setItem(MOTION_KEY,JSON.stringify(this.settings));this.calibrate();if(this.active){this.setActive(false);}}
+ reportStatus(status){this.status=this.settings.mode==='off'?OFF_STATUS:status;this.onStatus(this.status);}
+ configure(patch){
+  this.applySettings(normalizeMotion({...this.settings,...patch}));
+  this.storage.setItem(MOTION_KEY,JSON.stringify(this.settings));
+ }
+ applySettings(next){
+  if(Object.keys(next).every(key=>next[key]===this.settings[key]))return;
+  const modeChanged=next.mode!==this.settings.mode;
+  this.settings=next;
+  // Native calibration starts the sensor. Stop before clearing the local baseline.
+  this.setActive(false);
+  this.calibrate();
+  if(next.mode==='off'&&this.lastInput==='gyro'){
+   this.lastInput='none';
+   this.lastManualAt=-Infinity;
+  }
+  if(modeChanged)this.reportStatus(READY_STATUS);
+ }
  async authorize({once=false}={}){
   if(this.settings.mode==='off')return;
-  if(nativeHost.installed){try{const m=await nativeHost.request('motionCapabilities');this.native=!!m.available;this.engine=m.engine;this.authorized=this.native;this.status=this.native?'原生陀螺仪就绪':'设备没有可用陀螺仪';return;}catch{this.native=false;}}
+  if(nativeHost.installed){try{const m=await nativeHost.request('motionCapabilities');this.native=!!m.available;this.engine=m.engine;this.authorized=this.native;this.reportStatus(this.native?'原生陀螺仪就绪':'设备没有可用陀螺仪');return;}catch{this.native=false;}}
+  if(this.settings.mode==='off')return;
   const requestors=[globalThis.DeviceMotionEvent,globalThis.DeviceOrientationEvent].filter(Boolean).filter(c=>typeof c.requestPermission==='function');
   if(once&&this._permissionPrompted&&requestors.length)return;
   if(requestors.length)this._permissionPrompted=true;
@@ -25,13 +45,13 @@ export class MobileAim{
    // Permission calls must originate in this click's transient activation.
    const requests=requestors.map(c=>c.requestPermission());
    const answers=await Promise.all(requests);this.authorized=answers.every(v=>v==='granted')&&!!(globalThis.DeviceMotionEvent||globalThis.DeviceOrientationEvent);
-   this.status=this.authorized?'等待传感器数据':'传感器不可用或未获授权 · 可继续触屏操作';
-  }catch{this.authorized=false;this.status='传感器权限未开启 · 可继续触屏操作';}
-  this.onStatus(this.status);
+   this.reportStatus(this.authorized?'等待传感器数据':'传感器不可用或未获授权 · 可继续触屏操作');
+  }catch{this.authorized=false;this.reportStatus('传感器权限未开启 · 可继续触屏操作');}
  }
  setActive(value){const active=!!value&&this.authorized&&this.settings.mode!=='off';if(active===this.active)return;this.active=active;this.generation++;this.motion.reset();this.source='none';this.lastSensorAt=-Infinity;
   window.removeEventListener('devicemotion',this.handleMotion);window.removeEventListener('deviceorientation',this.handleOrientation);
-  if(this.native)nativeHost.request(active?'startMotion':'stopMotion').catch(error=>{if(active&&this.active){this.active=false;this.authorized=false;this.motion.reset();this.status=error.message+' · 可继续触屏操作';}});
+  const generation=this.generation;
+  if(this.native)nativeHost.request(active?'startMotion':'stopMotion').catch(error=>{if(active&&generation===this.generation){this.active=false;this.authorized=false;this.motion.reset();this.reportStatus(error.message+' · 可继续触屏操作');}});
   else if(active){window.addEventListener('devicemotion',this.handleMotion);window.addEventListener('deviceorientation',this.handleOrientation);}
   if(!active){this.manual=ZERO();this.assist.reset();}
  }
@@ -57,7 +77,7 @@ export function mountMobileAimSettings(settingsUI,aim){
  section.innerHTML=`
   <div class="settings-group">
    <h4>陀螺仪体感瞄准</h4>
-   <label class="config-row"><span><strong>陀螺仪模式</strong><small>利用手机陀螺仪辅助微调压枪与拉枪</small></span><select data-motion="mode"><option value="always">对局中始终启用</option><option value="scope">仅开镜启用</option><option value="off">关闭</option></select></label>
+   <label class="config-row"><span><strong>陀螺仪模式</strong><small>控制转动手机时是否带动视角</small></span><select data-motion="mode" aria-label="陀螺仪模式"><option value="off">关闭</option><option value="scope">仅开镜启用</option><option value="always">对局中始终启用</option></select></label>
    ${[['horizontal','水平灵敏度',4],['vertical','垂直灵敏度',4],['scope','开镜倍率',2]].map(([id,label,max])=>`<div class="slider-control-head" style="margin-top:12px"><div><span class="control-title">${label}</span></div><output data-value="${id}" class="value-pill"></output></div><input data-motion="${id}" class="cs-range" type="range" min="0.1" max="${max}" step="0.1">`).join('')}
    <label class="config-row" style="margin-top:10px"><span><strong>反转水平</strong></span><input data-motion="invertX" type="checkbox"></label>
    <label class="config-row"><span><strong>反转垂直</strong></span><input data-motion="invertY" type="checkbox"></label>
@@ -68,9 +88,42 @@ export function mountMobileAimSettings(settingsUI,aim){
    <label class="config-row"><span><strong>辅助强度</strong><small>准星贴近可见敌人时轻微跟随躯干，狙击开镜减半</small></span><select data-motion="assist"><option value="standard">标准 · 轻度跟随</option><option value="low">低</option><option value="off">关闭</option></select></label>
    <small data-engine-info class="settings-footnote"></small>
   </div>`;
- panel.append(section);
+ panel.querySelector('.settings-panel-head').after(section);
  const setFill=el=>{if(!el)return;const min=Number(el.min||0),max=Number(el.max||1),v=Number(el.value||0);el.style.setProperty('--range-pct',((v-min)/(max-min)*100).toFixed(1)+'%');};
- const sync=()=>{for(const e of section.querySelectorAll('[data-motion]')){const v=aim.settings[e.dataset.motion];if(e.type==='checkbox')e.checked=v;else e.value=v;if(e.type==='range')setFill(e);const out=section.querySelector(`[data-value="${e.dataset.motion}"]`);if(out)out.textContent=Number(v).toFixed(1);}section.querySelector('[data-motion-status]').textContent=aim.diagnostics().status;section.querySelector('[data-engine-info]').textContent=aim.engine?`内核：${aim.engine.name} ${aim.engine.version||''}`:'网页版 · 使用当前浏览器内核';};
- for(const e of section.querySelectorAll('[data-motion]'))e.addEventListener('input',()=>{aim.configure({[e.dataset.motion]:e.type==='checkbox'?e.checked:e.type==='range'?Number(e.value):e.value});sync();});
- section.querySelector('[data-motion-calibrate]').onclick=async()=>{await aim.authorize();aim.calibrate();sync();};sync();setInterval(()=>{if(!settingsUI.element.hidden&&!panel.hidden)sync();},500);
+ const fields=section.querySelectorAll('[data-motion]');
+ const statusEl=section.querySelector('[data-motion-status]');
+ const engineEl=section.querySelector('[data-engine-info]');
+ const calibrateButton=section.querySelector('[data-motion-calibrate]');
+ let syncedSettings;
+ const sync=()=>{
+  if(syncedSettings!==aim.settings){
+   syncedSettings=aim.settings;
+   for(const field of fields){
+    const value=syncedSettings[field.dataset.motion];
+    if(field.type==='checkbox')field.checked=value;
+    else if(field.value!==String(value))field.value=value;
+    if(field.type==='range'){
+     setFill(field);
+     section.querySelector(`[data-value="${field.dataset.motion}"]`).textContent=value.toFixed(1);
+    }
+   }
+   calibrateButton.disabled=syncedSettings.mode==='off';
+  }
+  const status=aim.diagnostics().status;
+  if(statusEl.textContent!==status)statusEl.textContent=status;
+  const engine=aim.engine?`内核：${aim.engine.name} ${aim.engine.version||''}`:'网页版 · 使用当前浏览器内核';
+  if(engineEl.textContent!==engine)engineEl.textContent=engine;
+ };
+ for(const field of fields){
+  const key=field.dataset.motion;
+  const event=field.type==='range'?'input':'change';
+  field.addEventListener(event,()=>{
+   aim.configure({[key]:field.type==='checkbox'?field.checked:field.type==='range'?Number(field.value):field.value});
+   if(key==='mode'&&aim.settings.mode!=='off'&&!aim.authorized)void aim.authorize({once:true});
+   sync();
+  });
+ }
+ calibrateButton.onclick=async()=>{await aim.authorize();aim.calibrate();sync();};
+ sync();
+ setInterval(()=>{if(!settingsUI.element.hidden&&!panel.hidden)sync();},500);
 }

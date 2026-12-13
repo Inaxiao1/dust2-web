@@ -1,11 +1,14 @@
 import '../shared/compat-polyfill.js';
+import arenaCss from './lobby-arena.css?inline';
 import interfaceCss from './interface.css?inline';
 import controlsCss from './controls.css?inline';
 import agentsCss from './agents.css?inline';
 import loadoutCss from './loadout-menu.css?inline';
 import skinsCss from './skins.css?inline';
 import progressionCss from './progression.css?inline';
+import casesCss from './cases.css?inline';
 import mailCss from './mail.css?inline';
+import mwDesignSystemCss from './mw-design-system.css?inline';
 import touchControlsCss from './touch-controls.css?inline';
 import touchLayoutEditorCss from './touch-layout-editor.css?inline';
 import { preferences } from './persistence.js';
@@ -28,6 +31,7 @@ import { AgentMenu } from './agent-menu.js';
 import { LoadoutMenu } from './loadout-menu.js';
 import { SkinMenu } from './skin-menu.js';
 import { ProgressionMenu } from './progression-menu.js';
+import { CaseMenu } from './case-menu.js';
 import { MailMenu } from './mail-menu.js';
 import { upgradeAllSelects } from './tactical-select.js';
 import { getStoredVisualStyle, setStoredVisualStyle } from './arena-look-presets.js';
@@ -40,7 +44,7 @@ function createHub() {
     if (!document.getElementById('lobbyHubInlineStyles')) {
       const style = document.createElement('style');
       style.id = 'lobbyHubInlineStyles';
-      style.textContent = [interfaceCss, controlsCss, agentsCss, loadoutCss, skinsCss, progressionCss, mailCss, touchControlsCss, touchLayoutEditorCss].join('\n');
+      style.textContent = [interfaceCss, controlsCss, agentsCss, loadoutCss, skinsCss, progressionCss, casesCss, mailCss, mwDesignSystemCss, touchControlsCss, touchLayoutEditorCss, arenaCss].join('\n');
       document.head.append(style);
     }
     try {
@@ -65,7 +69,8 @@ function createHub() {
     let lowLatencyMouse = initialMousePrefs.lowLatencyMouse;
     let spikeFilter = initialMousePrefs.spikeFilter;
     const ua = globalThis.navigator?.userAgent || '';
-    const platformRawSupported = shouldTryUnadjustedPointerLock(ua);
+    const inEmbeddedIframe = (() => { try { return globalThis.self !== globalThis.top; } catch { return true; } })();
+    const platformRawSupported = shouldTryUnadjustedPointerLock(ua, { inIframe: inEmbeddedIframe });
     const platformLowLatencySupported = shouldTryPointerRawUpdate(ua, {
       secureContext: Boolean(globalThis.isSecureContext),
       supported: typeof document !== 'undefined' && 'onpointerrawupdate' in document,
@@ -231,21 +236,30 @@ function createHub() {
     const progressStore = getSharedToyProgress(globalThis[Symbol.for('cs2.toyIdentity')] || null);
     void progressStore.init();
 
+    const caseMenu = new CaseMenu({
+      progressStore,
+      onOpenSkins: () => skins.open(),
+      onOpenLoadout: () => armory.open(),
+      onOpenProgression: () => progression.open(),
+    });
     const progression = new ProgressionMenu({
       progressStore,
       onOpenSkins: () => skins.open(),
       onOpenAgents: () => agents.open(),
+      onOpenCases: (caseId) => caseMenu.open(caseId),
     });
     const mailbox = new MailMenu({
       progressStore,
       onOpenSkins: () => skins.open(),
       onOpenAgents: () => agents.open(),
+      onOpenCases: (caseId) => caseMenu.open(caseId),
     });
     const skins = new SkinMenu({
       progressStore,
       onEquip: async () => {},
       onLoadout: () => armory.open(),
       onProgression: () => progression.open(),
+      onCases: (caseId) => caseMenu.open(caseId),
     });
     const armory = new LoadoutMenu({
       progressStore,
@@ -264,8 +278,34 @@ function createHub() {
       },
     });
 
+    // Keep the primary navigation in sync even when a panel opens a sibling.
+    const bar = document.querySelector('.lobby-topbar');
+    const menus = { cases: caseMenu, progression, agents, loadout: armory, skins, settings: settingsUI, mail: mailbox };
+    if (bar) {
+      const syncNav = () => {
+        const active = Object.keys(menus).find(key => !menus[key].element.hidden);
+        for (const tab of bar.querySelectorAll('[data-tab-home], [data-hub]')) {
+          const selected = tab.dataset.hub === active;
+          tab.classList.toggle('active', selected);
+          if (selected) tab.setAttribute('aria-current', 'page');
+          else tab.removeAttribute('aria-current');
+        }
+        document.body.classList.toggle('hub-open', !!active);
+      };
+      const observer = new MutationObserver(syncNav);
+      for (const [name, menu] of Object.entries(menus)) {
+        menu.element.dataset.lobbyPage = name;
+        observer.observe(menu.element, { attributes:true, attributeFilter:['hidden'] });
+      }
+      new ResizeObserver(() => {
+        document.body.style.setProperty('--hub-top', bar.offsetHeight + 'px');
+      }).observe(bar);
+      document.body.style.setProperty('--hub-top', bar.offsetHeight + 'px');
+    }
+
     // Click backdrop outside modal card to close cleanly
     for (const [el, closeFn] of [
+      [caseMenu.element, () => caseMenu.close()],
       [progression.element, () => progression.close()],
       [mailbox.element, () => mailbox.close()],
       [agents.element, () => agents.close()],
@@ -279,6 +319,7 @@ function createHub() {
     }
 
     function closeAll() {
+      caseMenu.close();
       progression.close();
       mailbox.close();
       agents.close();
@@ -287,12 +328,27 @@ function createHub() {
       if (!settingsUI.element.hidden) settingsUI.element.querySelector('#close-settings')?.click();
     }
 
+    // Window-level Escape fallback in lobby so Escape still works even when focus lands on document.body
+    window.addEventListener('keydown', (event) => {
+      if (event.code !== 'Escape' || event.repeat || event.defaultPrevented) return;
+      if (!caseMenu.element.hidden) { event.preventDefault(); caseMenu.handleEscape(); return; }
+      if (!settingsUI.element.hidden) { event.preventDefault(); settingsUI.element.querySelector('#close-settings')?.click(); return; }
+      if (!skins.element.hidden) { event.preventDefault(); skins.close(); return; }
+      if (!armory.element.hidden) { event.preventDefault(); armory.close(); return; }
+      if (!agents.element.hidden) { event.preventDefault(); agents.close(); return; }
+      if (!mailbox.element.hidden) { event.preventDefault(); mailbox.close(); return; }
+      if (!progression.element.hidden) { event.preventDefault(); progression.close(); }
+    });
+
     return {
       progressStore,
       mailbox,
-      open(panel) {
+      closeAll,
+      open(panel, bvid) {
+        if (menus[panel]?.element?.hidden === false) return;
         closeAll();
-        if (panel === 'progression') progression.open();
+        if (panel === 'cases') caseMenu.open();
+        else if (panel === 'progression') progression.open(bvid);
         else if (panel === 'mail') mailbox.open();
         else if (panel === 'agents') agents.open();
         else if (panel === 'loadout') armory.open();
@@ -307,9 +363,9 @@ function createHub() {
   return hubPromise;
 }
 
-export async function openHubPanel(panel) {
+export async function openHubPanel(panel, bvid) {
   const hub = await createHub();
-  hub.open(panel);
+  hub.open(panel, bvid);
 }
 
 export async function initHubProgression() {
@@ -322,4 +378,4 @@ export async function refreshHubMail() {
   return hub.mailbox.refresh();
 }
 
-globalThis.__CS2_LOBBY_HUB__ = { openHubPanel, initHubProgression, refreshHubMail };
+globalThis.__CS2_LOBBY_HUB__ = { closeHub: () => hubPromise?.then(hub => hub.closeAll()), openHubPanel, initHubProgression, refreshHubMail };

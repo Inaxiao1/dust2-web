@@ -1,8 +1,6 @@
-# B站 Toy 平台交付、SDK 集成与轻壳打包规约 (Toy Delivery Spec)
+# Toy 轻量客户端交付方案
 
-> 对应总规约 [SPEC.md](../SPEC.md) 与官方本机 Toy Skill（`toy` CLI + `toy_doctor.py`）。本文档明确 **Toy 轻壳托管 + 独立 CDN 大资产 + Go 控制面 + 纯逻辑 Battle Worker** 的生产架构边界、合规铁律与发布验收流程。
-
----
+> **方案快照**　本文对应[架构演进规划](../SPEC.md)中的 `client-next/` 方案。九图客户端的打包和验收步骤见[开发与构建](handbook/DEVELOPMENT.md)。以下参数及命令保留为该阶段的设计记录。
 
 ## 1. Toy 运行拓扑与流量分离
 

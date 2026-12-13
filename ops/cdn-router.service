@@ -1,0 +1,17 @@
+[Unit]
+Description=CS2 CDN download configuration router
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/cs2-cdn-router/node /opt/cs2-cdn-router/cdn-router.mjs /opt/cs2-cdn-router/pool.json
+Restart=on-failure
+RestartSec=2
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

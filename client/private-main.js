@@ -42,7 +42,7 @@ async function bootstrap(){
  const request=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('私有地图配置暂不可用 ('+r.status+')');return r.json();};
  let originalConfig,delivery;
  if(isOfflineMode&&parsedMatchRoute){
-  const manifestUrl=rt?new URL('./offline-maps.json',document.baseURI):new URL('/perf/offline-maps.json',location.href);
+  const manifestUrl=rt?new URL(rt.offlineMapsPath||'./offline-maps.json',document.baseURI):new URL('/perf/offline-maps.json',location.href);
   const manifestRes=await fetch(manifestUrl,{cache:'default'});
   if(!manifestRes.ok)throw Error('本地人机地图清单暂不可用 ('+manifestRes.status+')');
   const manifestData=await manifestRes.json();

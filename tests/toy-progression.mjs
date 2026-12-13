@@ -62,14 +62,14 @@ test('fresh player starts ONLY with stock vanilla guns, basic CT/T knives, and d
   assert.deepEqual(enforcedAgents, STARTER_AGENTS);
 });
 
-test('every skin and agent has a valid unlock rule covering starter, growth, toy_follow, and toy_triple', () => {
+test('every skin and agent has a valid unlock rule covering starter, growth, case, toy_follow, and toy_triple', () => {
   const skinTypes = new Set();
   for (const skin of SKINS) {
     const req = getSkinUnlockRequirement(skin.id);
     assert.ok(req, `missing requirement for ${skin.id}`);
     skinTypes.add(req.type);
   }
-  assert.deepEqual([...skinTypes].sort(), ['growth', 'starter', 'toy_follow', 'toy_triple']);
+  assert.deepEqual([...skinTypes].sort(), ['case', 'growth', 'starter', 'toy_follow', 'toy_triple']);
 
   const agentTypes = new Set();
   for (const agent of AGENT_CATALOG) {
@@ -381,4 +381,49 @@ test('bound-video strict triple rejects other videos, handles unauthorized/unsup
   assert.equal(at.ok, true);
   assert.equal(at.tripled, true);
   assert.equal(at.isAuthor, true);
+});
+
+test('video activities strictly match BV, reject partial or retired tasks and persist independent claims', async () => {
+  const cloud = {};
+  const task = {
+    bvid: 'BV1drWB6wEyr', title: '活动',
+    rewards: [{type:'xp', amount:100}, {type:'case', caseId:'case_pioneer_sport', quantity:2}, {type:'skin',skinId:'ak47-nightwish-1141'}],
+  };
+  const active = async () => [task];
+  let item = {status:'ok', bvid:'BV1ia1KzyEXy', liked:true, coinCount:1, favorited:true};
+  const sdk = {
+    async getUserProfile() { return {toyOpenId:'activity-test', nickname:'test'}; },
+    async isSupport() { return true; },
+    async getAuthorRelation() { return {status:'ok', data:{isAuthor:true}}; },
+    async getVideoUserActions() { return {status:'ok', items:[item]}; },
+    async getCloudStorage() { return {...cloud}; },
+    async setCloudStorage(entries) { Object.assign(cloud, entries); },
+  };
+  async function device() {
+    const storage = memoryStorage();
+    const identity = new ToyIdentity({sdk, storage, document:{}, window:{location:{href:'https://www.bilibilitoy.com/toy/anytime-cs/index.html'}}});
+    const store = new ToyProgressStore({identity, storage:createPreferenceStore(storage)});
+    await store.init();
+    return store;
+  }
+  const store = await device();
+  await store.claimVideoActivity(task, active);
+  item = {...item, bvid:task.bvid, coinCount:0};
+  assert.match(await store.claimVideoActivity(task, active), /投币/);
+  item.coinCount = 1;
+  await store.claimVideoActivity(task, async () => []);
+  assert.equal(store.progress.bonusXp, 0);
+  const before = store.economy.cases.case_pioneer_sport || 0;
+  await Promise.all([store.claimVideoActivity(task, active),store.claimVideoActivity(task, active)]);
+  assert.equal(store.progress.bonusXp, 100);
+  assert.equal(store.economy.cases.case_pioneer_sport, before + 2);
+  assert.ok(store.progress.grantedSkins.includes('ak47-nightwish-1141'));
+  assert.equal(store.progress.social.tripled,false);
+  const next = await device();
+  assert.equal(await next.claimVideoActivity(task, active),'已领取');
+  assert.equal(next.progress.bonusXp,100);
+  const second = {...task,bvid:'BV1ia1KzyEXy'};
+  item.bvid = second.bvid;
+  await next.claimVideoActivity(second, async () => [second]);
+  assert.equal(next.progress.bonusXp,200);
 });

@@ -18,6 +18,9 @@ const AIM_RING_LIMIT = 28; // ~930ms at 30 Hz
 const PENDING_SHOT_LIMIT = 6;
 const RULE_COOLDOWN_MS = 12000;
 const RISK_DECAY_PER_MIN = 2.5;
+const KD_HS_BAN_MIN_HUMAN_KILLS = 30;
+const KD_HS_BAN_MIN_KD = 15;
+const KD_HS_BAN_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 export const CLIENT_AC_FLAGS = Object.freeze({
   STRINGIFY_HOOKED: 1 << 0,
@@ -129,8 +132,53 @@ export function createAntiCheat({
     return res;
   }
 
+  function kickBannedSessions(now = Date.now()) {
+    if (enforceMode === 'off' || enforceMode === 'shadow') return 0;
+    let kickedCount = 0;
+    for (const s of sessions.values()) {
+      if (s.kicked) continue;
+      const check = banStore.checkBan({
+        uid: s.uid,
+        ipHash: s.banIpHash || s.ipHash,
+        now,
+      });
+      if (!check.banned) continue;
+      s.kicked = true;
+      counters.kicks++;
+      kickedCount++;
+      const remainingSec = Math.max(60, Number(check.remainingSec) || Math.ceil(banStore.baseBanMs / 1000));
+      emitEvent?.({
+        t: Math.floor(now / 1000),
+        k: 'ac',
+        rule: 'AC_BAN_SYNC_KICK',
+        sev: 3,
+        m: mapId,
+        r: s.room,
+        md: s.mode,
+        uid: s.uid || 'anon',
+        iph: s.ipHash,
+        nm: s.name,
+        val: {
+          by: check.by,
+          reason: check.reason,
+          banDays: Math.round((remainingSec / 86400) * 10) / 10,
+        },
+      });
+      try {
+        s.onKick?.({
+          reason: check.reason || 'BANNED',
+          risk: Math.round(s.risk),
+          message: `检测到异常作弊行为，当前账号已断开并封禁（${formatBanRemaining(remainingSec)}）。`,
+        });
+      } catch {}
+    }
+    return kickedCount;
+  }
+
   function mergeBans(snapshot, now = Date.now()) {
-    return banStore.mergeSnapshot(snapshot, now);
+    const changed = banStore.mergeSnapshot(snapshot, now);
+    if (changed) kickBannedSessions(now);
+    return changed;
   }
 
   function decayRisk(s, now) {
@@ -145,7 +193,7 @@ export function createAntiCheat({
     }
   }
 
-  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false, cooldownMs = RULE_COOLDOWN_MS } = {}) {
+  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false, cooldownMs = RULE_COOLDOWN_MS, forceBan = false, banDurationMs: strikeBanMs = null } = {}) {
     if (enforceMode === 'off') return false;
     decayRisk(s, now);
     const lastAt = s.ruleCooldowns[rule] || 0;
@@ -173,16 +221,16 @@ export function createAntiCheat({
       val: { ...detail, risk: Math.round(s.risk) },
     });
 
-    maybeEnforce(s, rule, now);
+    maybeEnforce(s, rule, now, { forceBan, durationMs: strikeBanMs });
     return true;
   }
 
-  function maybeEnforce(s, triggerRule, now) {
+  function maybeEnforce(s, triggerRule, now, { forceBan = false, durationMs = null } = {}) {
     if (s.kicked || enforceMode === 'shadow' || enforceMode === 'off') return;
     const kickThreshold = enforceMode === 'strict' ? 75 : 100;
     const strongEvidence = s.deterministicHits >= 2 || (s.highRules.size >= 2 && s.risk >= kickThreshold);
     const strictEvidence = enforceMode === 'strict' && s.risk >= kickThreshold && (s.deterministicHits >= 1 || s.highRules.size >= 2);
-    if (!strongEvidence && !strictEvidence) return;
+    if (!forceBan && !strongEvidence && !strictEvidence) return;
 
     s.kicked = true;
     counters.kicks++;
@@ -190,6 +238,7 @@ export function createAntiCheat({
       uid: s.uid,
       ipHash: s.banIpHash || s.ipHash,
       reason: triggerRule,
+      durationMs,
       nm: s.name,
       now,
     });
@@ -261,6 +310,11 @@ export function createAntiCheat({
       lastShotAim: null,
       lastShotSeq: 0,
       lastShotAt: 0,
+      kills: 0,
+      deaths: 0,
+      headshots: 0,
+      humanKills: 0,
+      humanHeadshots: 0,
     };
     sessions.set(playerId, s);
     return s;
@@ -610,15 +664,54 @@ export function createAntiCheat({
             }
           }
         }
-      } else if (ev.type === 'kill' && ev.headshot && ev.weapon !== 'knife') {
-        const s = sessions.get(ev.killerId);
+      } else if (ev.type === 'kill') {
+        const victimSession = sessions.get(ev.victimId);
+        if (victimSession) victimSession.deaths++;
+
+        const killerSessionId = ev.killerControllerId || ev.killerId;
+        const s = sessions.get(killerSessionId);
         if (!s) continue;
+
+        const credited = ev.credited !== false && ev.killerId !== ev.victimId;
+        const shooter = room.players.get(ev.killerId);
+        const victim = room.players.get(ev.victimId);
+        if (credited) {
+          s.kills++;
+          if (ev.headshot) s.headshots++;
+          const victimIsHuman = Boolean(victim && (!victim.bot || victim.controllerId));
+          if (victimIsHuman) {
+            s.humanKills++;
+            if (ev.headshot) s.humanHeadshots++;
+            // Auto-ban extreme rage/visible aimbot stats against REAL HUMANS ONLY (bot kills excluded):
+            // humanKills / max(1, deaths) > 15 (>= 30 human kills) AND humanHeadshots / humanKills > 90% -> 30-day ban.
+            if (!s.kicked && s.humanKills >= KD_HS_BAN_MIN_HUMAN_KILLS) {
+              const denom = Math.max(1, s.deaths);
+              if (s.humanKills > KD_HS_BAN_MIN_KD * denom && s.humanHeadshots * 10 > s.humanKills * 9) {
+                addStrike(s, 'KD_HS_EXTREME', 120, 3, {
+                  k: s.kills,
+                  d: s.deaths,
+                  hk: s.humanKills,
+                  hhs: s.humanHeadshots,
+                  kd: Number((s.humanKills / denom).toFixed(2)),
+                  hsPct: Math.round((s.humanHeadshots / s.humanKills) * 100),
+                  wpn: ev.weapon,
+                }, now, {
+                  deterministic: true,
+                  bypassCooldown: enforceMode !== 'shadow',
+                  forceBan: true,
+                  banDurationMs: KD_HS_BAN_MS,
+                });
+                if (s.kicked) continue;
+              }
+            }
+          }
+        }
+
+        if (!ev.headshot || ev.weapon === 'knife') continue;
         // Mark recent pending V-spike shot as a lethal shot.
         const recentPending = s.pendingShots[s.pendingShots.length - 1];
         if (recentPending && now - recentPending.t <= 150) recentPending.killed = true;
 
-        const shooter = room.players.get(ev.killerId);
-        const victim = room.players.get(ev.victimId);
         const aim = s.lastShotAim || (shooter ? { yaw: shooter.yaw, pitch: shooter.pitch } : null);
         const pre = findPreShotAim(s, s.lastShotAt || now, s.lastShotSeq > 0 ? s.lastShotSeq : Infinity);
         if (aim && pre) {
@@ -676,6 +769,7 @@ export function createAntiCheat({
     banStore,
     checkBan,
     issueTempBan,
+    kickBannedSessions,
     mergeBans,
     startSession,
     endSession,

@@ -708,6 +708,15 @@
   background: linear-gradient(135deg, #c7b493 0%, #86775d 55%, #5b5241 100%);
   overflow: hidden;
 }
+#crosshair-preview-reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 2;
+}
 #settings-menu .crosshair-preview[data-bg="dark"] { background: linear-gradient(135deg, #1b282f 0%, #111b20 100%); }
 #settings-menu .crosshair-preview[data-bg="sky"] { background: linear-gradient(180deg, #6998c9 0%, #a5c5e3 100%); }
 #settings-menu .crosshair-preview[data-bg="grid"] {
@@ -954,8 +963,7 @@ body.drag-look-active #game-canvas {
 body { cursor: default; }
 body.mouse-captured, body.mouse-captured * { cursor: none !important; user-select: none; -webkit-user-select: none; }
 body.mouse-captured, body.drag-look-active { overscroll-behavior: none; touch-action: none; }
-body.drag-look-active #game-canvas { cursor: grab; user-select: none; -webkit-user-select: none; }
-body.drag-look-active #game-canvas:active { cursor: grabbing; }
+body.drag-look-active #game-canvas { cursor: crosshair; user-select: none; -webkit-user-select: none; }
 .mouse-status-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
 .mouse-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; font-size: 11px; line-height: 1.25; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); color: #bfd0d6; }
 .mouse-status-pill.is-ok { background: rgba(46, 204, 113, 0.14); border-color: rgba(46, 204, 113, 0.42); color: #9cf2bf; }
@@ -991,4 +999,26 @@ body.drag-look-active #game-canvas:active { cursor: grabbing; }
   .shop-grid img, .armor-symbol { height: 75px; }
   .armory-card { overflow: auto; padding: 20px; }
   .menu-footer > span:first-child { display: none; }
+}
+
+#settings-menu [data-panel="notices"] {
+  color: #ced9df;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+#settings-menu [data-panel="notices"] details {
+  border-top: 1px solid #ffffff24;
+}
+#settings-menu [data-panel="notices"] summary {
+  padding: 12px 0;
+  cursor: pointer;
+  color: #e3bd6b;
+  font-weight: 650;
+}
+#settings-menu [data-panel="notices"] pre {
+  margin: 0 0 16px;
+  white-space: pre-wrap;
+  font: 13px/1.65 ui-monospace, monospace;
+  user-select: text;
 }

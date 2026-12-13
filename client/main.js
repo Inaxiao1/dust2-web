@@ -25,6 +25,7 @@ import {RoomMenu} from './room-menu.js';
 import './style.css';
 import './controls.css';
 import './interface.css';
+import './mw-design-system.css';
 import './cs2-hud.css';
 import { GameControls, formatBinding } from './controls.js';
 import { DesktopShortcutGuard } from './shortcut-guard.js';
@@ -39,16 +40,21 @@ import {BOT_DIFFICULTIES,normalizeBotDifficulty,botDifficultyName} from '../shar
 import {isAllowedWinTarget,roomTimeLimitSeconds,QUICK_JOIN_WIN_TARGETS} from '../shared/match-rules.js';
 import {isAutoSwitchableJoinError,wsUrlForOrigin} from '../shared/quick-join-rank.js';
 import { mountSettings } from './settings-ui.js';
+import { mountPauseTabs } from './pause-tabs.js';
 import { getStoredVisualStyle, setStoredVisualStyle, applyVisualStyleToScene, getVisualStylePreset } from './arena-look-presets.js';
 import { upgradeAllSelects, upgradeSelect } from './tactical-select.js';
 import { ToyIdentity, getStoredOperatorName, getStoredOperatorUid } from '../scripts/maps/mode-ui/toy-identity.js';
 import { getSharedToyProgress } from './toy-cloud-progress.js';
 import { ProgressionMenu } from './progression-menu.js';
+import { CaseMenu } from './case-menu.js';
+import { getCase } from '../shared/cases.js';
 import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { WeaponShop } from './shop.js';
 import {LoadoutMenu} from './loadout-menu.js';
 import { AgentMenu } from './agent-menu.js';
 import { loadAgent,loadAgentArms,loadedPlayerAsset,requestAgent } from './player-assets.js';
+import { DEFAULT_GLOVE_ID, normalizeGloveId } from '../shared/gloves.js';
+import { loadGlove } from './glove-assets.js';
 import { DEFAULT_AGENT_IDS,getAgent } from '../shared/agents.js';
 import { SkinMenu } from './skin-menu.js';
 import { getSkin } from '../shared/skins.js';
@@ -84,8 +90,10 @@ import { connectionTarget } from './connection-target.js';
 import {knifeInterval} from '../shared/melee.js';
 import {privateCompatibilityError} from './private-game-config.js';
 import {parseMatchRoute,lobbyHref,fetchGameApi} from '../shared/static-runtime.js';
+import {recordRecentMatchPlayers,cleanHttpOrigin} from '../scripts/maps/mode-ui/recent-players.js';
 
 import {expandGlassState} from '../shared/private-map-breakables.js';
+import './ingame-mw.css';
 const privateMap=globalThis.__DUST2_PRIVATE_MAP__||null;
 const TICKET_STORAGE_KEY='cs.join.ticket.v1';
 const RESUME_STORAGE_KEY='cs.resume.v1';
@@ -202,6 +210,23 @@ let stagedJoinTicket=consumeJoinTicket(privateMap?.mapId||'de_dust2');
 let activeResumeToken=null,activeReconnectGraceMs=30000,intentionalLeave=false,reconnectTimer=null,reconnectAttempts=0,lastFullSnapshot=null;
 const snapHistory=new Map();
 let lastAppliedSid=0,lastAckedSid=0,lastSentAckSid=0,lastAckSentAt=0,lastResyncReqAt=0;
+let lastRecentPlayersSyncAt=0;
+function syncRecentMatchPlayers(snap,force=false){
+  if(isOfflineLocal||!room||!connectionId||!Array.isArray(snap?.players))return;
+  const now=Date.now();
+  if(!force&&now-lastRecentPlayersSyncAt<2500)return;
+  lastRecentPlayersSyncAt=now;
+  const nodeOrigin=cleanHttpOrigin(socket?.url||activeSocketURL||location.origin);
+  recordRecentMatchPlayers({
+    players:snap.players,
+    selfId:connectionId,
+    room,
+    mapId:privateMap?.mapId||'de_dust2',
+    mode,
+    nodeOrigin,
+    now,
+  });
+}
 function clearReconnect(){if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=null;}reconnectAttempts=0;}
 const isOfflineLocal=Boolean(globalThis.__DUST2_OFFLINE_MODE__);
 const baseConnection = privateMap?{socketURL:privateMap.socketURL,inviteBase:null,offline:isOfflineLocal}:connectionTarget(location.href, globalThis.__DUST2_PORTABLE__);
@@ -257,7 +282,7 @@ const matchView=new MatchView();
 const matchPresentation=new MatchPresentation(document.body,{onReturn:()=>{
   $('leave-button').click();
   if(document.body.classList.contains('portal-room'))location.assign(lobbyHref('#onlineRooms'));
-},onEnd:()=>{clearGameInput();exitDragFallback();document.exitPointerLock?.();$('pause-menu').hidden=true;}});
+},onEnd:()=>{clearGameInput();exitDragFallback();releasePointerLockSafely();$('pause-menu').hidden=true;}});
 const droppedWeapons=new DroppedWeapons(scene);
 let spectatorLook=null;
 let displayedHostBots=null;
@@ -312,9 +337,9 @@ let utilityId='hegrenade';
 let pendingBurstMode=null,lastGlockTrigger=null;
 let zoomLevel=0, resumeZoom=0, zoomResumeAt=0, lastSlot=2, jumpId=0, reloadId=0;
 let touchControls=null,touchPlaying=false,mobileShell=null;
-let dragMousePlaying=false,dragLookActive=false,dragButton=-1,dragMoved=false,dragStartAt=0,dragStartX=0,dragStartY=0,lastDragX=0,lastDragY=0;
-let preferDragLook=false,lastResumeTouchAt=-Infinity,lastPointerUnlockAt=-Infinity,lastProgrammaticUnlockAt=-Infinity,escCooldownTimer=0,lastResumePointerType='';
-let touchEntryGuardUntil=0,fullscreenTransitionUntil=0,motionPromptActive=false,pointerLockAttemptSeq=0;
+let dragMousePlaying=false,dragLookActive=false,dragButton=-1,dragMoved=false,dragStartAt=0,dragStartX=0,dragStartY=0,lastDragX=0,lastDragY=0,lastHoverX=null,lastHoverY=null;
+let preferDragLook=false,autoFullscreenDenied=false,pointerLockConsecutiveFailures=0,lastResumeTouchAt=-Infinity,lastPointerUnlockAt=-Infinity,lastProgrammaticUnlockAt=-Infinity,escCooldownTimer=0,lastResumePointerType='';
+let touchEntryGuardUntil=0,fullscreenTransitionUntil=0,pointerLockRequestUntil=0,motionPromptActive=false,pointerLockAttemptSeq=0;
 const inEmbeddedIframe=(()=>{try{return globalThis.self!==globalThis.top;}catch{return true;}})();
 const platformUnadjustedEligible=shouldTryUnadjustedPointerLock(globalThis.navigator?.userAgent||'',{inIframe:inEmbeddedIframe});
 let unadjustedLockSupported=platformUnadjustedEligible,unadjustedLockVerified=false,activeLockMode='none',pendingLockAttemptMode='standard';
@@ -325,10 +350,27 @@ let cachedViewportW=Math.max(320,innerWidth||1280),cachedViewportH=Math.max(240,
 const pointerFilterOpts={viewportWidth:cachedViewportW,viewportHeight:cachedViewportH,degPerCount:0.044};
 const pointerFilterOut={dx:0,dy:0,dropped:false,reason:null};
 const pointerLockFilter=new PointerLockLookFilter();
+function getPointerLockElement(){
+  return document.pointerLockElement||document.webkitPointerLockElement||document.mozPointerLockElement||null;
+}
+function supportsElementPointerLock(el){
+  return Boolean(el&&(typeof el.requestPointerLock==='function'||typeof el.webkitRequestPointerLock==='function'||typeof el.mozRequestPointerLock==='function'));
+}
+function requestElementPointerLock(el,options){
+  if(typeof el?.requestPointerLock==='function'){
+    return options?el.requestPointerLock(options):el.requestPointerLock();
+  }
+  if(typeof el?.webkitRequestPointerLock==='function')return el.webkitRequestPointerLock();
+  if(typeof el?.mozRequestPointerLock==='function')return el.mozRequestPointerLock();
+  throw new Error('PointerLockUnsupported');
+}
+function exitDocumentPointerLock(){
+  (document.exitPointerLock||document.webkitExitPointerLock||document.mozExitPointerLock)?.call(document);
+}
 function releasePointerLockSafely(){
-  if(document.pointerLockElement===canvas){
+  if(getPointerLockElement()===canvas){
     lastProgrammaticUnlockAt=performance.now();
-    document.exitPointerLock?.();
+    exitDocumentPointerLock();
   }
 }
 function getMouseTelemetry(){
@@ -349,22 +391,23 @@ function exitDragFallback(){
   dragLookActive=false;
   dragButton=-1;
   dragMoved=false;
+  lastHoverX=null;
+  lastHoverY=null;
   document.body.classList.remove('drag-look-active');
 }
 const mobileAim=new MobileAim({storage:preferences,raycast:raycastWorld});
-const chat=new GameChat({send,onOpen:()=>{clearGameInput();exitDragFallback();sendInput(currentInput());$('scoreboard').hidden=true;releasePointerLockSafely();},onClose:()=>lockPointer({allowFallbackResume:true})});
+const chat=new GameChat({send,onOpen:()=>{clearGameInput();exitDragFallback();sendInput(currentInput());$('scoreboard').hidden=true;releasePointerLockSafely();},onClose:()=>lockPointer({allowFallbackResume:true,fromEscape:true})});
 const crosshair=new Crosshair($('crosshair'),{settings:crosshairSettings,getViewport:()=>viewport});
 const clientIntegrity=createClientIntegrity();
 let sessionInputKey=null;
 const controls=new GameControls({target:window,storage:preferences,enabled:(action,event)=>{
-  if(!connected||$('loadout-menu')?.hidden===false||$('touch-layout-editor')?.hidden===false||$('settings-menu')?.hidden===false||$('skin-menu')?.hidden===false||$('offline-menu')?.hidden===false||$('agent-menu')?.hidden===false||$('room-menu')?.hidden===false||$('progression-menu')?.hidden===false)return false;
+  if(!connected||$('loadout-menu')?.hidden===false||$('touch-layout-editor')?.hidden===false||$('settings-menu')?.hidden===false||$('skin-menu')?.hidden===false||$('offline-menu')?.hidden===false||$('agent-menu')?.hidden===false||$('room-menu')?.hidden===false||$('progression-menu')?.hidden===false||$('case-menu')?.hidden===false)return false;
   if(chat.opened)return false;
   if(['chatAll','chatTeam'].includes(action))return $('buy-menu').hidden;
   if(snapshot?.match?.status==='ended')return false;
   if(['buy','menu'].includes(action))return true;
   if(dragMousePlaying&&event?.type==='mousedown'){
     if(event?.target?.closest?.('button, a, input, select, textarea'))return false;
-    if(action==='altFire'&&event.button===2)return false;
   }
   if(action==='scoreboard')return inputCaptured()&&$('buy-menu').hidden&&$('pause-menu').hidden;
   return inputCaptured()&&$('buy-menu').hidden&&$('pause-menu').hidden&&(self?.alive||(['fire','altFire','interact'].includes(action)&&!contextLost));
@@ -392,9 +435,10 @@ function syncShortcutGuardUI(){
   if(row)row.hidden=isTouch||!state.fullscreenSupported;
   if(btn){
     btn.classList.toggle('is-locked',state.fullscreen);
-    if(state.fullscreen&&state.keyboardLocked)btn.textContent='✓ 已全屏锁定快捷键（防 Ctrl+W · 点击退出）';
+    if(state.fullscreen&&state.keyboardLocked&&state.escapeLocked)btn.textContent='✓ 全屏锁定中（点 Esc 保留全屏 · 长按或点击退出）';
+    else if(state.fullscreen&&state.keyboardLocked)btn.textContent='✓ 已全屏锁定快捷键（防 Ctrl+W · 点击退出）';
     else if(state.fullscreen)btn.textContent='✓ 全屏模式中（推荐 C 蹲下 · 点击退出）';
-    else if(state.keyboardLockSupported)btn.textContent='⛶ 全屏进入并锁定快捷键（防 Ctrl+W 误关）';
+    else if(state.keyboardLockSupported)btn.textContent='⛶ 全屏进入并锁定快捷键（Esc 保留全屏 · 防 Ctrl+W）';
     else btn.textContent='⛶ 全屏进入战场（配合 C 蹲下防误关）';
   }
   if(autoChk)autoChk.checked=state.autoFullscreen;
@@ -414,9 +458,11 @@ function syncShortcutGuardUI(){
   if(note){
     note.textContent=isTouch
       ? '按返回键或右上角菜单暂停；打开菜单时对局保持运行。'
-      : state.fullscreen&&state.keyboardLocked
-        ? `已开启全屏快捷键锁定（Ctrl+W 不会关闭页签）· 蹲下：${crouchLabel} · 按 ${menuLabel} 打开菜单。`
-        : `蹲下推荐按 ${crouchLabel}（避免 Ctrl+W 关闭页签），或全屏锁定快捷键 · 按 ${menuLabel} 打开菜单。`;
+      : state.fullscreen&&state.keyboardLocked&&state.escapeLocked
+        ? `已开启全屏锁定（按 ${menuLabel} 开关菜单并保留全屏，长按 Esc 退出全屏）· 蹲下：${crouchLabel}。`
+        : state.fullscreen&&state.keyboardLocked
+          ? `已开启全屏快捷键锁定（Ctrl+W 不会关闭页签）· 蹲下：${crouchLabel} · 按 ${menuLabel} 打开菜单。`
+          : `蹲下推荐按 ${crouchLabel}（避免 Ctrl+W 关闭页签），或全屏锁定快捷键 · 按 ${menuLabel} 打开菜单。`;
   }
 }
 shortcutGuard.subscribe(syncShortcutGuardUI);
@@ -441,6 +487,7 @@ function applySensitivity(value){
   syncPauseSensitivityUI();
   return true;
 }
+let volume=Number(preferences.getItem('dust2.volume')??.6);
 function applyVolume(value){
   volume=Math.max(0,Math.min(1,Number(value)||0));
   audio.setVolume(volume);
@@ -479,9 +526,22 @@ async function equipSkin(skin){
   if(!connected)throw new Error('连接已断开，请重试。');
   return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pendingSkinEquip=null;reject(new Error('服务器确认超时，请重试。'));},5000);pendingSkinEquip={skin:skin.id,resolve:()=>{clearTimeout(timer);pendingSkinEquip=null;resolve();},reject:message=>{clearTimeout(timer);pendingSkinEquip=null;reject(new Error(message));}};lastSkinEquipAt=performance.now();send({type:'equipSkin',weapon:skin.weapon,skin:skin.id});});
 }
-const toyProgress=getSharedToyProgress(globalThis[Symbol.for('cs2.toyIdentity')]||new ToyIdentity());
-const progressionUI=new ProgressionMenu({progressStore:toyProgress,onOpenSkins:()=>skins.open(),onOpenAgents:()=>agentsUI.open(self?.team||$('team').value)});
-const skins=new SkinMenu({progressStore:toyProgress,onEquip:equipSkin,onLoadout:()=>armory.open(),onProgression:()=>progressionUI.open()});
+const toyIdentity = globalThis[Symbol.for('cs2.toyIdentity')] || new ToyIdentity();
+globalThis[Symbol.for('cs2.toyIdentity')] = toyIdentity;
+const toyProgress=getSharedToyProgress(toyIdentity);
+let equippedGloveId=DEFAULT_GLOVE_ID;
+const caseMenu=new CaseMenu({
+  progressStore:toyProgress,
+  onOpenSkins:()=>skins.open(),
+  onOpenLoadout:()=>armory.open(),
+  onOpenProgression:()=>progressionUI.open(),
+  onEquipSkin:equipSkin,
+  onEquipGlove:async(glove,id)=>{await loadGlove(id,{timeoutMs:12000});equippedGloveId=normalizeGloveId(id);hud.toast(`已装备手套：${glove.name}`);},
+});
+const progressionUI=new ProgressionMenu({progressStore:toyProgress,onOpenSkins:()=>skins.open(),onOpenAgents:()=>agentsUI.open(self?.team||$('team').value),onOpenCases:cid=>caseMenu.open(cid)});
+const skins=new SkinMenu({progressStore:toyProgress,onEquip:equipSkin,onEquipGlove:(glove,id)=>{equippedGloveId=normalizeGloveId(id);hud.toast(`已装备手套：${glove.name}`);},onLoadout:()=>armory.open(),onProgression:()=>progressionUI.open(),onCases:cid=>caseMenu.open(cid)});
+equippedGloveId=normalizeGloveId(skins.gloveId);
+toyProgress.addEventListener('change',()=>{equippedGloveId=normalizeGloveId(skins.gloveId);});
 let pendingLoadout=null;
 const armory=new LoadoutMenu({progressStore:toyProgress,getSkins:()=>skins.loadout,onSaved:()=>updateTeamLoadoutLabels(),openSkins:()=>skins.open(),canEdit:()=>!connected||myId===connectionId&&(mode==='deathmatch'||['waiting','freeze'].includes(snapshot?.round?.phase)),onApply:async weaponLoadout=>{
   if(!connected)return;
@@ -494,9 +554,30 @@ const agentsUI=new AgentMenu({progressStore:toyProgress,onProgression:()=>progre
 }});
 toyProgress.identity.addEventListener('change',()=>{const s=toyProgress.identity.state;if(s?.displayName&&$('nickname'))$('nickname').value=s.displayName;});
 toyProgress.addEventListener('unlock',ev=>{
-  const {skins:newSkins=[],agents:newAgents=[]}=ev?.detail||{};
-  if(newAgents.length)hud.toast(`🎉 解锁新探员：${newAgents[0].name}${newAgents.length>1?` 等 ${newAgents.length} 名`:''}`);
+  const {skins:newSkins=[],agents:newAgents=[],gloves:newGloves=[]}=ev?.detail||{};
+  if(newGloves.length)hud.toast(`★ 出金解锁珍藏手套：${newGloves[0].name}！`);
+  else if(newAgents.length)hud.toast(`🎉 解锁新探员：${newAgents[0].name}${newAgents.length>1?` 等 ${newAgents.length} 名`:''}`);
   else if(newSkins.length)hud.toast(`🎉 解锁新皮肤：${getWeapon(newSkins[0].weapon)?.name||''} · ${newSkins[0].name}${newSkins.length>1?` 等 ${newSkins.length} 款`:''}`);
+});
+toyProgress.addEventListener('level-up',ev=>{
+  const d=ev?.detail;
+  if(!d?.levelsGranted?.length||!connected)return;
+  const maxLv=d.toLevel;
+  const caseCount=(d.cases||[]).reduce((s,c)=>s+(c.quantity||1),0);
+  const firstCase=d.cases?.[0]?.caseId?getCase(d.cases[0].caseId)?.name:'武器箱';
+  hud.toast(`⬆ 升级至 Lv.${maxLv}！获赠「${firstCase}」×${caseCount} + ${d.points} 军需点（可在开箱工坊免钥匙开启）`);
+});
+toyProgress.addEventListener('match-drop',ev=>{
+  const d=ev?.detail;
+  if(!d||!connected)return;
+  const dailyTag=Number.isFinite(d.dailyDropCap)?` · 今日掉箱 ${d.dailyDrops}/${d.dailyDropCap}`:'';
+  if(d.droppedCaseName){
+    hud.toast(`📦 战后掉落「${d.droppedCaseName}」×1 + ${d.points} 军需点${dailyTag}！前往开箱工坊开启`);
+  }else if(d.dailyCapReached){
+    hud.toast(`🪙 对局结算：+${d.points} 军需点（今日战后掉箱已达上限 ${d.dailyDrops}/${d.dailyDropCap}，次日 0 点重置）`);
+  }else{
+    hud.toast(`🪙 对局结算：+${d.points} 军需点（${d.nextMatchGuaranteed===false?'继续对局可掉箱':'下局必掉武器箱'}${dailyTag}）`);
+  }
 });
 void toyProgress.init();
 const roomMenu=new RoomMenu({send,invite,onClose:resume=>{clearGameInput();if(resume)lockPointer({allowFallbackResume:true});else $('pause-menu').hidden=false;}});
@@ -506,7 +587,7 @@ if(privateMap){
   offlineMenu.element.querySelector('#save-base-assets').textContent='保存共用装备与声音';
   offlineMenu.element.querySelector('#install-game').hidden=true;
 }
-touchControls=new TouchControls({controls,storage:preferences,getFov:zoomFov,onLook:d=>{if(!gameSurfaceActive()||!self?.alive)return;mobileAim.manualLook(d);lookYaw+=d.yaw;lookPitch=THREE.MathUtils.clamp(lookPitch+d.pitch,-1.48,1.48);},onCancel:()=>{clearGameInput();mouseFire=false;shotPrediction.triggered=false;pendingFirePress=false;pendingAltFirePress=false;if(connected)sendInput({...currentInput(),cancelGrenade:true});},onMode:enabled=>{touchPlaying=false;exitDragFallback();clearGameInput();if(connected)$('pause-menu').hidden=false;if(enabled)document.exitPointerLock?.();resizeViewport();syncShortcutGuardUI();},onRoom:()=>{$('pause-menu').hidden=true;roomMenu.update(snapshot,connectionId);roomMenu.open();},onFullscreen:()=>mobileShell?.enter(true)});
+touchControls=new TouchControls({controls,storage:preferences,getFov:zoomFov,onLook:d=>{if(!gameSurfaceActive()||!self?.alive)return;mobileAim.manualLook(d);lookYaw+=d.yaw;lookPitch=THREE.MathUtils.clamp(lookPitch+d.pitch,-1.48,1.48);},onCancel:()=>{clearGameInput();mouseFire=false;shotPrediction.triggered=false;pendingFirePress=false;pendingAltFirePress=false;if(connected)sendInput({...currentInput(),cancelGrenade:true});},onMode:enabled=>{touchPlaying=false;exitDragFallback();clearGameInput();if(connected)$('pause-menu').hidden=false;if(enabled)releasePointerLockSafely();resizeViewport();syncShortcutGuardUI();},onRoom:()=>{$('pause-menu').hidden=true;roomMenu.update(snapshot,connectionId);roomMenu.open();},onFullscreen:()=>mobileShell?.enter(true)});
 mountTouchSettings(settingsUI,touchControls);mountMobileAimSettings(settingsUI,mobileAim);
 mobileShell=mountMobileShell({settingsUI,storage:preferences,onStatus:text=>hud.toast(text)});
 mountToySafeArea();
@@ -518,15 +599,22 @@ $('desktop-fullscreen-btn')?.addEventListener('click',async()=>{
     hud.toast('已退出全屏模式 · 推荐按 C 蹲下防误关');
     return;
   }
-  fullscreenTransitionUntil=performance.now()+900;
+  fullscreenTransitionUntil=performance.now()+1200;
   const res=await shortcutGuard.enterFullscreenLock();
-  if(res.ok&&res.keyboardLocked)hud.toast('已开启全屏并锁定 Ctrl+W 等浏览器快捷键');
-  else if(res.ok)hud.toast('已进入全屏模式 · 推荐按 C 蹲下防误关');
-  else hud.toast('浏览器未允许全屏 · 推荐按 C 蹲下防误关');
-  if(connected&&snapshot?.match?.status!=='ended')void lockPointer({allowFallbackResume:true});
+  if(res.ok){
+    if(connected&&snapshot?.match?.status!=='ended'){
+      closeBattleOverlays();
+      clearGameInput();
+      focusGameCanvas();
+      setPauseMenuState(false);
+    }
+    hud.toast(res.keyboardLocked
+      ? '已进入全屏并锁定 Ctrl+W · 点击画面任意位置即可锁定鼠标'
+      : '已进入全屏模式 · 点击画面任意位置即可锁定鼠标');
+  }else{
+    hud.toast('浏览器未允许全屏 · 推荐按 C 蹲下防误关');
+  }
 });
-let volume=Number(preferences.getItem('dust2.volume')??.6);
-
 audio.setVolume(volume);$('volume').value=volume;$('vol-value').textContent=`${Math.round(volume*100)}%`;syncPauseSensitivityUI();syncPauseVisualUI();
 $('nickname').value=getStoredOperatorName();
 if($('pause-visual-style'))upgradeSelect($('pause-visual-style'),{variant:'pills',compact:true});
@@ -635,8 +723,9 @@ function sendInput(input){
 }
 function cancelRevolverPrepare(){revolverTrigger.reset();viewWeapon?.prepareRevolver(false);audio.cancelChannel('revolver-prepare');}
 function clearGameInput(){touchControls?.clear();mobileAim.clear();controls.clear();mouseFire=false;pendingFirePress=false;pendingAltFirePress=false;shotPrediction.triggered=false;cancelRevolverPrepare();}
-function inputCaptured(){return document.pointerLockElement===canvas||dragMousePlaying||!!(touchControls?.enabled&&touchPlaying);}
-function gameSurfaceActive(){return connected&&!chat.opened&&inputCaptured()&&!contextLost&&!document.hidden&&!['menu','pause-menu','buy-menu','room-menu','settings-menu','skin-menu','loadout-menu','agent-menu','offline-menu','progression-menu','touch-layout-editor'].some(id=>$(id)?.hidden===false);}
+function inputCaptured(){return getPointerLockElement()===canvas||dragMousePlaying||!!(touchControls?.enabled&&touchPlaying);}
+function battleSurfaceOpen(){return connected&&!chat.opened&&!contextLost&&!document.hidden&&!['menu','pause-menu','buy-menu','room-menu','settings-menu','skin-menu','loadout-menu','agent-menu','offline-menu','progression-menu','case-menu','touch-layout-editor'].some(id=>$(id)?.hidden===false);}
+function gameSurfaceActive(){return battleSurfaceOpen()&&inputCaptured();}
 function controlsEnabled(){return gameSurfaceActive()&&self?.alive&&combatPhase(snapshot?.round?.phase);}
 function movementControlsEnabled(){return gameSurfaceActive()&&self?.alive&&['live','ended'].includes(snapshot?.round?.phase);}
 function equipmentControlsEnabled(){return gameSurfaceActive()&&self?.alive&&equipmentPhase(snapshot?.round?.phase);}
@@ -694,7 +783,20 @@ function controlAction(action,{pressed,event,source}){
   if(!pressed)return;
   if(action==='drop'){if(equipmentControlsEnabled())send({type:'dropWeapon'});return;}
   if(action==='buy'){toggleBuy();return;}
-  if(action==='menu'){$('buy-menu').hidden=true;$('scoreboard').hidden=true;exitDragFallback();releasePointerLockSafely();$('pause-menu').hidden=false;clearGameInput();return;}
+  if(action==='menu'){
+    if(!$('buy-menu').hidden){toggleBuy({fromEscape:true});return;}
+    if(!$('pause-menu').hidden){
+      if($('pause-menu').dataset.entry==='first')return;
+      if(performance.now()-lastPointerUnlockAt>180)void lockPointer({allowFallbackResume:true,fromEscape:true});
+      return;
+    }
+    $('scoreboard').hidden=true;
+    exitDragFallback();
+    releasePointerLockSafely();
+    $('pause-menu').hidden=false;
+    clearGameInput();
+    return;
+  }
   if(action==='altFire'&&slot===self?.slot&&getWeapon(self?.weapon).burstSize&&equipmentControlsEnabled()){
     if(self.reloadRemaining>0||self.fireReadyRemaining>0||self.objectiveLocked||fireTimer>1e-8||shotPrediction.pending.length)return;
     const input=currentInput(),enabled=!(pendingBurstMode?.enabled??self.burstMode);
@@ -937,6 +1039,7 @@ async function start(joinExisting=false, directoryNavigation=false){
         await Promise.all([
           ...[...new Set([...ownAgents,...appearance.agentIds])].map(id=>loadOptionalCosmetic(loadAgent(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
           ...[...new Set(ownAgents)].map(id=>loadOptionalCosmetic(loadAgentArms(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
+          loadOptionalCosmetic(loadGlove(equippedGloveId,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS})),
           matchAudio.prepareRoom(appearance.musicKitIds||[],!currentJoinExisting&&Number($('bots').value)>0,signal),
         ]);
         const visible=[...ownHands,...appearance.activeSkinIds,...ownReserves,...botWeapons];
@@ -1050,7 +1153,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       activeSocket.close(1000,'timeout');
     }
   },12000);
-  socket.addEventListener('open',()=>{if(socket!==activeSocket)return;const name=$('nickname').value.trim()||'Player';preferences.setItem('dust2.name',name);
+  socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;const name=$('nickname').value.trim()||'Player';preferences.setItem('dust2.name',name);
     const reqRoom=resumeOpts?.room||ticket?.roomCode||(joinExisting?$('room-code').value.trim().toUpperCase():undefined);
     const reqExisting=isResuming?true:(ticket?.action==='join'?true:(ticket?.action==='create'?false:joinExisting));
     const storedResume=resumeOpts?.resumeToken||(reqExisting?readStoredResume(privateMap?.mapId||'de_dust2',reqRoom):null);
@@ -1059,7 +1162,9 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     lastFullSnapshot=null;snapHistory.clear();lastAppliedSid=0;lastAckedSid=0;lastSentAckSid=0;lastAckSentAt=0;lastResyncReqAt=0;sessionInputKey=null;
     const reqMode=ticket?.mode||$('mode').value;
     const reqWinTarget=!reqExisting&&selectedWinTarget&&isAllowedWinTarget(reqMode,selectedWinTarget)?selectedWinTarget:undefined;
-    activeSocket.send(clientIntegrity.stringifySafe({type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,rtcAsyncClose:1,ackDelta:1,touchMode:touchControls?.enabled?1:0,...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.physicsSha256}:{}),existing:reqExisting,...(revision?{appearanceRevision:revision}:{}),...(ticket?.joinToken?{joinToken:ticket.joinToken}:{}),...(storedResume?{resumeToken:storedResume}:{}),...(joinPassword?{password:joinPassword}:{}),...(reqWinTarget?{winTarget:reqWinTarget}:{}),playerUid:toyProgress.uid||getStoredOperatorUid(),reconnect:true,snapshotDelta:1,name,movementProtocol:1,shotProtocol:1,room:reqRoom,mode:reqMode,team:$('team').value,primary,skins:skins.loadout,weaponLoadout:armory.loadout,agents:agentsUI.loadout,musicKit:matchAudio.kit,bots:Number($('bots').value),botDifficulty:preferredBotDifficulty}));
+    const identityToken=isOfflineLocal?null:(await toyIdentity.getIdentityToken({timeoutMs:1200}).catch(()=>null));
+    if(socket!==activeSocket||activeSocket.readyState!==WebSocket.OPEN)return;
+    activeSocket.send(clientIntegrity.stringifySafe({type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,rtcAsyncClose:1,ackDelta:1,touchMode:touchControls?.enabled?1:0,...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.physicsSha256}:{}),existing:reqExisting,...(revision?{appearanceRevision:revision}:{}),...(ticket?.joinToken?{joinToken:ticket.joinToken}:{}),...(storedResume?{resumeToken:storedResume}:{}),...(joinPassword?{password:joinPassword}:{}),...(reqWinTarget?{winTarget:reqWinTarget}:{}),...(identityToken?{identityToken}:{}),playerUid:toyProgress.uid||getStoredOperatorUid(),reconnect:true,snapshotDelta:1,name,movementProtocol:1,shotProtocol:1,room:reqRoom,mode:reqMode,team:$('team').value,primary,skins:skins.loadout,weaponLoadout:armory.loadout,agents:agentsUI.loadout,musicKit:matchAudio.kit,bots:Number($('bots').value),botDifficulty:preferredBotDifficulty}));
     // Watchdog for half-open UDP: if DataChannel opened but no server reply arrives within 3s,
     // transparently fall back to WebSocket instead of leaving the player stuck on the loading screen.
     if(!forceWs&&activeSocket.transportMode==='UDP'){
@@ -1093,8 +1198,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       sessionInputKey=!isOfflineLocal&&typeof data.inputKey==='string'?hexToKeyBytes(data.inputKey):null;
       movementSupported=data.movementProtocol===1;movementPrediction.reset();fixed=0;networkAcc=0;
       clearConnectTimers();displayedHostBots=null;matchPresentation.reset();connectionId=myId=data.id;room=data.room;mode=data.mode;connected=true;seq=0;shotId=0;lastShotEvidence=null;shotPrediction.reset();remotePlayers.clear();frameSamples.length=0;jumpId=0;reloadId=0;lastReliableReloadId=0;lastReliableInteract=false;lastSentSlot4Fire=false;resetScope();clearGameInput();lastSentInputSeq=-1;shotPrediction.pending=[];self=null;lastSnapshotAlive=false;previousHealth=100;handledEvents.clear();previousWeapon=null;previousReload=0;hud.reset();chat.reset();chat.element.hidden=false;matchView.reset();spectating=null;diagnostics.event(isOfflineLocal?'local-connected':(data.resumed?'reconnected':'connected'));
-      exitDragFallback();preferDragLook=false;setPauseEntryHint('',{showFallback:false});
-      document.exitPointerLock?.();document.body.classList.remove('mouse-captured');$('loading-screen').hidden=true;
+      exitDragFallback();preferDragLook=false;pointerLockConsecutiveFailures=0;setPauseEntryHint('',{showFallback:false});
+      releasePointerLockSafely();document.body.classList.remove('mouse-captured');$('loading-screen').hidden=true;
       $('menu').hidden=true;$('hud').hidden=false;document.body.classList.add('playing');
       $('pause-menu').dataset.entry='first';
       $('pause-title').textContent=isOfflineLocal?'人机练习 · 准备就绪':(data.resumed?'重连成功':'准备就绪');
@@ -1164,7 +1269,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       }
       lastFullSnapshot=full;
       const mismatch=privateCompatibilityError(full,privateMap);
-      if(mismatch){rejected=true;clearConnectTimers();clearGameInput();document.exitPointerLock?.();loadError(new Error(mismatch));connected=false;activeSocket.close();return;}
+      if(mismatch){rejected=true;clearConnectTimers();clearGameInput();releasePointerLockSafely();loadError(new Error(mismatch));connected=false;activeSocket.close();return;}
       handleSnapshot(full);
     }
     else if(data.type==='events'&&snapshot){
@@ -1215,8 +1320,9 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         settle({switchRoom:true,code:data.code,message:data.message});
         return;
       }
-      if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'){rejected=true;intentionalLeave=true;activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
-      if(data.code==='CHAT_REJECTED')chat.error(data.message);if(data.code==='TEAM_GEAR_REJECTED')shop.message(data.message);if(data.code?.startsWith('BOT_DIFFICULTY'))botSettings.settle();if(data.code?.startsWith('AGENT'))pendingAgentEquip?.reject(data.message);if(data.code?.startsWith('SKIN'))pendingSkinEquip?.reject(data.message);if(data.code?.startsWith('LOADOUT'))pendingLoadout?.reject(data.message);if(/^(BUY|REFUND)/.test(data.code||''))shop.result({ok:false,message:data.message});hud.toast(data.message||'操作未完成');$('menu-status').textContent=data.message||'服务器拒绝连接';if(!connected||data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'){rejected=true;clearConnectTimers();loadError(new Error(data.message||'服务器拒绝连接'));settle(null);activeSocket.close();}}
+      if(data.code==='AFK_KICK'){activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
+      if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){if(data.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();rejected=true;intentionalLeave=true;activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
+      if(data.code==='CHAT_REJECTED')chat.error(data.message);if(data.code==='TEAM_GEAR_REJECTED')shop.message(data.message);if(data.code?.startsWith('BOT_DIFFICULTY'))botSettings.settle();if(data.code?.startsWith('AGENT'))pendingAgentEquip?.reject(data.message);if(data.code?.startsWith('SKIN'))pendingSkinEquip?.reject(data.message);if(data.code?.startsWith('LOADOUT'))pendingLoadout?.reject(data.message);if(/^(BUY|REFUND)/.test(data.code||''))shop.result({ok:false,message:data.message});hud.toast(data.message||'操作未完成');$('menu-status').textContent=data.message||'服务器拒绝连接';if(!connected||data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){rejected=true;clearConnectTimers();loadError(new Error(data.message||'服务器拒绝连接'));settle(null);activeSocket.close();}}
   });
   socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;loading=false;mouseFire=false;$('start-button').disabled=false;$('join-button').disabled=false;if(rejected||intentionalLeave)return;
     const canAutoReconnect=(wasConnected||isResuming)&&event.code!==1000&&activeResumeToken&&room&&activeReconnectGraceMs>0&&reconnectAttempts<4;
@@ -1239,7 +1345,10 @@ function handleSnapshot(data){
   lastSnapshotAt=performance.now();
   const previousRound=snapshot?.round?.number;
   if(privateMap)expandGlassState(data,privateMap.breakables||[]);
-  snapshot=data;if(privateMap&&Array.isArray(data.mapBreakables))mapResultCache?.breakableCollision?.applySnapshot(data.mapBreakables);mapResultCache?.breakables?.sync(data);botSettings.refresh();roomMenu.update(data,connectionId);utilityEffects.sync(data);droppedWeapons.sync(data);
+  const isFirstRoomSnapshot=!snapshot;
+  snapshot=data;
+  syncRecentMatchPlayers(data,isFirstRoomSnapshot);
+  if(privateMap&&Array.isArray(data.mapBreakables))mapResultCache?.breakableCollision?.applySnapshot(data.mapBreakables);mapResultCache?.breakables?.sync(data);botSettings.refresh();roomMenu.update(data,connectionId);utilityEffects.sync(data);droppedWeapons.sync(data);
   const identity=data.players.find(p=>p.id===connectionId);if(!identity)return;
   const bodyId=identity.controlledBotId||connectionId;
   if(bodyId!==myId){
@@ -1315,7 +1424,7 @@ function handleEvent(e){
   chat.receive(e);
   matchPresentation.handleEvent(e,snapshot,connectionId);matchAudio.event(e,self,snapshot);
   if(e.type==='round_end'){toyProgress.recordRoundComplete();}
-  if(e.type==='match_end'){const won=Boolean(self?.team&&e.winner&&self.team===e.winner);toyProgress.recordMatchComplete({won});clearGameInput();exitDragFallback();mouseFire=false;document.exitPointerLock?.();$('pause-menu').hidden=true;$('buy-menu').hidden=true;}
+  if(e.type==='match_end'){const won=Boolean(self?.team&&e.winner&&self.team===e.winner);toyProgress.recordMatchComplete({won});clearGameInput();exitDragFallback();mouseFire=false;releasePointerLockSafely();$('pause-menu').hidden=true;$('buy-menu').hidden=true;}
   if(e.type==='weapon_picked_up'&&e.playerId===myId){slot=self.slot;resetScope();hud.toast(`已拾取 ${getWeapon(e.weaponId).name}`);}
   utilityEffects.event(e,spectating?.id||myId);
   if(e.type==='bomb_exploded')utilityEffects.event({type:'explosion',origin:{x:e.x,y:e.y+.1,z:e.z}},myId);
@@ -1355,6 +1464,7 @@ function handleEvent(e){
   }
   if(e.type==='hit'&&e.shooterId===myId){audio.hit({headshot:e.headshot,armor:e.armor,weapon:e.weapon,heavy:e.heavy});}
   if(e.type==='kill'&&(e.killerId===myId||(connectionId&&e.killerControllerId===connectionId))){audio.kill({headshot:e.headshot});if(e.credited!==false)toyProgress.recordKill({weapon:e.weapon,headshot:Boolean(e.headshot)});}
+  if(e.type==='kill'&&snapshot&&(e.victimId===myId||e.victimId===connectionId))syncRecentMatchPlayers(snapshot,true);
   if(e.type==='buy'&&e.playerId===myId){audio.beep(440,.08,.08);}
 }
 
@@ -1407,6 +1517,7 @@ function applyShotKick(w,heavy=false,fireMode='primary'){
   viewWeapon?.shoot({heavy,fireMode});recoil=Math.min(.10,recoil+w.recoil*.55);lookPitch=Math.min(1.48,lookPitch+w.recoil*.35);
 }
 
+let pauseTabs=null;
 function setPauseMenuState(first=false){
   $('pause-menu').dataset.entry=first?'first':'paused';
   $('pause-title').textContent=first?'准备就绪':'对局菜单';
@@ -1414,6 +1525,7 @@ function setPauseMenuState(first=false){
     ? `房间 ${room||'------'} · 点击下方按钮启用${touchControls?.enabled?'触屏控制':'鼠标控制'}`
     : `房间 ${room||'------'} · 对局仍在运行`;
   $('resume-button').firstChild.textContent=first?'进入战场 ':'继续游戏 ';
+  if(!first)pauseTabs?.activateTab?.('quick');
 }
 const pauseEntryHint=document.createElement('p');
 pauseEntryHint.id='pause-entry-hint';
@@ -1424,7 +1536,7 @@ const fallbackResumeButton=document.createElement('button');
 fallbackResumeButton.id='resume-fallback-button';
 fallbackResumeButton.type='button';
 fallbackResumeButton.className='pause-fallback-btn';
-fallbackResumeButton.textContent='无法锁定鼠标？点此用拖拽视角直接进入战场';
+fallbackResumeButton.textContent='平台限制无法锁定鼠标？点此用自由视角直接进入';
 fallbackResumeButton.hidden=true;
 const pauseDeviceRow=document.createElement('div');
 pauseDeviceRow.id='pause-device-row';
@@ -1486,30 +1598,33 @@ function closeBattleOverlays(){
   armory.close();
   agentsUI.close();
   progressionUI.close();
+  caseMenu.close();
 }
 function trySinglePointerLock(options,timeoutMs=1800){
   return new Promise(resolve=>{
-    if(document.pointerLockElement===canvas){resolve({ok:true});return;}
-    if(typeof canvas.requestPointerLock!=='function'){resolve({ok:false,reason:'unsupported',errorName:'Unsupported'});return;}
+    if(getPointerLockElement()===canvas){resolve({ok:true});return;}
+    if(!supportsElementPointerLock(canvas)){resolve({ok:false,reason:'unsupported',errorName:'Unsupported'});return;}
     let settled=false;
+    const changeEvents=['pointerlockchange','webkitpointerlockchange','mozpointerlockchange'];
+    const errorEvents=['pointerlockerror','webkitpointerlockerror','mozpointerlockerror'];
     const finish=result=>{
       if(settled)return;
       settled=true;
       clearTimeout(timer);
-      document.removeEventListener('pointerlockchange',onChange);
-      document.removeEventListener('pointerlockerror',onError);
+      for(const ev of changeEvents)document.removeEventListener(ev,onChange);
+      for(const ev of errorEvents)document.removeEventListener(ev,onError);
       resolve(result);
     };
-    const onChange=()=>{if(document.pointerLockElement===canvas)finish({ok:true});};
+    const onChange=()=>{if(getPointerLockElement()===canvas)finish({ok:true});};
     const onError=()=>{finish({ok:false,reason:'pointerlockerror',errorName:'PointerLockError'});};
-    document.addEventListener('pointerlockchange',onChange);
-    document.addEventListener('pointerlockerror',onError);
+    for(const ev of changeEvents)document.addEventListener(ev,onChange);
+    for(const ev of errorEvents)document.addEventListener(ev,onError);
     const timer=setTimeout(()=>{
-      finish(document.pointerLockElement===canvas?{ok:true}:{ok:false,reason:'timeout',errorName:'TimeoutError'});
+      finish(getPointerLockElement()===canvas?{ok:true}:{ok:false,reason:'timeout',errorName:'TimeoutError'});
     },timeoutMs);
     let pending;
     try{
-      pending=options?canvas.requestPointerLock(options):canvas.requestPointerLock();
+      pending=requestElementPointerLock(canvas,options);
     }catch(err){
       finish({ok:false,reason:'throw',errorName:err?.name||'Error',message:err?.message||''});
       return;
@@ -1517,8 +1632,8 @@ function trySinglePointerLock(options,timeoutMs=1800){
     if(pending&&typeof pending.then==='function'){
       pending.then(()=>{
         queueMicrotask(()=>{
-          if(document.pointerLockElement===canvas){finish({ok:true});return;}
-          setTimeout(()=>{if(document.pointerLockElement===canvas)finish({ok:true});},60);
+          if(getPointerLockElement()===canvas){finish({ok:true});return;}
+          setTimeout(()=>{if(getPointerLockElement()===canvas)finish({ok:true});},60);
         });
       },err=>{
         finish({ok:false,reason:'reject',errorName:err?.name||'Error',message:err?.message||''});
@@ -1534,7 +1649,7 @@ function startEscCooldownHint(){
   const unlockAt=lastPointerUnlockAt;
   const durationMs=1300;
   const tick=()=>{
-    if(document.pointerLockElement===canvas||dragMousePlaying||touchControls?.enabled||$('pause-menu').hidden||!connected){
+    if(getPointerLockElement()===canvas||dragMousePlaying||touchControls?.enabled||$('pause-menu').hidden||!connected){
       clearEscCooldownHint();
       return;
     }
@@ -1549,10 +1664,11 @@ function startEscCooldownHint(){
   tick();
   escCooldownTimer=setInterval(tick,120);
 }
-async function requestCanvasPointerLock(){
+async function requestCanvasPointerLock({fastTimeout=false}={}){
+  const plainTimeout=fastTimeout?300:1200;
   if(rawInputEnabled&&unadjustedLockSupported){
     pendingLockAttemptMode='raw';
-    const rawRes=await trySinglePointerLock({unadjustedMovement:true},450);
+    const rawRes=await trySinglePointerLock({unadjustedMovement:true},300);
     if(rawRes.ok){
       unadjustedLockVerified=true;
       activeLockMode='raw';
@@ -1565,8 +1681,9 @@ async function requestCanvasPointerLock(){
       return rawRes;
     }
     const explicitUnsupported=rawRes.errorName==='NotSupportedError'||rawRes.errorName==='TypeError';
+    const rawSecurityErr=rawRes.errorName==='SecurityError';
     pendingLockAttemptMode='standard';
-    const plainRes=await trySinglePointerLock(null,1800);
+    const plainRes=await trySinglePointerLock(null,plainTimeout);
     if(plainRes.ok){
       unadjustedLockSupported=false;
       activeLockMode='standard';
@@ -1577,8 +1694,9 @@ async function requestCanvasPointerLock(){
       return plainRes;
     }
     // Only permanently downgrade if unadjustedMovement explicitly errored as unsupported
-    // or has never succeeded in this session (keeps incompatible browsers/wrappers moving smoothly).
-    if(explicitUnsupported||!unadjustedLockVerified){
+    // or failed with a non-SecurityError when it has never succeeded (never downgrade on
+    // SecurityError from missing user gesture, e.g. Escape closing a menu).
+    if(explicitUnsupported||(!unadjustedLockVerified&&!rawSecurityErr&&plainRes.errorName!=='SecurityError')){
       unadjustedLockSupported=false;
       settingsUI.syncMouse();
       return {...plainRes,unadjustedFallbackRetry:true};
@@ -1586,7 +1704,7 @@ async function requestCanvasPointerLock(){
     return plainRes;
   }
   pendingLockAttemptMode='standard';
-  const plainRes=await trySinglePointerLock(null,1800);
+  const plainRes=await trySinglePointerLock(null,plainTimeout);
   if(plainRes.ok){
     activeLockMode='standard';
     settingsUI.syncMouse();
@@ -1615,6 +1733,8 @@ function enterDragFallback(){
   dragLookActive=false;
   dragButton=-1;
   dragMoved=false;
+  lastHoverX=null;
+  lastHoverY=null;
   touchPlaying=false;
   document.body.classList.add('drag-look-active');
   focusGameCanvas();
@@ -1624,11 +1744,18 @@ function enterDragFallback(){
   setPauseMenuState(false);
   syncTouchSurface();
   void audio.start().catch(()=>{});
-  hud.toast('已进入拖拽视角模式：按住右键拖拽转向 · 短按右键开镜 · 左键开火 · WASD 移动 · Esc 菜单');
+  if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()&&shortcutGuard.isFullscreenSupported()&&!autoFullscreenDenied){
+    fullscreenTransitionUntil=performance.now()+1200;
+    void shortcutGuard.enterFullscreenLock().then(fsRes=>{
+      if(fsRes&&!fsRes.ok&&(fsRes.reason==='denied'||fsRes.reason==='unsupported'))autoFullscreenDenied=true;
+    }).catch(()=>{});
+  }
+  hud.toast('当前环境限制鼠标锁定，已启用无锁自由视角：移动鼠标直接转向 · 左键开火 · 右键开镜 · 移出边缘再划回即可继续');
 }
 async function lockPointer(arg=null){
   const isDomEvent=Boolean(arg&&(typeof arg.preventDefault==='function'||typeof arg.pointerType==='string'));
   const allowFallbackResume=Boolean(!isDomEvent&&arg?.allowFallbackResume);
+  const fromEscape=Boolean(!isDomEvent&&arg?.fromEscape);
   if(contextLost){
     recovery.hidden=false;
     const msg='显卡画面恢复中，请稍候或点击重新载入。';
@@ -1649,7 +1776,7 @@ async function lockPointer(arg=null){
     eventPointerType==='touch'||eventPointerType==='pen'||
     (!isMouseClick&&performance.now()-lastResumeTouchAt<1500)
   );
-  const lacksPointerLock=typeof canvas.requestPointerLock!=='function';
+  const lacksPointerLock=!supportsElementPointerLock(canvas);
   if(isMouseClick&&!lacksPointerLock&&touchControls?.enabled&&touchControls?.settings?.mode==='auto'){
     touchControls.disableForMouseInteraction();
   }else if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(isRecentTouchTap||lacksPointerLock)){
@@ -1689,39 +1816,56 @@ async function lockPointer(arg=null){
   exitDragFallback();
   const attemptId=++pointerLockAttemptSeq;
   // Hide menus synchronously BEFORE requesting pointer lock so pointerGuard never sees an open menu
-  // and never cancels a freshly acquired lock; keep requestCanvasPointerLock synchronous inside the click gesture.
+  // and never cancels a freshly acquired lock; keep requestCanvasPointerLock 100% synchronous inside
+  // the click gesture so Pointer Lock never loses transient user activation.
   closeBattleOverlays();
   clearGameInput();
-  const lockPromise=requestCanvasPointerLock();
+  pointerLockRequestUntil=performance.now()+800;
+  const lockPromise=requestCanvasPointerLock({fastTimeout:preferDragLook});
   focusGameCanvas();
   void audio.start().catch(()=>{});
   const lockRes=await lockPromise;
   if(attemptId!==pointerLockAttemptSeq)return;
-  if(!lockRes.ok&&document.pointerLockElement!==canvas){
+  if(!lockRes.ok&&getPointerLockElement()!==canvas){
     if(!connected||contextLost||snapshot?.match?.status==='ended')return;
-    $('pause-menu').hidden=false;
     const escCooldown=(performance.now()-lastPointerUnlockAt<1800)||/exited the lock/i.test(lockRes.message||'');
+    if(!escCooldown&&!lockRes.unadjustedFallbackRetry&&!allowFallbackResume){
+      pointerLockConsecutiveFailures++;
+      if(pointerLockConsecutiveFailures>=2||preferDragLook){
+        enterDragFallback();
+        return;
+      }
+    }
+    if(fromEscape&&!escCooldown){
+      $('pause-menu').hidden=true;
+      hud.toast('已返回战局 · 点击画面任意位置锁定鼠标');
+      return;
+    }
+    $('pause-menu').hidden=false;
     const msg=escCooldown
       ? '刚按 Esc 退出鼠标锁定，浏览器需冷却约 1 秒，请稍等片刻再点击。'
       : allowFallbackResume
         ? '请点击「进入战场」或直接点击游戏画面重新锁定鼠标。'
         : lockRes.unadjustedFallbackRetry
-          ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」；如仍无法锁定，可点下方拖拽视角进入。'
-          : '当前浏览器未允许锁定鼠标（常见于部分内置浏览器或应用内嵌页）。可再点一次重试，或点击下方「拖拽视角直接进入」。';
+          ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」；如仍无法锁定，可点下方自由视角进入。'
+          : '当前浏览器或平台限制了鼠标锁定。再点一次将自动以自由视角进入，或点击下方按钮立即进入。';
     setPauseEntryHint(msg,{showFallback:!escCooldown||preferDragLook});
     hud.toast(msg);
     return;
   }
+  pointerLockConsecutiveFailures=0;
   preferDragLook=false;
   setPauseEntryHint('',{showFallback:false});
   setPauseMenuState(false);
-  if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()){
-    fullscreenTransitionUntil=performance.now()+900;
-    void shortcutGuard.enterFullscreenLock().catch(()=>{});
+  if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()&&shortcutGuard.isFullscreenSupported()&&!autoFullscreenDenied){
+    fullscreenTransitionUntil=performance.now()+1200;
+    void shortcutGuard.enterFullscreenLock().then(fsRes=>{
+      if(fsRes&&!fsRes.ok&&(fsRes.reason==='denied'||fsRes.reason==='unsupported'))autoFullscreenDenied=true;
+    }).catch(()=>{});
   }
 }
-function showMenu(){void toyProgress.flushCloud();progressionUI.close();releaseRoomHands();shop.cancel();armory.close();skins.close();mapResultCache?.breakableCollision?.reset();mapResultCache?.breakables?.reset();chat.reset();chat.element.hidden=true;matchAudio.stop();bombView.clear();roomMenu.element.hidden=true;displayedHostBots=null;audio.stopAll();effects.clear();utilityEffects.clear();droppedWeapons.clear();hud.reset();matchView.reset();matchPresentation.reset();spectating=null;spectatorLook=null;shotPrediction.pending=[];mouseFire=false;shotPrediction.triggered=false;clearGameInput();exitDragFallback();preferDragLook=false;setPauseEntryHint('',{showFallback:false});resetScope();document.exitPointerLock?.();document.body.classList.remove('playing');$('menu').hidden=false;$('hud').hidden=true;$('pause-menu').hidden=true;$('buy-menu').hidden=true;$('scoreboard').hidden=true;for(const a of actors.values())a.dispose(scene);actors.clear();self=null;snapshot=null;if(document.visibilityState==='visible'&&audio.ctx?.state==='running')matchAudio.play('menu');}
-function toggleBuy(){if(!connected)return;if(!self?.alive&&$('buy-menu').hidden){hud.toast('阵亡时无法购买，重生或下一回合后可打开商店。');return;}if($('buy-menu').hidden){$('buy-menu').hidden=false;$('pause-menu').hidden=true;mouseFire=false;resetScope();exitDragFallback();clearGameInput();shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot?.round,time:snapshot?.time});releasePointerLockSafely();$('close-buy').focus();}else{$('buy-menu').hidden=true;lockPointer({allowFallbackResume:true});}}
+function showMenu(){if(snapshot)syncRecentMatchPlayers(snapshot,true);lastRecentPlayersSyncAt=0;void toyProgress.flushCloud();shortcutGuard.unlockKeyboard();progressionUI.close();caseMenu.close();agentsUI.close();settingsUI.close();offlineMenu.element.hidden=true;releaseRoomHands();shop.cancel();armory.close();skins.close();mapResultCache?.breakableCollision?.reset();mapResultCache?.breakables?.reset();chat.reset();chat.element.hidden=true;matchAudio.stop();bombView.clear();roomMenu.element.hidden=true;displayedHostBots=null;audio.stopAll();effects.clear();utilityEffects.clear();droppedWeapons.clear();hud.reset();matchView.reset();matchPresentation.reset();spectating=null;spectatorLook=null;shotPrediction.pending=[];mouseFire=false;shotPrediction.triggered=false;clearGameInput();exitDragFallback();preferDragLook=false;pointerLockConsecutiveFailures=0;setPauseEntryHint('',{showFallback:false});resetScope();releasePointerLockSafely();document.body.classList.remove('playing');$('menu').hidden=false;$('hud').hidden=true;$('pause-menu').hidden=true;$('buy-menu').hidden=true;$('scoreboard').hidden=true;for(const a of actors.values())a.dispose(scene);actors.clear();self=null;snapshot=null;if(document.visibilityState==='visible'&&audio.ctx?.state==='running')matchAudio.play('menu');}
+function toggleBuy({fromEscape=false}={}){if(!connected)return;if(!self?.alive&&$('buy-menu').hidden){hud.toast('阵亡时无法购买，重生或下一回合后可打开商店。');return;}if($('buy-menu').hidden){$('buy-menu').hidden=false;$('pause-menu').hidden=true;mouseFire=false;resetScope();exitDragFallback();clearGameInput();shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot?.round,time:snapshot?.time});releasePointerLockSafely();$('close-buy').focus();}else{$('buy-menu').hidden=true;lockPointer({allowFallbackResume:true,fromEscape});}}
 
 async function invite(){if(!room)return;if(connection.offline){hud.toast('当前是本机练习；与朋友对战请使用“在线联机”启动入口');return;}let url=new URL(location.href);url.searchParams.set('room',room);if(inviteBase){url=new URL(inviteBase);url.searchParams.set('room',room);}try{await navigator.clipboard.writeText(url.href);hud.toast('邀请链接已复制，发送给朋友即可加入');}catch{hud.toast(`房间 ${room} · ${url.href}`);}}
 function syncPauseVisualUI(){
@@ -1830,22 +1974,23 @@ $('start-button').addEventListener('click',()=>start(false));$('join-button').ad
 for(const id of ['menu-agents','game-agents']) if($(id))$(id).onclick=()=>openHomePanel('agents');
 for(const id of ['menu-music','game-music']) if($(id))$(id).onclick=()=>openHomePanel('music');
 for(const id of ['menu-progression','game-progression']) if($(id))$(id).onclick=()=>openHomePanel('progression');
+for(const id of ['menu-cases','game-cases']) if($(id))$(id).onclick=()=>openHomePanel('cases');
 $('menu-skins').onclick=()=>armory.open();$('game-loadout').onclick=()=>armory.open();$('game-skins').onclick=()=>skins.open();$('menu-offline').onclick=()=>offlineMenu.open();
-$('game-settings').addEventListener('click',()=>settingsUI.open());$('menu-settings').addEventListener('click',()=>settingsUI.open());
+$('game-settings').addEventListener('click',()=>settingsUI.open('video'));$('menu-settings').addEventListener('click',()=>settingsUI.open());
 $('resume-button').addEventListener('pointerdown',e=>{lastResumePointerType=String(e.pointerType||'');if(e.pointerType==='touch'||e.pointerType==='pen')lastResumeTouchAt=performance.now();else if(e.pointerType==='mouse'&&performance.now()-lastResumeTouchAt>800)lastResumeTouchAt=-Infinity;});
 $('resume-button').addEventListener('touchstart',()=>{lastResumePointerType='touch';lastResumeTouchAt=performance.now();},{passive:true});
 $('resume-button').addEventListener('click',lockPointer);
 fallbackResumeButton.addEventListener('click',enterDragFallback);
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
-$('leave-button').addEventListener('click',()=>{intentionalLeave=true;clearReconnect();activeResumeToken=null;saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);connected=false;socket?.close(1000,'leave');socket=null;if(isPortalMatchRoute){location.assign(lobbyHref());return;}showMenu();const q=new URL(location.href);q.searchParams.delete('room');history.replaceState(null,'',q);$('menu-status').textContent='已退出房间，可以开始新的对局。';});
+$('leave-button').addEventListener('click',()=>{if(snapshot)syncRecentMatchPlayers(snapshot,true);intentionalLeave=true;clearReconnect();activeResumeToken=null;saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);connected=false;socket?.close(1000,'leave');socket=null;if(isPortalMatchRoute){location.assign(lobbyHref());return;}showMenu();const q=new URL(location.href);q.searchParams.delete('room');history.replaceState(null,'',q);$('menu-status').textContent='已退出房间，可以开始新的对局。';});
 $('credits-button').addEventListener('click',()=>$('credits').hidden=false);$('close-credits').addEventListener('click',()=>$('credits').hidden=true);
 $('sensitivity').addEventListener('change',e=>{if(!applySensitivity(e.target.value)){e.target.value=sensitivity;return;}settingsUI.syncMouse();});
 $('sensitivity-range')?.addEventListener('input',e=>{if(applySensitivity(e.target.value))settingsUI.syncMouse();});
 $('volume').addEventListener('input',e=>{applyVolume(e.target.value);});
 $('pause-visual-style')?.addEventListener('change',e=>setVisualStyle(e.target.value));
 let wasPointerLocked=false;
-document.addEventListener('pointerlockchange',()=>{
-  const locked=document.pointerLockElement===canvas;
+const handlePointerLockChange=()=>{
+  const locked=getPointerLockElement()===canvas;
   const now=performance.now();
   rawUpdateActiveUntil=-Infinity;
   pointerLockFilter.onLockChange(locked,now);
@@ -1855,6 +2000,7 @@ document.addEventListener('pointerlockchange',()=>{
   document.body.classList.toggle('mouse-captured',locked);
   if(locked){
     clearEscCooldownHint();
+    pointerLockConsecutiveFailures=0;
     activeLockMode=pendingLockAttemptMode==='raw'?'raw':'standard';
     exitDragFallback();
     preferDragLook=false;
@@ -1870,11 +2016,18 @@ document.addEventListener('pointerlockchange',()=>{
   if(dragMousePlaying)return;
   clearGameInput();mouseFire=false;resetScope();
   if(connected&&$('buy-menu').hidden&&roomMenu.element.hidden&&!chat.opened&&snapshot?.match?.status!=='ended'){
+    if(now<fullscreenTransitionUntil){
+      hud.toast('全屏切换完成，点击画面任意位置即可锁定鼠标');
+      return;
+    }
     $('pause-menu').hidden=false;
     if(justUnlocked&&!document.hidden&&now-lastProgrammaticUnlockAt>150)startEscCooldownHint();
   }
-});
-const pointerMenus=[progressionUI.element,roomMenu.element,agentsUI.element,$('menu'),$('pause-menu'),$('buy-menu'),settingsUI.element,skins.element,offlineMenu.element,$('touch-layout-editor')].filter(Boolean);
+};
+for(const ev of ['pointerlockchange','webkitpointerlockchange','mozpointerlockchange']){
+  document.addEventListener(ev,handlePointerLockChange);
+}
+const pointerMenus=[caseMenu.element,progressionUI.element,roomMenu.element,agentsUI.element,armory.element,$('menu'),$('pause-menu'),$('buy-menu'),settingsUI.element,skins.element,offlineMenu.element,$('touch-layout-editor')].filter(Boolean);
 const pointerGuard=new MutationObserver(()=>{
   if(pointerMenus.some(menu=>!menu.hidden)){
     releasePointerLockSafely();
@@ -1905,7 +2058,7 @@ function handleLockedMouseDelta(dx,dy,now){
 if(pointerRawUpdateSupported){
   document.addEventListener('pointerrawupdate',e=>{
     if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
-    if(!lowLatencyMouse||!platformRawUpdateEligible||activeLockMode!=='raw'||document.pointerLockElement!==canvas)return;
+    if(!lowLatencyMouse||!platformRawUpdateEligible||activeLockMode!=='raw'||getPointerLockElement()!==canvas)return;
     if(e.pointerType&&e.pointerType!=='mouse')return;
     const dx=e.movementX,dy=e.movementY;
     if(!Number.isFinite(dx)||!Number.isFinite(dy)||(dx===0&&dy===0))return;
@@ -1917,62 +2070,69 @@ if(pointerRawUpdateSupported){
 }
 canvas.addEventListener('mousedown',e=>{
   if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
-  if(connected&&!touchControls?.enabled&&!dragMousePlaying&&document.pointerLockElement!==canvas&&gameSurfaceActive()&&e.button===0){
+  if(connected&&!touchControls?.enabled&&!dragMousePlaying&&getPointerLockElement()!==canvas&&battleSurfaceOpen()&&e.button===0){
     void lockPointer(e);
     return;
   }
-  if(!dragMousePlaying||document.pointerLockElement===canvas||!gameSurfaceActive())return;
-  if(e.button===2||e.button===1||e.button===0){
-    dragLookActive=true;dragButton=e.button;dragMoved=false;dragStartAt=performance.now();
-    dragStartX=lastDragX=e.clientX;dragStartY=lastDragY=e.clientY;
-    if(e.button===2||e.button===1)e.preventDefault();
-  }
+  if(!dragMousePlaying||getPointerLockElement()===canvas||!gameSurfaceActive())return;
+  lastHoverX=e.clientX;lastHoverY=e.clientY;
+  if(e.button===1)e.preventDefault();
 });
 document.addEventListener('mousemove',e=>{
   if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
-  if(document.pointerLockElement===canvas){
+  if(getPointerLockElement()===canvas){
     const now=performance.now();
     if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
     if(now<=rawUpdateActiveUntil)return;
     handleLockedMouseDelta(e.movementX,e.movementY,now);
     return;
   }
-  if(!dragMousePlaying||!dragLookActive||!gameSurfaceActive())return;
-  if((e.buttons&7)===0){dragLookActive=false;dragButton=-1;return;}
-  const dx=e.clientX-lastDragX,dy=e.clientY-lastDragY;
-  lastDragX=e.clientX;lastDragY=e.clientY;
-  if(!dragMoved&&Math.hypot(e.clientX-dragStartX,e.clientY-dragStartY)>4)dragMoved=true;
-  if(dragButton===2||dragButton===1||(dragButton===0&&dragMoved)){
-    applyMouseLookDelta(dx,dy,1.55);
+  if(!dragMousePlaying||!gameSurfaceActive())return;
+  if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
+  if(lastHoverX===null||lastHoverY===null){
+    lastHoverX=e.clientX;lastHoverY=e.clientY;
+    return;
   }
+  const dx=e.clientX-lastHoverX,dy=e.clientY-lastHoverY;
+  lastHoverX=e.clientX;lastHoverY=e.clientY;
+  // Ignore large single-event jumps when the cursor re-enters from outside the window edge.
+  if(Math.hypot(dx,dy)>220)return;
+  applyMouseLookDelta(dx,dy,1.35);
 });
-window.addEventListener('mouseup',e=>{
-  if(!dragLookActive)return;
-  const wasQuickRightTap=dragMousePlaying&&dragButton===2&&e.button===2&&!dragMoved&&(performance.now()-dragStartAt)<260&&gameSurfaceActive();
-  if(e.button===dragButton||(e.buttons&7)===0){dragLookActive=false;dragButton=-1;}
-  if(wasQuickRightTap&&e?.isTrusted!==false){
-    controlAction('altFire',{pressed:true,source:'drag-tap',event:e});
-    controlAction('altFire',{pressed:false,source:'drag-tap',event:e});
-  }
+document.addEventListener('mouseleave',()=>{lastHoverX=null;lastHoverY=null;});
+window.addEventListener('mouseout',e=>{if(!e.relatedTarget){lastHoverX=null;lastHoverY=null;}});
+document.addEventListener('contextmenu',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
+document.addEventListener('auxclick',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
+document.addEventListener('mousedown',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
+document.addEventListener('dragstart',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
+document.addEventListener('selectstart',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
+window.addEventListener('keydown',e=>{
+  if(e.code!=='Escape'||e.repeat)return;
+  if($('credits')&&!$('credits').hidden){$('credits').hidden=true;return;}
+  if($('touch-layout-editor')&&!$('touch-layout-editor').hidden){$('touch-layout-editor').querySelector('[data-layout-close]')?.click();return;}
+  if(!settingsUI.element.hidden){settingsUI.element.querySelector('#close-settings')?.click();return;}
+  if(!skins.element.hidden){skins.close();return;}
+  if(!armory.element.hidden){armory.close();return;}
+  if(!agentsUI.element.hidden){agentsUI.close();return;}
+  if(!caseMenu.element.hidden){caseMenu.handleEscape();return;}
+  if(!progressionUI.element.hidden){progressionUI.close();return;}
+  if(!offlineMenu.element.hidden){offlineMenu.element.hidden=true;return;}
+  if(!roomMenu.element.hidden){roomMenu.element.querySelector('.room-close')?.click();return;}
 });
-document.addEventListener('contextmenu',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
-document.addEventListener('auxclick',e=>{if((document.pointerLockElement===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
-document.addEventListener('mousedown',e=>{if((document.pointerLockElement===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
-document.addEventListener('dragstart',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
-document.addEventListener('selectstart',e=>{if(document.pointerLockElement===canvas||dragMousePlaying)e.preventDefault();});
 function suspendInput(){touchPlaying=false;exitDragFallback();rawUpdateActiveUntil=-Infinity;pointerLockFilter.reset();clearGameInput();if(connected&&self)sendInput({...currentInput(),cancelGrenade:true});fixed=0;networkAcc=0;lastTime=performance.now();}
 window.addEventListener('blur',()=>{
   if(touchControls?.enabled&&touchPlaying&&!document.hidden&&(motionPromptActive||performance.now()<touchEntryGuardUntil)){
     clearGameInput();
     return;
   }
-  // Do not force-release an active pointer lock on transient iframe/OS toast/fullscreen blur;
+  // Do not force-release an active or in-flight pointer lock on transient iframe/OS toast/fullscreen blur;
   // if the user genuinely switched windows, the browser fires pointerlockchange itself.
-  if(!document.hidden&&(document.pointerLockElement===canvas||performance.now()<fullscreenTransitionUntil)){
+  const now=performance.now();
+  if(!document.hidden&&(getPointerLockElement()===canvas||now<fullscreenTransitionUntil||now<pointerLockRequestUntil)){
     clearGameInput();mouseFire=false;
     return;
   }
-  suspendInput();mouseFire=false;resetScope();document.exitPointerLock?.();document.body.classList.remove('mouse-captured');
+  suspendInput();mouseFire=false;resetScope();exitDocumentPointerLock();document.body.classList.remove('mouse-captured');
   if(connected&&snapshot?.match?.status!=='ended')$('pause-menu').hidden=false;
   syncTouchSurface();
 });
@@ -2046,6 +2206,7 @@ export function openHomePanel(panel){
   else if(panel==='settings')settingsUI.open();
   else if(panel==='skins')armory.open();
   else if(panel==='progression')progressionUI.open();
+  else if(panel==='cases')caseMenu.open();
   else if(panel==='offline')offlineMenu.open();
 }
 
@@ -2112,7 +2273,7 @@ function frame(now){
   const actorStart=performance.now();camera.updateMatrixWorld();visibilityFrustum.setFromProjectionMatrix(visibilityMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   for(const p of renderPlayers){if(p.id===myId)continue;const actor=actors.get(p.id);if(!actor)continue;if(p.visible===false){actor.group.visible=false;continue;}actorBounds.center.set(p.x,p.y+.9,p.z);const visible=visibilityFrustum.intersectsSphere(actorBounds);actor.group.visible=visible;const distance=camera.position.distanceTo(actorBounds.center);actor.update(p,renderDt,{exactPosition:true,animationRate:visible?(distance<25?60:30):12});}
   const actorMs=performance.now()-actorStart;
-  viewWeapon?.update(renderDt,viewed,fullScope,{optic});if(!fullScope)weaponLighting.update(scene,camera);effects.update(renderDt);mapResultCache?.breakables?.update(renderDt);utilityEffects.update(renderDt,camera,self.alive||!!spectating);audio.utilityAmbient(snapshot,camera.position);bombView.update(snapshot.bomb,now);matchAudio.update(snapshot,camera.position,now);
+  viewWeapon?.update(renderDt,viewed,fullScope,{optic,gloveId:spectating?DEFAULT_GLOVE_ID:equippedGloveId});if(!fullScope)weaponLighting.update(scene,camera);effects.update(renderDt);mapResultCache?.breakables?.update(renderDt);utilityEffects.update(renderDt,camera,self.alive||!!spectating);audio.utilityAmbient(snapshot,camera.position);bombView.update(snapshot.bomb,now);matchAudio.update(snapshot,camera.position,now);
   if(hudAcc>.075){hudAcc=0;touchControls?.update({alive:self.alive,burstWeapon:slot===self.slot&&!!getWeapon(self.weapon).burstSize,moving:movementControlsEnabled(),combat:controlsEnabled(),equipment:equipmentControlsEnabled(),canTakeBot:!!takeoverTarget(),spectator:!self.alive,canCycle:matchView.candidates(self,snapshot).length>0,slot,weapon:self.weapon,hasBomb:self.hasBomb&&snapshot.round?.phase==='live',planted:snapshot.round?.phase==='live'&&snapshot.bomb?.state==='planted',slots:[...new Set((self.inventory||[]).map(id=>getWeapon(id).slot))]});hud.update(snapshot,self,{ping,transport:socket?.transportMode,fps:Math.round(fps),spectating,equippedSkins:myId===connectionId?skins.loadout:null,touch:!!touchControls?.enabled,interactKey:touchControls?.enabled?'点击右侧按钮':formatBinding(controls.getBindings().interact[0]),canTakeBot:!!takeoverTarget(),scoreboardKey:formatBinding(controls.getBindings().scoreboard[0]),menuKey:formatBinding(controls.getBindings().menu[0]),nextSpectatorKey:touchControls?.enabled?'右侧「下一位」':formatBinding(controls.getBindings().fire[0]),previousSpectatorKey:touchControls?.enabled?'「上一位」':formatBinding(controls.getBindings().altFire[0])});$('weapon-skin').textContent=getWeapon(self.weapon).slot>=4?'原厂装备':getSkin(self.skinId||STARTER_SKINS[self.weapon])?.name||'原厂涂装';if(!$('buy-menu').hidden)shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot.round,time:snapshot.time,requests:snapshot.weaponRequests});}
   droppedWeapons.update(self,camera,equipmentControlsEnabled(),formatBinding(controls.getBindings().interact[0]));
   const observedActor=spectating&&actors.get(spectating.id);if(observedActor)observedActor.group.visible=false;
@@ -2127,11 +2288,12 @@ function resourceMetrics(){return {clientBuild:CLIENT_BUILD,mouse:getMouseTeleme
 setInterval(()=>{if(loaded)diagnostics.sample(resourceMetrics());},10000);
 window.addEventListener('error',event=>diagnostics.event('javascript-error',{message:String(event.message).slice(0,300)}));
 window.addEventListener('unhandledrejection',event=>diagnostics.event('unhandled-rejection',{message:String(event.reason?.message||event.reason).slice(0,300)}));
-window.addEventListener('pagehide',event=>diagnostics.event('page-hide',{persisted:event.persisted}));
+window.addEventListener('pagehide',event=>{if(snapshot)syncRecentMatchPlayers(snapshot,true);diagnostics.event('page-hide',{persisted:event.persisted});});
 for(const parent of [$('pause-menu').querySelector('.pause-actions'),$('menu').querySelector('footer')||$('menu').querySelector('.utility-row')||$('menu').querySelector('main')]){const button=document.createElement('button');button.textContent='导出运行诊断';button.className='diagnostics-button';button.onclick=()=>diagnostics.download();parent.append(button);}
+pauseTabs=mountPauseTabs({pauseMenu:$('pause-menu'),settingsUI});
 const recovery=document.createElement('div');recovery.id='graphics-recovery';recovery.className='overlay';recovery.hidden=true;recovery.innerHTML='<section class="pause-card"><div class="eyebrow">DUST II / GRAPHICS</div><h2>正在恢复游戏画面</h2><p>浏览器中断了 3D 渲染，正在等待显卡恢复。若长时间没有恢复，可重新载入；已缓存的资源会继续复用。</p><button class="primary-button" id="reload-graphics">重新载入游戏</button><button id="graphics-report">导出运行诊断</button></section>';document.body.append(recovery);
 $('reload-graphics').onclick=()=>location.reload();$('graphics-report').onclick=()=>diagnostics.download();
 canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;diagnostics.event('webgl-context-lost',resourceMetrics());clearGameInput();exitDragFallback();mouseFire=false;resetScope();document.exitPointerLock?.();recovery.hidden=false;});
 canvas.addEventListener('webglcontextrestored',()=>{try{rebuildWeaponEnvironment();applyQuality();contextLost=false;diagnostics.event('webgl-context-restored');recovery.hidden=true;if(connected)$('pause-menu').hidden=false;}catch(error){diagnostics.event('graphics-recovery-failed',{message:String(error.message).slice(0,300)});}});
 const allowDebugGlobal=Boolean(import.meta.env?.DEV)||['localhost','127.0.0.1'].includes(globalThis.location?.hostname);
-if(allowDebugGlobal){window.__dust2={getDiagnostics:()=>diagnostics.report(),getStatus:()=>({shortcutGuard:shortcutGuard.getState(),dragMousePlaying,preferDragLook,touchPlaying,cosmeticFallbacks:lastCosmeticFallbacks,autoSwitch:lastAutoSwitchSummary,mobileAim:mobileAim.diagnostics(),mobileShell:mobileShell?.status(),touch:touchControls?{enabled:touchControls.enabled,active:touchControls.active,axes:{...touchControls.axes},pointers:touchControls.input.pointers.size,settings:touchControls.settings,throwMode:touchControls.throwMode}:null,inputState:{fire:controls.down('fire'),altFire:controls.down('altFire'),crouch:controls.down('crouch'),interact:controls.down('interact')},audio:{lastUtility:audio.lastUtility,drawCount:audio.drawCount||0,lastDraw:audio.lastDraw,heavySwingCount:audio.heavySwingCount||0,lastKnife:audio.lastKnife},viewModel:{id:viewWeapon?.id,skinId:viewWeapon?.skinId,agentId:viewWeapon?.agentId,waiting:viewWeapon?.waiting||false,visible:viewWeapon?.group.visible||false,action:viewWeapon?.active?.actionName,actionTime:viewWeapon?.active?.current?.time,actionDuration:viewWeapon?.active?.current?.getClip().duration},music:matchAudio.status(),loaded,connected,contextLost,spectatingId:spectating?.id||null,resources:resourceMetrics(),room,mode,myId,connectionId,fps:Math.round(fps),ping,transport:socket?.transportMode||null,player:self?{...self}:null,players:snapshot?.players||[],round:snapshot?.round,match:snapshot?.match,hostId:snapshot?.hostId,desiredBots:snapshot?.desiredBots,botDifficulty:snapshot?.botDifficulty,seats:snapshot?.seats,droppedWeapons:snapshot?.droppedWeapons||[],bomb:snapshot?.bomb,mapBreakables:mapResultCache?.breakables?.status()||null,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,mapVersion:MAP.version,mapRenderStats:mapResultCache?.group?.userData.renderStats,sky:scene.userData.sky,zoomLevel,zoomFov:zoomFov(),cameraFov:camera.fov,cameraPosition:{x:camera.position.x,y:camera.position.y,z:camera.position.z},cameraAim:{yaw:camera.rotation.y,pitch:camera.rotation.x},lastShot:lastShotEvidence,shooting:{...shotPrediction.status(),lastSentInputSeq,shotId,snapshotAgeMs:Math.round(performance.now()-lastSnapshotAt)},renderPlayers:remotePlayers.sample(performance.now()),viewTime:remotePlayers.viewTime,movement:movementPrediction.status(),settings:{sensitivity,zoomSensitivity,invertY,crosshair:crosshairSettings,quality,brightness,mobileClarity,flatRenderScale,radarRotate,botDifficulty:preferredBotDifficulty,...video},bindings:controls.getBindings(),jumpId,reloadId,utilityId,agentLoadout:{...agentsUI.loadout},grenades:snapshot?.grenades||[],smokes:snapshot?.smokes||[],fires:snapshot?.fires||[],decoys:snapshot?.decoys||[],defuseKits:snapshot?.defuseKits||[]})};}
+if(allowDebugGlobal){window.__dust2={setGlove:async id=>{const gid=normalizeGloveId(id);await loadGlove(gid,{timeoutMs:12000});equippedGloveId=gid;skins.gloveId=gid;return gid;},getDiagnostics:()=>diagnostics.report(),getStatus:()=>({shortcutGuard:shortcutGuard.getState(),dragMousePlaying,preferDragLook,touchPlaying,cosmeticFallbacks:lastCosmeticFallbacks,autoSwitch:lastAutoSwitchSummary,mobileAim:mobileAim.diagnostics(),mobileShell:mobileShell?.status(),touch:touchControls?{enabled:touchControls.enabled,active:touchControls.active,axes:{...touchControls.axes},pointers:touchControls.input.pointers.size,settings:touchControls.settings,throwMode:touchControls.throwMode}:null,inputState:{fire:controls.down('fire'),altFire:controls.down('altFire'),crouch:controls.down('crouch'),interact:controls.down('interact')},audio:{lastUtility:audio.lastUtility,drawCount:audio.drawCount||0,lastDraw:audio.lastDraw,heavySwingCount:audio.heavySwingCount||0,lastKnife:audio.lastKnife},viewModel:{id:viewWeapon?.id,skinId:viewWeapon?.skinId,agentId:viewWeapon?.agentId,gloveId:viewWeapon?.gloveId,equippedGloveId,waiting:viewWeapon?.waiting||false,visible:viewWeapon?.group.visible||false,action:viewWeapon?.active?.actionName,actionTime:viewWeapon?.active?.current?.time,actionDuration:viewWeapon?.active?.current?.getClip().duration},music:matchAudio.status(),loaded,connected,contextLost,spectatingId:spectating?.id||null,resources:resourceMetrics(),room,mode,myId,connectionId,fps:Math.round(fps),ping,transport:socket?.transportMode||null,player:self?{...self}:null,players:snapshot?.players||[],round:snapshot?.round,match:snapshot?.match,hostId:snapshot?.hostId,desiredBots:snapshot?.desiredBots,botDifficulty:snapshot?.botDifficulty,seats:snapshot?.seats,droppedWeapons:snapshot?.droppedWeapons||[],bomb:snapshot?.bomb,mapBreakables:mapResultCache?.breakables?.status()||null,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,mapVersion:MAP.version,mapRenderStats:mapResultCache?.group?.userData.renderStats,sky:scene.userData.sky,zoomLevel,zoomFov:zoomFov(),cameraFov:camera.fov,cameraPosition:{x:camera.position.x,y:camera.position.y,z:camera.position.z},cameraAim:{yaw:camera.rotation.y,pitch:camera.rotation.x},lastShot:lastShotEvidence,shooting:{...shotPrediction.status(),lastSentInputSeq,shotId,snapshotAgeMs:Math.round(performance.now()-lastSnapshotAt)},renderPlayers:remotePlayers.sample(performance.now()),viewTime:remotePlayers.viewTime,movement:movementPrediction.status(),settings:{sensitivity,zoomSensitivity,invertY,crosshair:crosshairSettings,quality,brightness,mobileClarity,flatRenderScale,radarRotate,botDifficulty:preferredBotDifficulty,...video},bindings:controls.getBindings(),jumpId,reloadId,utilityId,agentLoadout:{...agentsUI.loadout},grenades:snapshot?.grenades||[],smokes:snapshot?.smokes||[],fires:snapshot?.fires||[],decoys:snapshot?.decoys||[],defuseKits:snapshot?.defuseKits||[]})};}

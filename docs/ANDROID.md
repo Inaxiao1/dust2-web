@@ -1,4 +1,6 @@
-# 安卓全屏客户端
+# Android 全屏客户端
+
+> **历史记录**　以下链接及构建环境属于上游 Android 客户端。当前网页项目见[项目首页](../README.md)。
 
 [下载 Dust II Android 1.0.0](https://cs2.duskrain.cn/downloads/DustII-Android-1.0.0.apk) · [打开网页版](https://cs2.duskrain.cn/)
 

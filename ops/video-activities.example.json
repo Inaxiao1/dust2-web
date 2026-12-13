@@ -1,0 +1,19 @@
+{
+  "activities": [
+    {
+      "enabled": false,
+      "bvid": "BV1ia1KzyEXy",
+      "title": "新视频三连福利",
+      "pinned": false,
+      "priority": 0,
+      "coverURL": "",
+      "startsAt": 0,
+      "expiresAt": 0,
+      "rewards": [
+        { "type": "skin", "skinId": "ak47-nightwish-1141" },
+        { "type": "xp", "amount": 500 },
+        { "type": "case", "caseId": "case_pioneer_sport", "quantity": 1 }
+      ]
+    }
+  ]
+}

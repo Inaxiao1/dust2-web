@@ -14,7 +14,9 @@ export function filterSkins({weapon='all',category='all',query='',availability='
   if(availability==='equipped')return loadout[s.weapon]===s.id;
   if(availability==='saved')return downloaded.has(s.id);
   if(availability==='unlocked')return isSkinUnlocked(s.id,progress);
+  if(availability==='locked')return !isSkinUnlocked(s.id,progress);
   if(availability==='growth')return getSkinUnlockRequirement(s.id)?.type==='growth';
+  if(availability==='case')return getSkinUnlockRequirement(s.id)?.type==='case';
   if(availability==='toy_follow')return getSkinUnlockRequirement(s.id)?.type==='toy_follow';
   if(availability==='toy_triple')return getSkinUnlockRequirement(s.id)?.type==='toy_triple';
   return true;

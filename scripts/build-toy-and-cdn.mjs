@@ -1,7 +1,7 @@
 /**
  * Builds two decoupled zero-server-egress static deployment bundles:
- *   1. artifacts/deploy/toy-package/  — Pure static frontend + core assets + .gz 9-map runtime,
- *                                       strictly capped under Bilibili Toy's 128 MB limit (default 124 MB).
+ *   1. artifacts/deploy/toy-package/  — Static frontend, core assets and selected maps,
+ *                                       with a default selection budget of 137 decimal MB.
  *   2. artifacts/deploy/cdn-bundle/   — Complete static CDN mirror (optional skins, extra agents,
  *                                       music kits, CS2 original textures, all 9 maps, radars & previews).
  *
@@ -9,19 +9,27 @@
  *   node scripts/build-toy-and-cdn.mjs \
  *     --game-origin=https://ws.your-domain.com \
  *     --cdn-base=https://cdn.your-domain.com \
- *     [--toy-limit-mb=124] \
+ *     [--toy-limit-mb=137] \
  *     [--toy-maps=auto|none]
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { SKINS } from '../shared/skins.js';
 import { TOY_FOLLOW_SKIN_IDS, TOY_TRIPLE_SKIN_IDS } from '../shared/progression.js';
 import { UTILITY_ASSETS } from '../shared/utility-assets.js';
 import { AGENT_ASSETS } from '../shared/agent-assets.js';
 import { AGENT_ARM_ASSETS } from '../shared/agent-arm-assets.js';
+import { listGloveBundleAssets } from '../shared/gloves.js';
+import { CASES, listCaseIconAssets } from '../shared/cases.js';
 import { buildOfflineMapManifests } from '../server/offline-map-manifests.js';
+
+const execFileAsync = promisify(execFile);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -32,6 +40,8 @@ const MODE_PREVIEWS = path.join(ROOT, 'scripts', 'maps', 'mode-previews');
 
 const TOY_OUT = path.join(ROOT, 'artifacts', 'deploy', 'toy-package');
 const CDN_OUT = path.join(ROOT, 'artifacts', 'deploy', 'cdn-bundle');
+const OPT_CACHE_DIR = path.join(ROOT, 'artifacts', 'toy-opt-cache', 'v1');
+fs.mkdirSync(OPT_CACHE_DIR, { recursive: true });
 
 function getArg(name, fallback) {
   const prefix = `--${name}=`;
@@ -61,12 +71,45 @@ const gameOrigins = (() => {
 })();
 const primaryGameOrigin = gameOrigins[0];
 const cdnBase = getArg('cdn-base', 'https://cdn.example.com').replace(/\/+$/, '');
-const toyLimitMB = Math.max(20, Math.min(127.5, Number(getArg('toy-limit-mb', '124')) || 124));
-const toyLimitBytes = Math.floor(toyLimitMB * 1_000_000); // Strict decimal MB cap (124 MB = 118.25 MiB < 128 MB!)
+const toyLimitMB = Math.max(20, Math.min(139, Number(getArg('toy-limit-mb', '137')) || 137));
+const toyLimitBytes = Math.floor(toyLimitMB * 1_000_000); // Optional asset selection uses decimal MB.
 const toyMapsMode = getArg('toy-maps', 'auto'); // 'auto' | 'none'
+const useMeshopt = getArg('meshopt', '1') !== '0';
+const useAudioOpt = getArg('audio-opt', '1') !== '0';
+const useZstd = typeof zlib.zstdCompressSync === 'function' && getArg('zstd', '1') !== '0';
+const ZSTD_PARAMS = useZstd
+  ? { [zlib.constants.ZSTD_c_compressionLevel]: 19, [zlib.constants.ZSTD_c_windowLog]: 22 }
+  : null;
+
+function resolveToolBin(cmd, fallbackNpxPkg = null) {
+  try {
+    const out = execFileSync('which', [cmd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (out && fs.existsSync(out)) return out;
+  } catch {}
+  if (fallbackNpxPkg) {
+    try {
+      const out = execFileSync('npx', ['--yes', '-p', fallbackNpxPkg, '-c', `which ${cmd}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (out && fs.existsSync(out)) return out;
+    } catch {}
+  }
+  return null;
+}
+
+const gltfpackBin = useMeshopt ? resolveToolBin('gltfpack', 'gltfpack') : null;
+const afconvertBin = useAudioOpt ? resolveToolBin('afconvert') : null;
+console.error(`[toy-pack] limit=${toyLimitMB}MB zstd=${useZstd} gltfpack=${gltfpackBin ? 'yes' : 'no'} afconvert=${afconvertBin ? 'yes' : 'no'}`);
 
 if (!fs.existsSync(path.join(DIST, 'private.html'))) {
   throw new Error('dist/private.html missing — run `npm run build` first.');
+}
+
+const noticeFile = path.join(DIST, 'NOTICE.txt');
+const {releaseNotices, noticeText} = await import('./release-notices.mjs');
+if (fs.readFileSync(noticeFile, 'utf8') !== noticeText(releaseNotices())) {
+  throw Error('NOTICE.txt is stale. Rebuild the web client before packaging.');
 }
 
 fs.rmSync(TOY_OUT, { recursive: true, force: true });
@@ -78,7 +121,169 @@ let toyBytes = 0;
 let toyFiles = 0;
 const bundledAssets = [];
 const bundledGzAssets = [];
+const bundledZstAssets = [];
+const bundledAssetMeta = {};
 const bundledMaps = [];
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** Return true if a GLB binary contains any glTF animations (which gltfpack would prune constant tracks from). */
+function hasGlbAnimations(buf) {
+  if (!buf || buf.length < 20) return false;
+  if (buf[0] !== 0x67 || buf[1] !== 0x6c || buf[2] !== 0x54 || buf[3] !== 0x46) return false; // 'glTF'
+  const jsonLen = buf.readUInt32LE(12);
+  if (20 + jsonLen > buf.length) return false;
+  try {
+    const j = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+    return Array.isArray(j.animations) && j.animations.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Determine safe Meshopt optimization mode for a public/assets GLB:
+ *  - 'skip': keep raw geometry (agent arms used by arm-clipping-fix.js in metre space, c4.glb named mesh c4_screen,
+ *            and ALL GLBs containing animations so gltfpack never strips constant-zero tracks like `weapon.position`)
+ *  - 'noq':  EXT_meshopt_compression without quantization (glove 3D models bound with IDENTITY_MATRIX in Float32 metres)
+ *  - 'full': EXT_meshopt_compression with quantization (-cc -kn -km -ke: static/mesh-only weapons, skins, 3rd-person bodies)
+ */
+function glbOptMode(relPath, rawBuf = null) {
+  if (!gltfpackBin || !relPath.endsWith('.glb')) return 'skip';
+  if (/^assets\/characters-cs2\/arms\//.test(relPath)) return 'skip';
+  if (/^assets\/characters-cs2\/popular\/[^/]+\/arms-/.test(relPath)) return 'skip';
+  if (relPath === 'assets/weapons/cs2-utility/c4.glb') return 'skip';
+  if (rawBuf && hasGlbAnimations(rawBuf)) return 'skip';
+  if (/^assets\/gloves\/models\//.test(relPath)) return 'noq';
+  return 'full';
+}
+
+function audioOptMode(relPath) {
+  if (!afconvertBin || !relPath.endsWith('.mp3')) return 'skip';
+  if (relPath.startsWith('assets/audio/cs2/')) return 'sfx64m';
+  if (relPath.startsWith('assets/audio/music/')) return 'music96s';
+  return 'skip';
+}
+
+function compressContainer(buf) {
+  return useZstd ? zlib.zstdCompressSync(buf, { params: ZSTD_PARAMS }) : zlib.gzipSync(buf, { level: 9 });
+}
+
+const optMemoryCache = new Map();
+
+async function prepareOptimizedAsset(relPath, allowCompress = true) {
+  const clean = relPath.replace(/^\/+/, '');
+  const cacheMemKey = `${clean}|${allowCompress ? 1 : 0}`;
+  if (optMemoryCache.has(cacheMemKey)) return optMemoryCache.get(cacheMemKey);
+
+  const full = path.join(PUBLIC, clean);
+  if (!fs.existsSync(full)) return null;
+  const rawBuf = fs.readFileSync(full);
+  const srcHash = sha256Hex(rawBuf);
+  const shouldCompress = allowCompress && clean.endsWith('.glb') && rawBuf.length > 40_000;
+  const gMode = glbOptMode(clean, rawBuf);
+  const aMode = audioOptMode(clean);
+  const compTag = shouldCompress ? (useZstd ? 'zst19w22' : 'gz9') : 'raw';
+  const cacheKey = `${srcHash.slice(0, 24)}_${gMode}_${aMode}_${compTag}`;
+  const wirePath = path.join(OPT_CACHE_DIR, `${cacheKey}.bin`);
+  const metaPath = path.join(OPT_CACHE_DIR, `${cacheKey}.json`);
+
+  if (fs.existsSync(wirePath) && fs.existsSync(metaPath)) {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const wireBuf = fs.readFileSync(wirePath);
+    const result = { ...meta, wireBuf };
+    optMemoryCache.set(cacheMemKey, result);
+    return result;
+  }
+
+  let decodedBuf = rawBuf;
+  let modified = false;
+
+  if (gMode !== 'skip' && gltfpackBin) {
+    const tmpOut = path.join(OPT_CACHE_DIR, `tmp_${process.pid}_${Math.random().toString(36).slice(2)}.glb`);
+    try {
+      const args = ['-i', full, '-o', tmpOut, '-cc', '-kn', '-km', '-ke'];
+      if (gMode === 'noq') args.push('-noq');
+      await execFileAsync(gltfpackBin, args, { maxBuffer: 16 * 1024 * 1024 });
+      if (fs.existsSync(tmpOut)) {
+        const cand = fs.readFileSync(tmpOut);
+        const candWire = shouldCompress ? compressContainer(cand) : cand;
+        const origWire = shouldCompress ? compressContainer(rawBuf) : rawBuf;
+        if (candWire.length < origWire.length) {
+          decodedBuf = cand;
+          modified = true;
+        }
+      }
+    } catch {
+      // Fall back safely to unmodified GLB on any tool error.
+    } finally {
+      try { fs.unlinkSync(tmpOut); } catch {}
+    }
+  } else if (aMode !== 'skip' && afconvertBin) {
+    const tmpOut = path.join(OPT_CACHE_DIR, `tmp_${process.pid}_${Math.random().toString(36).slice(2)}.m4a`);
+    try {
+      const args = aMode === 'sfx64m'
+        ? ['-f', 'm4af', '-d', 'aac', '-c', '1', '-b', '64000', full, tmpOut]
+        : ['-f', 'm4af', '-d', 'aac', '-b', '96000', full, tmpOut];
+      await execFileAsync(afconvertBin, args, { maxBuffer: 4 * 1024 * 1024 });
+      if (fs.existsSync(tmpOut)) {
+        const cand = fs.readFileSync(tmpOut);
+        if (cand.length > 0 && cand.length < rawBuf.length) {
+          decodedBuf = cand;
+          modified = true;
+        }
+      }
+    } catch {
+      // Fall back to original MP3 if afconvert fails on an unusual sample.
+    } finally {
+      try { fs.unlinkSync(tmpOut); } catch {}
+    }
+  }
+
+  const wireBuf = shouldCompress ? compressContainer(decodedBuf) : decodedBuf;
+  const meta = {
+    clean,
+    compressed: shouldCompress,
+    useZstd: shouldCompress && useZstd,
+    modified,
+    decodedBytes: decodedBuf.length,
+    decodedSha256: modified ? sha256Hex(decodedBuf) : srcHash,
+    wireBytes: wireBuf.length,
+  };
+  fs.writeFileSync(wirePath, wireBuf);
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+  const result = { ...meta, wireBuf };
+  optMemoryCache.set(cacheMemKey, result);
+  return result;
+}
+
+async function prepareCompressedMapFile(fullPath) {
+  const rawBuf = fs.readFileSync(fullPath);
+  const srcHash = sha256Hex(rawBuf);
+  const compTag = useZstd ? 'zst19w22' : 'gz9';
+  const cacheKey = `map_${srcHash.slice(0, 24)}_${compTag}`;
+  const wirePath = path.join(OPT_CACHE_DIR, `${cacheKey}.bin`);
+  if (fs.existsSync(wirePath)) return fs.readFileSync(wirePath);
+  const buf = useZstd
+    ? zlib.zstdCompressSync(rawBuf, { params: ZSTD_PARAMS })
+    : (fs.existsSync(fullPath + '.gz') ? fs.readFileSync(fullPath + '.gz') : zlib.gzipSync(rawBuf, { level: 9 }));
+  fs.writeFileSync(wirePath, buf);
+  return buf;
+}
+
+async function prewarmAssetsParallel(tasks, concurrency = Math.max(2, Math.min(8, os.cpus().length))) {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length || 1) }, async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      const t = tasks[idx];
+      await prepareOptimizedAsset(t.rel, t.allowCompress);
+    }
+  });
+  await Promise.all(workers);
+}
 
 function writeToyBuffer(relPath, buf) {
   const dst = path.join(TOY_OUT, relPath);
@@ -91,6 +296,22 @@ function writeToyBuffer(relPath, buf) {
 
 function copyToyFile(src, relPath) {
   return writeToyBuffer(relPath, fs.readFileSync(src));
+}
+
+function contentHash8(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
+}
+
+function hashedRelPath(relPath, buf) {
+  const ext = path.posix.extname(relPath);
+  const base = ext ? relPath.slice(0, -ext.length) : relPath;
+  return `${base}-${contentHash8(buf)}${ext}`;
+}
+
+function writeHashedToyBuffer(relPath, buf) {
+  const outRel = hashedRelPath(relPath, buf);
+  writeToyBuffer(outRel, buf);
+  return outRel;
 }
 
 function writeToyGzipped(src, relPath) {
@@ -112,116 +333,271 @@ function copyTreeToToy(srcDir, relPrefix, filter = null) {
 }
 
 // =========================================================================
-// PART 1: BUILD TOY STATIC PACKAGE (STRICTLY < 128 MB)
+// PART 1: BUILD TOY STATIC PACKAGE
 // =========================================================================
 const breakdown = {};
 
-// Layer 1: Frontend Shell (HTML, UI, Vite JS/CSS/fonts/skies, previews, radars, catalog)
+// Layer 1: Frontend Shell (HTML, contenthashed UI/hub/config JS+CSS, Vite assets, previews, radars, catalog)
 let layerStart = toyBytes;
+const hashedShellMap = {};
+copyToyFile(noticeFile, 'NOTICE.txt');
 
-// 1a. Lobby index.html (relative paths + runtime-config.js)
+// 1a. Emit Vite dist/assets (contenthashing lobby-hub.js, lobby-hub.css, and asset-manifest*.json so Bilibili Toy enables cross-version asset reuse!)
+let hashedLobbyHubJs = 'assets/lobby-hub.js';
+let hashedAssetManifest = 'assets/asset-manifest.json';
+let hashedAssetManifestMobile = 'assets/asset-manifest-mobile.json';
+for (const e of fs.readdirSync(path.join(DIST, 'assets'), { withFileTypes: true })) {
+  if (!e.isFile()) continue;
+  if (e.name.endsWith('.br') || e.name.endsWith('.gz')) continue;
+  const srcPath = path.join(DIST, 'assets', e.name);
+  let buf;
+  if (e.name.endsWith('.css')) {
+    const css = fs.readFileSync(srcPath, 'utf8')
+      .replaceAll('../assets/valve-dust2/de_dust2_1_png.png', '../mode-previews/de_dust2-performance.webp')
+      .replaceAll('/assets/valve-dust2/de_dust2_1_png.png', '../mode-previews/de_dust2-performance.webp');
+    buf = Buffer.from(css, 'utf8');
+  } else {
+    buf = fs.readFileSync(srcPath);
+  }
+  if (e.name === 'lobby-hub.js' || e.name === 'lobby-hub.css' || e.name === 'asset-manifest.json' || e.name === 'asset-manifest-mobile.json') {
+    const hashed = writeHashedToyBuffer('assets/' + e.name, buf);
+    hashedShellMap['assets/' + e.name] = hashed;
+    if (e.name === 'lobby-hub.js') hashedLobbyHubJs = hashed;
+    if (e.name === 'asset-manifest.json') hashedAssetManifest = hashed;
+    if (e.name === 'asset-manifest-mobile.json') hashedAssetManifestMobile = hashed;
+  } else {
+    writeToyBuffer('assets/' + e.name, buf);
+  }
+}
+
+// 1b. Hash mutable catalog & offline-maps JSONs
+const hashedCatalog = writeHashedToyBuffer('catalog.json', fs.readFileSync(path.join(MAPS_SRC, 'catalog.json')));
+hashedShellMap['catalog.json'] = hashedCatalog;
+const offlineManifestsJson = Buffer.from(JSON.stringify(buildOfflineMapManifests(MAPS_SRC)), 'utf8');
+const hashedOfflineMaps = writeHashedToyBuffer('offline-maps.json', offlineManifestsJson);
+hashedShellMap['offline-maps.json'] = hashedOfflineMaps;
+fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), offlineManifestsJson);
+
+// 1c. Hash mode-ui shell files in topological dependency order (eliminates all 8 Bilibili Toy asset-reuse conflict_files!)
+copyTreeToToy(path.join(MODE_UI, 'type'), 'ui/type');
+const hashUiLeaf = (name) => {
+  const full = path.join(MODE_UI, name);
+  if (!fs.existsSync(full)) return 'ui/' + name;
+  const outRel = writeHashedToyBuffer('ui/' + name, fs.readFileSync(full));
+  hashedShellMap['ui/' + name] = outRel;
+  return outRel;
+};
+const hashedIcon = hashUiLeaf('icon.png');
+const hashedPortalThemeCss = hashUiLeaf('portal-theme.css');
+const hashedRoomDirCss = hashUiLeaf('room-directory.css');
+const hashedScreenCss = hashUiLeaf('screen.css');
+const hashedOriginFailoverJs = hashUiLeaf('origin-failover.js');
+const hashedToyIdentityJs = hashUiLeaf('toy-identity.js');
+const hashedRecentPlayersJs = hashUiLeaf('recent-players.js');
+
+const roomDirSrc = fs.readFileSync(path.join(MODE_UI, 'room-directory.js'), 'utf8')
+  .replaceAll('./origin-failover.js', './' + path.posix.basename(hashedOriginFailoverJs));
+const hashedRoomDirJs = writeHashedToyBuffer('ui/room-directory.js', Buffer.from(roomDirSrc, 'utf8'));
+hashedShellMap['ui/room-directory.js'] = hashedRoomDirJs;
+
+const screenSrc = fs.readFileSync(path.join(MODE_UI, 'screen.js'), 'utf8')
+  .replaceAll('./room-directory.js', './' + path.posix.basename(hashedRoomDirJs))
+  .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs))
+  .replaceAll('./origin-failover.js', './' + path.posix.basename(hashedOriginFailoverJs))
+  .replaceAll('./recent-players.js', './' + path.posix.basename(hashedRecentPlayersJs))
+  .replaceAll('assets/lobby-hub.js', hashedLobbyHubJs)
+  .replaceAll("'catalog.json'", `'${hashedCatalog}'`)
+  .replaceAll('"catalog.json"', `"${hashedCatalog}"`);
+const hashedScreenJs = writeHashedToyBuffer('ui/screen.js', Buffer.from(screenSrc, 'utf8'));
+hashedShellMap['ui/screen.js'] = hashedScreenJs;
+
+// 1d. Prepare lobby index.html & play.html (written after runtime-config-<hash>.js is emitted)
 let lobbyHtml = fs.readFileSync(path.join(MODE_UI, 'index.html'), 'utf8');
 lobbyHtml = lobbyHtml
+  .replaceAll('/perf/ui/icon.png', './' + hashedIcon)
+  .replaceAll('/perf/ui/portal-theme.css', './' + hashedPortalThemeCss)
+  .replaceAll('/perf/ui/screen.css', './' + hashedScreenCss)
+  .replaceAll('/perf/ui/room-directory.css', './' + hashedRoomDirCss)
+  .replaceAll('/perf/ui/screen.js', './' + hashedScreenJs)
   .replaceAll('/perf/ui/', './ui/')
   .replaceAll('/perf/assets/', './assets/')
   .replaceAll('/perf/mode-previews/', './mode-previews/')
   .replaceAll('/perf/radars/', './radars/')
   .replaceAll('href="/perf/"', 'href="./index.html"')
   .replaceAll('href="./"', 'href="./index.html"')
-  .replace('<script type="module" src="./ui/screen.js"></script>', '<script src="./runtime-config.js"></script>\n  <script type="module" src="./ui/screen.js"></script>');
-writeToyBuffer('index.html', Buffer.from(lobbyHtml, 'utf8'));
+  .replace(`<script type="module" src="./${hashedScreenJs}"></script>`, `<script src="__RUNTIME_CONFIG_SRC__"></script>\n  <script type="module" src="./${hashedScreenJs}"></script>`);
 
-// 1b. Match runtime play.html (root-level relative paths + runtime-config.js, no <base> tag per Toy preflight)
 let playHtml = fs.readFileSync(path.join(DIST, 'private.html'), 'utf8');
 playHtml = playHtml
-  .replace('<!-- MAP_LIBRARY_BASE -->', '<script src="./runtime-config.js"></script>')
+  .replace('<!-- MAP_LIBRARY_BASE -->', '<script src="__RUNTIME_CONFIG_SRC__"></script>')
   .replaceAll('src="/assets/', 'src="./assets/')
   .replaceAll('href="/assets/', 'href="./assets/')
   .replaceAll('href="./"', 'href="./index.html"')
   .replaceAll('href="../../"', 'href="./index.html"');
-if (!playHtml.includes('runtime-config.js')) {
-  playHtml = playHtml.replace('<head>', '<head><script src="./runtime-config.js"></script>');
+if (!playHtml.includes('__RUNTIME_CONFIG_SRC__')) {
+  playHtml = playHtml.replace('<head>', '<head><script src="__RUNTIME_CONFIG_SRC__"></script>');
 }
-writeToyBuffer('play.html', Buffer.from(playHtml, 'utf8'));
 
-// 1c. mode-ui, mode-previews, radars, catalog, icons, Vite dist root assets
-copyTreeToToy(MODE_UI, 'ui', (_s, name) => name !== 'index.html' && !name.endsWith('.txt'));
 copyTreeToToy(MODE_PREVIEWS, 'mode-previews');
 copyTreeToToy(path.join(MAPS_SRC, 'radars'), 'radars');
-copyToyFile(path.join(MAPS_SRC, 'catalog.json'), 'catalog.json');
-const offlineManifestsJson = Buffer.from(JSON.stringify(buildOfflineMapManifests(MAPS_SRC)), 'utf8');
-writeToyBuffer('offline-maps.json', offlineManifestsJson);
-fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), offlineManifestsJson);
 copyTreeToToy(path.join(DIST, 'icons'), 'icons');
-
-for (const e of fs.readdirSync(path.join(DIST, 'assets'), { withFileTypes: true })) {
-  if (!e.isFile()) continue;
-  if (e.name.endsWith('.br') || e.name.endsWith('.gz')) continue;
-  const srcPath = path.join(DIST, 'assets', e.name);
-  if (e.name.endsWith('.css')) {
-    const css = fs.readFileSync(srcPath, 'utf8')
-      .replaceAll('../assets/valve-dust2/de_dust2_1_png.png', '../mode-previews/de_dust2-performance.webp')
-      .replaceAll('/assets/valve-dust2/de_dust2_1_png.png', '../mode-previews/de_dust2-performance.webp');
-    writeToyBuffer('assets/' + e.name, Buffer.from(css, 'utf8'));
-  } else {
-    copyToyFile(srcPath, 'assets/' + e.name);
-  }
-}
-bundledAssets.push('assets/asset-manifest.json', 'assets/asset-manifest-mobile.json');
+bundledAssets.push(hashedAssetManifest, hashedAssetManifestMobile);
 breakdown.shellMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Helper to add a public/assets/... file to Toy (auto-gzipping large .glb files!)
+// Helper to add a public/assets/... file to Toy (auto-Meshopt + Zstd for GLBs, AAC for audio!)
 const addedPublicAssets = new Set(['assets/asset-manifest.json', 'assets/asset-manifest-mobile.json']);
-function addPublicAssetToToy(relPath, { allowGz = true, checkBudget = false } = {}) {
+async function addPublicAssetToToy(relPath, { allowGz = true, checkBudget = false } = {}) {
   const clean = relPath.replace(/^\/+/, '');
   if (addedPublicAssets.has(clean)) return true;
-  const full = path.join(PUBLIC, clean);
-  if (!fs.existsSync(full)) return false;
-  const rawSize = fs.statSync(full).size;
-  const useGz = allowGz && clean.endsWith('.glb') && rawSize > 80_000;
-  let buf;
-  if (useGz) {
-    const gzPath = path.join(DIST, clean + '.gz');
-    buf = fs.existsSync(gzPath) ? fs.readFileSync(gzPath) : zlib.gzipSync(fs.readFileSync(full), { level: 9 });
-  } else {
-    buf = fs.readFileSync(full);
-  }
-  if (checkBudget && toyBytes + buf.length > toyLimitBytes) return false;
+  const prep = await prepareOptimizedAsset(clean, allowGz);
+  if (!prep) return false;
+  if (checkBudget && toyBytes + prep.wireBuf.length > toyLimitBytes) return false;
   addedPublicAssets.add(clean);
-  if (useGz) {
-    writeToyBuffer(clean + '.gz', buf);
+  if (prep.modified) {
+    bundledAssetMeta[clean] = [prep.decodedBytes, prep.decodedSha256];
+  }
+  if (prep.compressed && prep.useZstd) {
+    writeToyBuffer(clean + '.zst.glb', prep.wireBuf);
+    bundledZstAssets.push(clean);
+  } else if (prep.compressed) {
+    writeToyBuffer(clean + '.gz', prep.wireBuf);
     bundledGzAssets.push(clean);
   } else {
-    writeToyBuffer(clean, buf);
+    writeToyBuffer(clean, prep.wireBuf);
     bundledAssets.push(clean);
   }
   return true;
 }
 
-// Layer 2: Base startup manifest assets (583 files: core anims .gz, default agents, 449 SFX, UI icons, previews)
-layerStart = toyBytes;
+// Pre-warm all base, utility, glove, music, agent, and candidate skin optimizations in parallel!
 const manifest = JSON.parse(fs.readFileSync(path.join(PUBLIC, 'assets/asset-manifest.json'), 'utf8'));
-for (const f of manifest.files) {
-  if (['map', 'collision', 'sky'].includes(f.group)) continue;
-  if (/(?:^|\/)assets\/(?:map-cs2|map-mobile|valve-dust2)\//.test(f.path)) continue;
-  addPublicAssetToToy(f.path, { allowGz: true });
+const baseManifestFiles = manifest.files.filter(
+  (f) => !['map', 'collision', 'sky'].includes(f.group) && !/(?:^|\/)assets\/(?:map-cs2|map-mobile|valve-dust2)\//.test(f.path),
+);
+const gloveAssets = listGloveBundleAssets();
+const ALL_OPTIONAL_AGENT_IDS = [
+  't-miami', 'ct-ava', 'ct-ricksaw', 't-enforcer',
+  'ct-operator', 't-number-k', 'ct-syfers', 't-silent-darryl',
+];
+const CORE_BOT_AND_MATCH_VANILLAS = [
+  'default-ct-vanilla', 'default-t-vanilla',
+  'ak47-vanilla', 'm4a1-vanilla', 'm4a4-vanilla', 'awp-vanilla',
+  'usp-vanilla', 'pistol-vanilla', 'deagle-vanilla', 'fiveseven-vanilla',
+  'galilar-vanilla', 'mp9-vanilla', 'mac10-vanilla', 'p250-vanilla', 'tec9-vanilla',
+];
+const BIG7_WEAPONS = ['ak47', 'm4a1', 'm4a4', 'awp', 'deagle', 'usp', 'pistol'];
+const PRIORITY_WEAPONS = [
+  'knife', 'pistol', 'usp', 'ak47', 'm4a1', 'm4a4', 'awp', 'deagle',
+  'fiveseven', 'galilar', 'mp9', 'mac10', 'p250', 'tec9',
+  'ssg08', 'famas', 'aug', 'p90', 'ump45', 'mp5sd', 'sg553',
+  'xm1014', 'nova', 'mag7', 'sawedoff', 'cz75a', 'hkp2000', 'elite',
+  'mp7', 'bizon', 'revolver', 'g3sg1', 'scar20', 'negev', 'm249',
+];
+const candidateSkins = [];
+const addedSkinIds = new Set();
+const skinById = new Map(SKINS.map((s) => [s.id, s]));
+const pushSkin = (s) => { if (s && !addedSkinIds.has(s.id)) { addedSkinIds.add(s.id); candidateSkins.push(s); } };
+// Priority 1: Core bot/match vanillas
+for (const id of CORE_BOT_AND_MATCH_VANILLAS) pushSkin(skinById.get(id));
+// Priority 2: All 20 Bilibili Toy Triple & Follow reward skins & knives
+for (const id of [...TOY_TRIPLE_SKIN_IDS, ...TOY_FOLLOW_SKIN_IDS]) pushSkin(skinById.get(id));
+// Priority 3: ALL remaining skins for the Big-7 flagship weapons (AK-47, M4A1-S, M4A4, AWP, Deagle, USP-S, Glock-18)
+for (const w of BIG7_WEAPONS) {
+  for (const s of SKINS.filter((x) => x.weapon === w)) pushSkin(s);
+}
+// Priority 4: ALL Knives (Karambit Doppler Ruby/Sapphire/Black Pearl, M9, Butterfly, Skeleton, Talon, Kukri, etc.)
+const FLAGSHIP_KNIFE_ORDER = [
+  'karambit-sapphire', 'karambit-ruby', 'karambit-black-pearl',
+  'm9-vanilla', 'skeleton-vanilla', 'talon-vanilla', 'kukri-vanilla',
+  'stiletto-vanilla', 'ursus-vanilla', 'bowie-vanilla', 'falchion-vanilla',
+  'push-vanilla', 'navaja-vanilla', 'gut-vanilla', 'canis-vanilla',
+  'cord-vanilla', 'outdoor-vanilla', 'tactical-vanilla', 'css-vanilla',
+];
+for (const id of FLAGSHIP_KNIFE_ORDER) pushSkin(skinById.get(id));
+for (const s of SKINS.filter((x) => x.weapon === 'knife')) pushSkin(s);
+// Priority 5: All remaining stock vanilla weapons (all 35/35 weapons instant!)
+for (const w of PRIORITY_WEAPONS) {
+  if (w === 'knife') continue;
+  pushSkin(SKINS.find((s) => s.weapon === w && s.condition === 'Vanilla'));
+}
+// Priority 6: Weapon Case skins sorted by rarity (Covert -> Classified -> Restricted -> Mil-Spec)
+const RARITY_RANK = { exceedingly_rare: 0, covert: 1, classified: 2, restricted: 3, milspec: 4 };
+const caseSkinEntries = [];
+for (const c of CASES) {
+  for (const item of c.items || []) {
+    if (item.kind === 'skin' && skinById.has(item.id)) {
+      caseSkinEntries.push({ skin: skinById.get(item.id), rank: RARITY_RANK[item.rarity] ?? 9 });
+    }
+  }
+}
+caseSkinEntries.sort((a, b) => a.rank - b.rank);
+for (const e of caseSkinEntries) pushSkin(e.skin);
+// Priority 7: Any remaining skins in weapon-popularity order
+for (const w of PRIORITY_WEAPONS) {
+  for (const s of SKINS.filter((x) => x.weapon === w)) pushSkin(s);
+}
+
+// Collect parallel prewarm queue (base + utilities + gloves + agents + hot music + top candidate skins + optional viewmodels)
+const prewarmQueue = [];
+const prewarmSeen = new Set();
+const enqueuePrewarm = (rel, allowCompress = true) => {
+  if (typeof rel !== 'string' || !rel) return;
+  const clean = rel.replace(/^\/+/, '');
+  const k = `${clean}|${allowCompress ? 1 : 0}`;
+  if (!prewarmSeen.has(k)) { prewarmSeen.add(k); prewarmQueue.push({ rel: clean, allowCompress }); }
+};
+for (const f of baseManifestFiles) enqueuePrewarm(f.path, true);
+for (const u of Object.values(UTILITY_ASSETS)) if (u.model) enqueuePrewarm(u.model, true);
+for (const m of gloveAssets.models) enqueuePrewarm(m, true);
+for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
+  if (AGENT_ASSETS[agentId]?.model) enqueuePrewarm(AGENT_ASSETS[agentId].model, true);
+  if (AGENT_ARM_ASSETS[agentId]?.model) enqueuePrewarm(AGENT_ARM_ASSETS[agentId].model, true);
+}
+const HOT_MUSIC_CUES = /^(?:roundmvpanthem_01|startaction_01-[a-f0-9]+|bombplanted|bombtenseccount|wonround|lostround)\.mp3$/;
+for (const kit of ['neckdeep_01', 'valve_cs2_01']) {
+  const kitDir = path.join(PUBLIC, 'assets', 'audio', 'music', 'optional', kit);
+  if (!fs.existsSync(kitDir)) continue;
+  for (const fn of fs.readdirSync(kitDir).sort()) {
+    if (HOT_MUSIC_CUES.test(fn)) enqueuePrewarm(`assets/audio/music/optional/${kit}/${fn}`, false);
+  }
+}
+for (const s of candidateSkins) {
+  if (s.model) enqueuePrewarm(s.model, true);
+  if (s.animation?.model) enqueuePrewarm(s.animation.model, true);
+}
+const optVmDir = path.join(PUBLIC, 'assets', 'viewmodel', 'optional');
+const HOT_OPTIONAL_VIEWMODELS = fs.existsSync(optVmDir)
+  ? fs.readdirSync(optVmDir).filter((f) => f.endsWith('.glb')).sort().map((f) => `assets/viewmodel/optional/${f}`)
+  : [];
+for (const rel of HOT_OPTIONAL_VIEWMODELS) enqueuePrewarm(rel, true);
+
+await prewarmAssetsParallel(prewarmQueue);
+
+// Layer 2: Base startup manifest assets (core anims, default agents, 450 SFX, UI icons, previews)
+layerStart = toyBytes;
+for (const f of baseManifestFiles) {
+  await addPublicAssetToToy(f.path, { allowGz: true });
 }
 breakdown.baseStartupMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 3: All 8 utility models (.glb.gz) + ALL agent & skin WebP thumbnails (instant Armory/Lobby galleries!)
+// Layer 3: All 8 utility models + ALL 8/8 3D Gloves (models + textures + previews) + ALL agent & skin WebP thumbnails + case icons
 layerStart = toyBytes;
 for (const u of Object.values(UTILITY_ASSETS)) {
-  if (u.model) addPublicAssetToToy(u.model, { allowGz: true });
+  if (u.model) await addPublicAssetToToy(u.model, { allowGz: true });
 }
 for (const a of Object.values(AGENT_ASSETS)) {
-  if (a.preview?.file) addPublicAssetToToy(a.preview.file, { allowGz: false });
+  if (a.preview?.file) await addPublicAssetToToy(a.preview.file, { allowGz: false });
 }
 for (const s of SKINS) {
-  if (s.preview) addPublicAssetToToy(s.preview, { allowGz: false });
+  if (s.preview) await addPublicAssetToToy(s.preview, { allowGz: false });
 }
+for (const p of gloveAssets.previews) await addPublicAssetToToy(p, { allowGz: false });
+for (const m of gloveAssets.models) await addPublicAssetToToy(m, { allowGz: true });
+for (const t of gloveAssets.textures) await addPublicAssetToToy(t, { allowGz: false });
+for (const cIcon of listCaseIconAssets()) await addPublicAssetToToy(cIcon, { allowGz: false });
 breakdown.utilitiesAndPreviewsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 4: Pack the 7 hottest full-precision maps (.gz) first (>98% of live matches);
+// Layer 4: Pack the 7 hottest full-precision maps (Zstd .zst.glb) first (>98% of live matches);
 // defer cold overflow maps (de_cache, de_train) until after high-ROI hot agents/music/weapons!
 layerStart = toyBytes;
 const HOT_MAPS = [
@@ -248,23 +624,24 @@ const MAP_FILES = [
   'entity-collision-policy.json',
 ];
 const NON_WEB_MAP_BIN_EXT = /\.(?:mgp|vidx|u8|f32)$/i;
-function tryPackMapToToy(mapId) {
+async function tryPackMapToToy(mapId) {
   const dir = path.join(MAPS_SRC, mapId);
   if (!fs.existsSync(path.join(dir, 'render/map.mgp'))) return false;
   const staged = [];
-  let mapGzSum = 0;
+  let mapSum = 0;
   for (const rel of MAP_FILES) {
     const full = path.join(dir, rel);
     if (!fs.existsSync(full)) continue;
-    const gzSide = full + '.gz';
-    const buf = fs.existsSync(gzSide) ? fs.readFileSync(gzSide) : zlib.gzipSync(fs.readFileSync(full), { level: 9 });
-    // Bilibili Toy CDN allowlists .glb.gz and .json.gz (rejecting custom .mgp/.vidx/.u8 extensions with 404).
-    const toyRel = NON_WEB_MAP_BIN_EXT.test(rel) ? `${rel}.glb.gz` : `${rel}.gz`;
+    const buf = await prepareCompressedMapFile(full);
+    // Bilibili Toy CDN allowlists .glb (and .glb.gz/.json.gz). Using .zst.glb keeps extension '.glb' everywhere!
+    const toyRel = useZstd
+      ? `${rel}.zst.glb`
+      : (NON_WEB_MAP_BIN_EXT.test(rel) ? `${rel}.glb.gz` : `${rel}.gz`);
     staged.push({ rel: `maps/${mapId}/${toyRel}`, buf });
-    mapGzSum += buf.length;
+    mapSum += buf.length;
   }
-  // Keep 512 KB reserve for runtime-config.js
-  if (toyBytes + mapGzSum + 512_000 <= toyLimitBytes) {
+  // Keep 600 KB reserve for runtime-config.js + index/play HTML
+  if (toyBytes + mapSum + 600_000 <= toyLimitBytes) {
     for (const item of staged) writeToyBuffer(item.rel, item.buf);
     bundledMaps.push(mapId);
     return true;
@@ -272,103 +649,42 @@ function tryPackMapToToy(mapId) {
   return false;
 }
 if (toyMapsMode !== 'none') {
-  for (const mapId of HOT_MAPS) tryPackMapToToy(mapId);
+  for (const mapId of HOT_MAPS) await tryPackMapToToy(mapId);
 }
 breakdown.mapsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 5a: Pack the hottest match music cues (neckdeep_01 & valve_cs2_01 — ~4000x traffic ROI in ~3 MB!)
+// Layer 5a: Pack the hottest match music cues (neckdeep_01 & valve_cs2_01 — AAC-optimized!)
 layerStart = toyBytes;
 let packedMusicFiles = 0;
-const HOT_MUSIC_CUES = /^(?:roundmvpanthem_01|startaction_01-[a-f0-9]+|bombplanted|bombtenseccount|wonround|lostround)\.mp3$/;
 for (const kit of ['neckdeep_01', 'valve_cs2_01']) {
   const kitDir = path.join(PUBLIC, 'assets', 'audio', 'music', 'optional', kit);
   if (!fs.existsSync(kitDir)) continue;
   for (const fn of fs.readdirSync(kitDir).sort()) {
     if (!HOT_MUSIC_CUES.test(fn)) continue;
-    if (addPublicAssetToToy(`assets/audio/music/optional/${kit}/${fn}`, { allowGz: false, checkBudget: true })) {
+    if (await addPublicAssetToToy(`assets/audio/music/optional/${kit}/${fn}`, { allowGz: false, checkBudget: true })) {
       packedMusicFiles++;
     }
   }
 }
 breakdown.hotMusicMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 5b: Pack top high-traffic optional agents & their first-person arms (.glb.gz)
+// Layer 5b: Pack ALL optional agents & their first-person arms (10/10 agents instant!)
 layerStart = toyBytes;
 let packedHotAgents = 0;
-const HOT_AGENT_IDS = ['t-miami', 'ct-ava', 'ct-ricksaw', 't-enforcer'];
-for (const agentId of HOT_AGENT_IDS) {
+for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
   const body = AGENT_ASSETS[agentId]?.model;
   const arms = AGENT_ARM_ASSETS[agentId]?.model;
-  if (typeof body === 'string' && addPublicAssetToToy(body, { allowGz: true, checkBudget: true })) packedHotAgents++;
-  if (typeof arms === 'string') addPublicAssetToToy(arms, { allowGz: true, checkBudget: true });
+  if (typeof body === 'string' && await addPublicAssetToToy(body, { allowGz: true, checkBudget: true })) packedHotAgents++;
+  if (typeof arms === 'string') await addPublicAssetToToy(arms, { allowGz: true, checkBudget: true });
 }
 breakdown.hotAgentsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 5c: Fill remaining headroom (< toyLimitBytes - 100 KB for runtime-config.js) strictly by
-// live production CDN traffic ROI:
-//  1) All 15 bot-bought & core match vanilla weapons (zero bot weapon CDN egress!)
-//  2) All 20 Bilibili Toy Follow + Triple reward skins & knife animations (imported directly from progression.js)
-//  3) Earliest milestone / highest-hit skins from production CDN logs
-//  4) Remaining stock vanilla weapons if headroom permits
+// Layer 5c: Fill remaining headroom (< toyLimitBytes - 200 KB for runtime-config.js) with highest-ROI skins & knives!
 layerStart = toyBytes;
-const skinBudgetReserve = 100_000;
-const CORE_BOT_AND_MATCH_VANILLAS = [
-  'default-ct-vanilla',
-  'default-t-vanilla',
-  'ak47-vanilla',
-  'm4a1-vanilla',
-  'm4a4-vanilla',
-  'awp-vanilla',
-  'usp-vanilla',
-  'pistol-vanilla',
-  'deagle-vanilla',
-  'fiveseven-vanilla',
-  'galilar-vanilla',
-  'mp9-vanilla',
-  'mac10-vanilla',
-  'p250-vanilla',
-  'tec9-vanilla',
-];
-const EARLY_UNLOCK_HOT_SKINS = [
-  'navaja-vanilla',
-  'ak47-slate-1035',
-  'deagle-conspiracy',
-  'gut-vanilla',
-  'sawedoff-vanilla',
-  'aug-vanilla',
-  'p90-vanilla',
-  'famas-vanilla',
-  'awp-duality-1222',
-  'ak47-nightwish-1141',
-];
-const HOT_SKIN_IDS = [
-  ...CORE_BOT_AND_MATCH_VANILLAS,
-  ...TOY_TRIPLE_SKIN_IDS,
-  ...TOY_FOLLOW_SKIN_IDS,
-  ...EARLY_UNLOCK_HOT_SKINS,
-];
-const PRIORITY_WEAPONS = [
-  'knife', 'pistol', 'usp', 'ak47', 'm4a1', 'm4a4', 'awp', 'deagle',
-  'fiveseven', 'galilar', 'mp9', 'mac10', 'p250', 'tec9',
-  'sawedoff', 'aug', 'p90', 'famas', 'ssg08', 'ump45', 'xm1014',
-  'cz75a', 'hkp2000', 'sg553', 'g3sg1', 'scar20', 'elite', 'mp7', 'mp5sd', 'bizon', 'nova', 'mag7', 'revolver', 'negev', 'm249',
-];
-const candidateSkins = [];
-const addedIds = new Set();
-const skinById = new Map(SKINS.map((s) => [s.id, s]));
-const pushSkin = (s) => { if (s && !addedIds.has(s.id)) { addedIds.add(s.id); candidateSkins.push(s); } };
-for (const id of HOT_SKIN_IDS) {
-  const found = skinById.get(id);
-  if (!found) throw new Error(`Unknown skin ID in HOT_SKIN_IDS: ${id}`);
-  pushSkin(found);
-}
-for (const w of PRIORITY_WEAPONS) {
-  if (w === 'knife') continue;
-  pushSkin(SKINS.find((s) => s.weapon === w && s.condition === 'Vanilla'));
-}
+const skinBudgetReserve = 200_000;
 let packedStarterWeapons = 0;
 const packedSkinIds = [];
-function tryPackSkinBundle(skin) {
+async function tryPackSkinBundle(skin) {
   if (!skin?.model) return false;
   const rels = [skin.model, skin.animation?.model].filter((r) => typeof r === 'string' && !addedPublicAssets.has(r.replace(/^\/+/, '')));
   if (!rels.length) return true;
@@ -377,56 +693,43 @@ function tryPackSkinBundle(skin) {
   let sum = 0;
   for (const relPath of rels) {
     const clean = relPath.replace(/^\/+/, '');
-    const full = path.join(PUBLIC, clean);
-    if (!fs.existsSync(full)) return false;
-    const rawSize = fs.statSync(full).size;
-    const useGz = clean.endsWith('.glb') && rawSize > 80_000;
-    const gzPath = path.join(DIST, clean + '.gz');
-    const buf = useGz
-      ? (fs.existsSync(gzPath) ? fs.readFileSync(gzPath) : zlib.gzipSync(fs.readFileSync(full), { level: 9 }))
-      : fs.readFileSync(full);
-    staged.push({ clean, useGz, buf });
-    sum += buf.length;
+    const prep = await prepareOptimizedAsset(clean, true);
+    if (!prep) return false;
+    staged.push(prep);
+    sum += prep.wireBuf.length;
   }
   if (toyBytes + sum + skinBudgetReserve > toyLimitBytes) return false;
-  for (const item of staged) {
-    addedPublicAssets.add(item.clean);
-    if (item.useGz) {
-      writeToyBuffer(item.clean + '.gz', item.buf);
-      bundledGzAssets.push(item.clean);
+  for (const prep of staged) {
+    addedPublicAssets.add(prep.clean);
+    if (prep.modified) {
+      bundledAssetMeta[prep.clean] = [prep.decodedBytes, prep.decodedSha256];
+    }
+    if (prep.compressed && prep.useZstd) {
+      writeToyBuffer(prep.clean + '.zst.glb', prep.wireBuf);
+      bundledZstAssets.push(prep.clean);
+    } else if (prep.compressed) {
+      writeToyBuffer(prep.clean + '.gz', prep.wireBuf);
+      bundledGzAssets.push(prep.clean);
     } else {
-      writeToyBuffer(item.clean, item.buf);
-      bundledAssets.push(item.clean);
+      writeToyBuffer(prep.clean, prep.wireBuf);
+      bundledAssets.push(prep.clean);
     }
   }
   return true;
 }
 for (const skin of candidateSkins) {
-  if (tryPackSkinBundle(skin)) {
+  if (await tryPackSkinBundle(skin)) {
     packedStarterWeapons++;
     packedSkinIds.push(skin.id);
   }
 }
-// Layer 5d: Soak up final sub-1 MB headroom with tiny high-hit optional weapon viewmodel animations (~0.10-0.16 MB each)
-const HOT_OPTIONAL_VIEWMODELS = [
-  'assets/viewmodel/optional/aug.glb',
-  'assets/viewmodel/optional/p90.glb',
-  'assets/viewmodel/optional/famas.glb',
-  'assets/viewmodel/optional/g3sg1.glb',
-  'assets/viewmodel/optional/cz75a.glb',
-  'assets/viewmodel/optional/revolver.glb',
-  'assets/viewmodel/optional/hkp2000.glb',
-  'assets/viewmodel/optional/ump45.glb',
-  'assets/viewmodel/optional/mp5sd.glb',
-];
+// Layer 5d: Soak up remaining sub-MB headroom with optional weapon viewmodel animations
 let packedOptionalViewmodels = 0;
 for (const rel of HOT_OPTIONAL_VIEWMODELS) {
-  const full = path.join(PUBLIC, rel);
-  if (!fs.existsSync(full)) continue;
-  const gzPath = path.join(DIST, rel + '.gz');
-  const buf = fs.existsSync(gzPath) ? fs.readFileSync(gzPath) : zlib.gzipSync(fs.readFileSync(full), { level: 9 });
-  if (toyBytes + buf.length + skinBudgetReserve <= toyLimitBytes) {
-    if (addPublicAssetToToy(rel, { allowGz: true, checkBudget: true })) packedOptionalViewmodels++;
+  const prep = await prepareOptimizedAsset(rel, true);
+  if (!prep) continue;
+  if (toyBytes + prep.wireBuf.length + skinBudgetReserve <= toyLimitBytes) {
+    if (await addPublicAssetToToy(rel, { allowGz: true, checkBudget: true })) packedOptionalViewmodels++;
   }
 }
 breakdown.starterWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
@@ -434,11 +737,11 @@ breakdown.starterWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 // Layer 6: Pack cold overflow maps if any budget remains under toyLimitBytes (otherwise seamlessly streamed from CDN).
 if (toyMapsMode !== 'none') {
   layerStart = toyBytes;
-  for (const mapId of OVERFLOW_MAPS) tryPackMapToToy(mapId);
+  for (const mapId of OVERFLOW_MAPS) await tryPackMapToToy(mapId);
   breakdown.overflowMapsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 }
 
-// Emit runtime-config.js at the Toy package root
+// Emit contenthashed runtime-config-<hash>.js and finalize index.html + play.html
 const runtimeConfig = {
   gameServerOrigin: primaryGameOrigin,
   gameServerOrigins: gameOrigins,
@@ -446,22 +749,34 @@ const runtimeConfig = {
   mapBaseURL: `${cdnBase}/maps/`,
   bundledAssets: [...new Set(bundledAssets)].sort(),
   bundledGzAssets: [...new Set(bundledGzAssets)].sort(),
+  bundledZstAssets: [...new Set(bundledZstAssets)].sort(),
+  bundledAssetMeta,
   bundledMaps,
-  bundledMapsGz: true,
-  bundledMapsBinExt: '.glb',
+  bundledMapsGz: !useZstd,
+  bundledMapsZst: useZstd,
+  bundledMapsBinExt: useZstd ? '' : '.glb',
   staticPlayPath: './play.html',
   staticLobbyPath: './index.html',
+  offlineMapsPath: './' + hashedOfflineMaps,
+  catalogPath: './' + hashedCatalog,
+  assetManifestName: path.posix.basename(hashedAssetManifest),
+  assetManifestMobileName: path.posix.basename(hashedAssetManifestMobile),
 };
 const runtimeJs = [
   '// Auto-generated by scripts/build-toy-and-cdn.mjs',
-  '// Before uploading to Bilibili Toy, replace gameServerOrigin & assetBaseURL/mapBaseURL with your HTTPS domains.',
-  'globalThis.__CS2_STATIC_RUNTIME__ = ' + JSON.stringify(runtimeConfig, null, 2) + ';',
+  'globalThis.__CS2_STATIC_RUNTIME__=' + JSON.stringify(runtimeConfig) + ';',
   '',
 ].join('\n');
-writeToyBuffer('runtime-config.js', Buffer.from(runtimeJs, 'utf8'));
+const hashedRuntimeConfig = writeHashedToyBuffer('runtime-config.js', Buffer.from(runtimeJs, 'utf8'));
+hashedShellMap['runtime-config.js'] = hashedRuntimeConfig;
 
-if (toyBytes > 128 * 1024 * 1024) {
-  throw new Error(`Toy package exceeded 128 MiB cap: ${(toyBytes / (1024 * 1024)).toFixed(2)} MiB`);
+lobbyHtml = lobbyHtml.replaceAll('__RUNTIME_CONFIG_SRC__', './' + hashedRuntimeConfig);
+playHtml = playHtml.replaceAll('__RUNTIME_CONFIG_SRC__', './' + hashedRuntimeConfig);
+writeToyBuffer('index.html', Buffer.from(lobbyHtml, 'utf8'));
+writeToyBuffer('play.html', Buffer.from(playHtml, 'utf8'));
+
+if (toyBytes > 146_800_640) {
+  throw new Error(`Toy package exceeded 140 MB elevated cap: ${(toyBytes / (1024 * 1024)).toFixed(2)} MiB`);
 }
 
 // =========================================================================
@@ -476,6 +791,7 @@ function copyCdnFile(src, relPath) {
   cdnBytes += fs.statSync(dst).size;
   cdnFiles++;
 }
+copyCdnFile(noticeFile, 'NOTICE.txt');
 function copyTreeToCdn(srcDir, relPrefix, filter = null) {
   if (!fs.existsSync(srcDir)) return;
   for (const e of fs.readdirSync(srcDir, { withFileTypes: true })) {
@@ -506,35 +822,32 @@ for (const mapId of MAP_PRIORITY) {
   }
 }
 
-const uploadGuide = `# CS2-Web 零服务器流量部署清单（Toy 128MB 静态包 + 外部 CDN + 纯逻辑服）
+const uploadGuide = `# 随时随地CS · 静态资源交付清单
 
-## 1. B站 Toy 上传目录：\`artifacts/deploy/toy-package/\`
-- 当前体积：**${(toyBytes / (1024 * 1024)).toFixed(2)} MiB**（${(toyBytes / 1e6).toFixed(2)} MB，严格低于 128 MB 上限）
-- 已内置地图（${bundledMaps.length}/9 张）：\`${bundledMaps.join(', ') || '无（全部走 CDN）'}\`
-- 已内置默认/核心武器模型（.glb.gz）：${packedStarterWeapons} 把
-- 上传前只需修改根目录 \`runtime-config.js\` 的前 3 行：
-  - \`gameServerOrigin\`: 你的游戏逻辑服 HTTPS 域名（如 \`https://ws.你的域名\`）
-  - \`assetBaseURL\`: 你的 CDN 域名 + \`/assets/\`（如 \`https://cdn.你的域名/assets/\`）
-  - \`mapBaseURL\`: 你的 CDN 域名 + \`/maps/\`（如 \`https://cdn.你的域名/maps/\`）
+## Toy 前端
 
-## 2. CDN 对象存储上传目录：\`artifacts/deploy/cdn-bundle/\`
-- 当前体积：**${(cdnBytes / 1e6).toFixed(2)} MB**（${cdnFiles} 个文件，含全量皮肤库、额外探员、音乐盒、原版贴图 Dust2 及全部 9 图备份）
-- 推荐对象存储 + CDN（详见下方）：
-  - **已备案域名**：腾讯云 COS + 腾讯云 EdgeOne/CDN 或 阿里云 OSS + CDN
-  - **未备案域名**：Cloudflare R2（0 流量费、10 GB 免费）+ 自定义域名
-- 必配响应头：
-  - **CORS**：允许 \`GET, HEAD\`，Origin 允许 \`*\`（或你的 Toy 域名与主站域名），暴露 \`Content-Length, ETag, Content-Encoding\`
-  - **Cache-Control**：静态资源开启长期缓存（\`public, max-age=31536000, immutable\`），CDN 开启自动 Brotli / Gzip 压缩
+| 项目 | 本次构建 |
+| --- | --- |
+| 上传目录 | \`artifacts/deploy/toy-package/\` |
+| 实际大小 | ${toyBytes} 字节（${(toyBytes / 1e6).toFixed(2)} MB，${(toyBytes / (1024 * 1024)).toFixed(2)} MiB） |
+| 可选资源预算 | ${toyLimitMB} MB（十进制） |
+| 内置地图 | ${bundledMaps.length} 张，${bundledMaps.join(', ') || '全部从 CDN 加载'} |
+| 内置核心模型 | ${packedStarterWeapons} 个 |
+| 运行配置 | \`${hashedRuntimeConfig}\` |
 
-## 3. 游戏逻辑服（零静态资源流量）
-在服务器环境变量启用纯逻辑模式：
-\`\`\`bash
-PERF_DISABLE_LOCAL_ASSETS=1
-PERF_LOGIC_GATEWAY_ONLY=1
-PERF_ALLOWED_ORIGINS=*
-PERF_ASSET_BASE_URL=https://cdn.你的域名/assets/
-PERF_MAP_BASE_URL=https://cdn.你的域名/maps/
-\`\`\`
+上传前核对作品可用额度和本次实际大小。游戏入口由 \`--game-origin\` 和可选的 \`--game-origins\` 指定，静态资源地址由 \`--cdn-base\` 指定。若配置仍指向示例域名，请替换构建参数后重新打包。手动更改带哈希的文件会使文件名与内容不一致。
+
+## CDN 资源
+
+\`artifacts/deploy/cdn-bundle/\` 中的资源共 ${cdnFiles} 个文件，大小为 ${(cdnBytes / 1e6).toFixed(2)} MB，统计不含本清单。
+
+- 确认 \`/assets/\` 和 \`/maps/\` 均可从预览页加载，允许所需来源的跨域读取。
+- 检查 \`GET\`、\`HEAD\` 及内容编码。只对带内容版本的路径设置长期不可变缓存。
+- 使用预览包分别验证内置地图和按需下载的资源，再检查在线建房与本地人机练习。
+
+## 对局网关
+
+使用独立 CDN 时，核对 \`PERF_ASSET_BASE_URL\` 和 \`PERF_MAP_BASE_URL\` 与前端构建配置是否一致。确认资源可用后，再按部署方案检查 \`PERF_DISABLE_LOCAL_ASSETS\`、\`PERF_LOGIC_GATEWAY_ONLY\` 和 \`PERF_ALLOWED_ORIGINS\`。
 `;
 fs.writeFileSync(path.join(CDN_OUT, 'UPLOAD-GUIDE.md'), uploadGuide, 'utf8');
 
@@ -552,6 +865,11 @@ console.log(JSON.stringify({
     packedSkinIds,
     bundledAssetsCount: bundledAssets.length,
     bundledGzAssetsCount: bundledGzAssets.length,
+    bundledZstAssetsCount: bundledZstAssets.length,
+    bundledOptMetaCount: Object.keys(bundledAssetMeta).length,
+    packedHotAgents,
+    packedMusicFiles,
+    hashedShellFiles: hashedShellMap,
     breakdownMB: breakdown,
   },
   cdnBundle: {

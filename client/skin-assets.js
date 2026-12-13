@@ -26,7 +26,7 @@ export function isSkinLocallyBundled(id){
   if(!skin)return false;
   const rt=getStaticRuntime();
   if(!rt)return false;
-  const has=p=>rt.bundledAssetSet.has(p)||rt.bundledGzAssetSet.has(p);
+  const has=p=>rt.bundledAssetSet.has(p)||rt.bundledGzAssetSet.has(p)||rt.bundledZstAssetSet.has(p);
   return has(skin.model)&&(!skin.animation||has(skin.animation.model));
 }
 export function fallbackSkinCandidates(id,weaponId=null){
@@ -141,7 +141,10 @@ export function releaseRoomHands(){
   for(const id of roomHands)releaseSkin(id);
   roomHands.clear();
 }
-export async function skinSaved(skin){return await isAssetSaved(skin.sha256,skin.bytes)&&(!skin.animation||await isAssetSaved(skin.animation.sha256,skin.animation.bytes));}
+export async function skinSaved(skin){
+  if(isSkinLocallyBundled(skin.id))return true;
+  return await isAssetSaved(skin.sha256,skin.bytes,skin.model)&&(!skin.animation||await isAssetSaved(skin.animation.sha256,skin.animation.bytes,skin.animation.model));
+}
 export async function downloadSkin(skin,options={}){
   for(const item of [skin,...(skin.animation?[skin.animation]:[])])await fetchCachedAsset(new URL(item.model,document.baseURI),{...options,sha256:item.sha256,bytes:item.bytes});
   return skinSaved(skin);

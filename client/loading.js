@@ -4,11 +4,41 @@ import {assetManifestName} from './device-profile.js';
 import { DefaultLoadingManager } from 'three';
 import {clientAssetManifest} from './private-game-config.js';
 import {fetchAssetDownload,getDownloadOrigin,initDownloadOrigin} from './download-origin.js';
-import {publicPoolAssetCacheBase} from '../shared/public-map-paths.js';
-import {getStaticRuntime} from '../shared/static-runtime.js';
+import {publicPoolAssetCacheBase,toyAppRootPathname} from '../shared/public-map-paths.js';
+import {getStaticRuntime,getBundledAssetMeta} from '../shared/static-runtime.js';
 import {sha256Hex} from '../shared/sha256.js';
-const blobs=new Map(),inflight=new Map();let manifestMemory=null,manifestChecked=false,persistRequested=false;
+const blobs=new Map(),inflight=new Map(),recentAccess=new Map(),rawManifestIndex=new Map();
+let manifestMemory=null,manifestChecked=false,persistRequested=false,orphanPruneStarted=false,budgetTrimRunning=false;
 const MAPS_CACHE_NAME='dust2-maps-v1';
+const CACHE_SOFT_CAP_BYTES=260*1024*1024; // 260 MiB soft budget before proactive LRU trim
+const MAX_CONCURRENT_NET_DOWNLOADS=3;
+const CACHE_READ_WORKERS=8;
+let activeNetDownloads=0;
+const netWaitQueue=[];
+function acquireNetSlot(signal){
+  check(signal);
+  if(activeNetDownloads<MAX_CONCURRENT_NET_DOWNLOADS){activeNetDownloads++;return Promise.resolve();}
+  return new Promise((resolve,reject)=>{
+    const entry={resolve,reject,signal};
+    const onAbort=()=>{
+      const idx=netWaitQueue.indexOf(entry);
+      if(idx>=0)netWaitQueue.splice(idx,1);
+      reject(signal.reason||new DOMException('已取消','AbortError'));
+    };
+    entry.onAbort=onAbort;
+    signal?.addEventListener('abort',onAbort,{once:true});
+    netWaitQueue.push(entry);
+  });
+}
+function releaseNetSlot(){
+  while(netWaitQueue.length){
+    const next=netWaitQueue.shift();
+    if(next.onAbort)next.signal?.removeEventListener?.('abort',next.onAbort);
+    next.resolve();
+    return;
+  }
+  activeNetDownloads=Math.max(0,activeNetDownloads-1);
+}
 function requestPersistentStorage(){
   if(persistRequested)return;
   persistRequested=true;
@@ -19,12 +49,109 @@ const canonical=value=>{const u=absolute(value);return u.origin+u.pathname;};
 const cacheBase=()=>publicPoolAssetCacheBase(document.baseURI,{installed:bundled||!!globalThis.__DUST2_PORTABLE__});
 const cacheNames=()=>({assets:`dust2-assets-v1:${cacheBase().pathname}`,meta:`dust2-meta-v1:${cacheBase().pathname}`});
 const privateMapCacheName=()=>globalThis.__DUST2_PRIVATE_MAP__?.renderUrl?'dust2-private-transport-v1:'+new URL('../../',globalThis.__DUST2_PRIVATE_MAP__.renderUrl).pathname:null;
+const normalizedAssetURL=value=>{
+  const u=absolute(value);u.hash='';
+  const b=base(),cb=cacheBase();
+  if(cb.href!==b.href&&u.origin===b.origin&&u.pathname.startsWith(b.pathname)){
+    const mapped=new URL(u.pathname.slice(b.pathname.length),cb);
+    mapped.search=u.search;
+    return mapped;
+  }
+  return u;
+};
 const hashKey=hash=>new URL(`__asset_cache__/sha256/${hash}`,cacheBase()).href;
-const indexKey=url=>new URL(`__asset_cache__/url/${encodeURIComponent(absolute(url).href)}`,base()).href;
+const indexKey=url=>new URL(`__asset_cache__/url/${encodeURIComponent(normalizedAssetURL(url).href)}`,cacheBase()).href;
 const manifestURL=()=>new URL('assets/'+assetManifestName(),base()).href;
+const manifestCacheKey=()=>normalizedAssetURL(manifestURL()).href;
 const check=signal=>{if(signal?.aborted)throw signal.reason||new DOMException('已取消','AbortError');};
 const digest=data=>sha256Hex(data);
 const changed=()=>{if(typeof window!=='undefined'&&typeof CustomEvent!=='undefined')window.dispatchEvent(new CustomEvent('dust2-cache-change'));};
+async function pruneOrphanedToyCaches(){
+  if(orphanPruneStarted||!globalThis.caches?.keys)return;
+  orphanPruneStarted=true;
+  try{
+    const toyRoot=toyAppRootPathname(base().pathname);
+    if(!toyRoot||cacheBase().pathname!==toyRoot)return;
+    const active=cacheNames();
+    const allNames=await globalThis.caches.keys();
+    const stale=allNames.filter(name=>{
+      if(name===active.assets||name===active.meta)return false;
+      for(const prefix of ['dust2-assets-v1:','dust2-meta-v1:']){
+        if(name.startsWith(prefix+toyRoot)&&name.length>(prefix+toyRoot).length)return true;
+      }
+      return false;
+    });
+    if(stale.length)await Promise.all(stale.map(name=>globalThis.caches.delete(name).catch(()=>false)));
+  }catch{}
+}
+async function evictLruEntries(targetFreeBytes,protectKeys=new Set(),{includeBase=false}={}){
+  if(!globalThis.caches)return 0;
+  let freed=0;
+  const active=cacheNames();
+  const candidates=[];
+  const collect=async(storeName,tierBias)=>{
+    try{
+      const store=await globalThis.caches.open(storeName);
+      if(!store?.keys||!store?.delete)return;
+      const keys=await store.keys();
+      for(const req of keys){
+        const url=typeof req==='string'?req:req.url;
+        if(protectKeys.has(url))continue;
+        const res=await store.match(req).catch(()=>null);
+        if(!res)continue;
+        const bytes=Number(res.headers.get('x-dust2-bytes')||res.headers.get('content-length'))||0;
+        const headerTime=Number(res.headers.get('x-dust2-atime'))||0;
+        const atime=Math.max(headerTime,recentAccess.get(url)||0);
+        const tier=res.headers.get('x-dust2-tier')||(tierBias==='map'?'map':'optional');
+        if(tier==='base'&&!includeBase)continue;
+        // Evict optional skins/textured assets & old maps first; protect core base assets unless explicitly allowed.
+        const priority=tier==='base'?2:(tier==='map'?1:0);
+        candidates.push({store,req,url,bytes,atime,priority});
+      }
+    }catch{}
+  };
+  await collect(active.assets,'asset');
+  await collect(MAPS_CACHE_NAME,'map');
+  candidates.sort((a,b)=>(a.priority-b.priority)||(a.atime-b.atime)||(b.bytes-a.bytes));
+  for(const item of candidates){
+    if(freed>=targetFreeBytes)break;
+    try{
+      const deleted=await item.store.delete(item.req);
+      if(deleted){
+        freed+=Math.max(item.bytes,1024);
+        recentAccess.delete(item.url);
+      }
+    }catch{}
+  }
+  return freed;
+}
+async function enforceCacheBudget(protectKeys=new Set()){
+  if(budgetTrimRunning||!globalThis.caches)return;
+  budgetTrimRunning=true;
+  try{
+    let cap=CACHE_SOFT_CAP_BYTES;
+    try{
+      const est=await globalThis.navigator?.storage?.estimate?.();
+      if(est?.quota&&Number.isFinite(est.quota)&&est.quota>0){
+        cap=Math.min(cap,Math.max(64*1024*1024,Math.floor(est.quota*0.65)));
+      }
+    }catch{}
+    const active=cacheNames();
+    let totalBytes=0;
+    for(const name of [active.assets,MAPS_CACHE_NAME]){
+      try{
+        const store=await globalThis.caches.open(name);
+        for(const req of await store.keys()){
+          const res=await store.match(req).catch(()=>null);
+          totalBytes+=Number(res?.headers.get('x-dust2-bytes')||res?.headers.get('content-length'))||0;
+        }
+      }catch{}
+    }
+    if(totalBytes>cap){
+      await evictLruEntries(totalBytes-Math.floor(cap*0.8),protectKeys);
+    }
+  }catch{}finally{budgetTrimRunning=false;}
+}
 async function ensureDownloadOrigin(signal){
   check(signal);const configured=getDownloadOrigin();if(configured)return configured;
   const render=globalThis.__DUST2_PRIVATE_MAP__?.renderUrl;
@@ -32,17 +159,41 @@ async function ensureDownloadOrigin(signal){
   const configURL=render?new URL('../../../download-config.json',render):new URL(installed?'/download-config.json':'download-config.json',base());
   return initDownloadOrigin({configURL,pageURL:document.baseURI,signal});
 }
-async function stores(){try{if(!globalThis.caches)return null;const n=cacheNames();return{assets:await caches.open(n.assets),meta:await caches.open(n.meta)};}catch{return null;}}
+async function stores(){try{if(!globalThis.caches)return null;const n=cacheNames();const result={assets:await caches.open(n.assets),meta:await caches.open(n.meta)};void pruneOrphanedToyCaches();return result;}catch{return null;}}
 export function assetURL(value){return blobs.get(canonical(value))||value;}
 export function releaseDownloads(){for(const b of blobs.values())URL.revokeObjectURL(b);blobs.clear();}
 export function useDownloadedAssets(manager=DefaultLoadingManager){manager.setURLModifier(assetURL);}
-export async function isAssetSaved(sha256,bytes){if(bundled&&(await bundledManifest()).files.some(f=>f.sha256===sha256&&f.bytes===bytes))return true;const cache=await stores();if(!cache||!sha256)return false;const hit=await cache.assets.match(hashKey(sha256));return !!hit&&Number(hit.headers.get('x-dust2-bytes'))===bytes;}
+export async function isAssetSaved(sha256,bytes,assetPath=null){
+  const rel=typeof assetPath==='string'?assetPath.replace(/^\/+/,''):'';
+  const opt=rel?getBundledAssetMeta(rel):null;
+  const expectedSha=(opt?.sha256||sha256||'').toLowerCase();
+  const expectedBytes=opt?opt.bytes:bytes;
+  if(bundled&&(await bundledManifest()).files.some(f=>f.sha256===sha256&&f.bytes===bytes))return true;
+  const cache=await stores();
+  if(!cache||!expectedSha)return false;
+  const hit=await cache.assets.match(hashKey(expectedSha));
+  if(hit&&Number(hit.headers.get('x-dust2-bytes'))===expectedBytes)return true;
+  if(opt&&sha256&&sha256.toLowerCase()!==expectedSha){
+    const origHit=await cache.assets.match(hashKey(sha256.toLowerCase()));
+    if(origHit&&Number(origHit.headers.get('x-dust2-bytes'))===bytes)return true;
+  }
+  return false;
+}
 
 // Inventory badges scan keys once. Open responses only for catalog hashes
 // actually present, using the same byte-count check as individual equips.
 export async function savedCatalogAssets(resources, signal){
   const expected=new Map(resources.map(item=>[item.sha256,item.bytes]));
   const saved=new Set();
+  const rt=getStaticRuntime();
+  if(rt){
+    for(const item of resources){
+      const rel=typeof item?.model==='string'?item.model.replace(/^\/+/,''):(typeof item?.path==='string'?item.path.replace(/^\/+/,''):'');
+      if(rel&&(rt.bundledAssetSet.has(rel)||rt.bundledGzAssetSet.has(rel)||rt.bundledZstAssetSet.has(rel))){
+        saved.add(item.sha256);
+      }
+    }
+  }
   if(bundled){
     for(const file of (await bundledManifest()).files)
       if(expected.get(file.sha256)===file.bytes)saved.add(file.sha256);
@@ -120,8 +271,15 @@ export async function fetchCachedAsset(value,options={}){
   const settings={...options};
   if(!settings.sha256){
     const manifest=manifestChecked?manifestMemory:await loadManifest({signal:settings.signal}).catch(error=>{check(settings.signal);return null;});
-    const file=manifest?.files.find(f=>canonical(f.path)===canonical(value));
+    const file=manifest?.files.find(f=>canonical(f.path)===canonical(value))||rawManifestIndex.get(normalizedAssetURL(value).pathname);
     if(file){settings.sha256=file.sha256;settings.bytes??=file.bytes;}
+  }
+  {
+    const u=absolute(value),prefix=new URL('assets/',base());
+    if(u.origin===base().origin&&u.pathname.startsWith(prefix.pathname)){
+      const optMeta=getBundledAssetMeta('assets/'+u.pathname.slice(prefix.pathname.length));
+      if(optMeta){settings.bytes=optMeta.bytes;settings.sha256=optMeta.sha256;}
+    }
   }
   const key=canonical(value),existing=inflight.get(key);
   if(existing){
@@ -135,15 +293,16 @@ export async function fetchCachedAsset(value,options={}){
   const promise=readCachedAsset(value,settings);inflight.set(key,promise);
   try{return(await promise).clone();}finally{if(inflight.get(key)===promise)inflight.delete(key);}
 }
-async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs}={}){
+async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,tier='optional'}={}){
   check(signal);const url=absolute(value);url.hash='';
   if(sha256&&!/^[a-f\d]{64}$/i.test(sha256))throw new Error('无效的资源 SHA-256');
   sha256=sha256?.toLowerCase();if(sha256)url.searchParams.set('v',sha256.slice(0,12));
   const cache=await stores();let expected=sha256;
   if(!expected&&cache){const hit=await cache.meta.match(indexKey(url));if(hit)expected=(await hit.json()).sha256;}
-  if(expected&&cache){const hit=await cache.assets.match(hashKey(expected)),length=Number(hit?.headers.get('x-dust2-bytes'));
-    if(hit&&(!Number.isFinite(bytes)||length===bytes)){check(signal);onProgress?.({loaded:length,total:length,fromCache:true,cached:true});return hit;}}
+  if(expected&&cache){const assetKey=hashKey(expected),hit=await cache.assets.match(assetKey),length=Number(hit?.headers.get('x-dust2-bytes'));
+    if(hit&&(!Number.isFinite(bytes)||length===bytes)){recentAccess.set(assetKey,Date.now());check(signal);onProgress?.({loaded:length,total:length,fromCache:true,cached:true});return hit;}}
   await ensureDownloadOrigin(signal);
+  await acquireNetSlot(signal);
   const timed=createTimedSignal(signal,timeoutMs);
   const activeSignal=timed.signal;
   try{
@@ -156,13 +315,41 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs}=
       else{const value=new Uint8Array(await response.arrayBuffer());timed.reset();chunks.push(value);received=value.byteLength;}}
     catch(error){await reader?.cancel(error).catch(()=>{});throw error;}
     check(activeSignal);if(Number.isFinite(bytes)&&received!==bytes)throw new Error(`资源不完整：${url.pathname.split('/').pop()}，请重试`);
-    const blob=new Blob(chunks,{type:response.headers.get('content-type')||'application/octet-stream'}),actual=await digest(await blob.arrayBuffer());
+    const rawBlob=new Blob(chunks);
+    const rawBuf=await rawBlob.arrayBuffer();
+    const head=new Uint8Array(rawBuf,0,Math.min(12,rawBuf.byteLength));
+    const isMp4Audio=head.length>=8&&head[4]===0x66&&head[5]===0x74&&head[6]===0x79&&head[7]===0x70;
+    const contentType=isMp4Audio?'audio/mp4':(response.headers.get('content-type')||'application/octet-stream');
+    const blob=new Blob([rawBuf],{type:contentType}),actual=await digest(rawBuf);
     check(activeSignal);if(sha256&&actual!==sha256)throw new Error(`资源校验失败：${url.pathname.split('/').pop()}，请重试`);
-    const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('transfer-encoding');headers.set('content-length',String(received));
-    headers.set('x-dust2-sha256',actual);headers.set('x-dust2-bytes',String(received));headers.set('x-dust2-asset-url',url.href);
+    const nowTs=Date.now();
+    const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('transfer-encoding');headers.set('content-length',String(received));if(isMp4Audio)headers.set('content-type','audio/mp4');
+    headers.set('x-dust2-sha256',actual);headers.set('x-dust2-bytes',String(received));headers.set('x-dust2-asset-url',normalizedAssetURL(url).href);
+    headers.set('x-dust2-atime',String(nowTs));headers.set('x-dust2-tier',tier);
     const result=new Response(blob,{status:200,headers});let cached=false;
-    if(cache){try{await cache.assets.put(hashKey(actual),result.clone());await cache.meta.put(indexKey(url),new Response(JSON.stringify({sha256:actual,bytes:received}),{headers:{'content-type':'application/json'}}));cached=true;requestPersistentStorage();changed();}
-      catch(error){console.warn('资源已加载，但浏览器未保存持久缓存：',error.name||error.message);}}
+    if(cache){
+      const assetKey=hashKey(actual),metaKey=indexKey(url);
+      const writePair=async()=>{
+        await cache.assets.put(assetKey,result.clone());
+        await cache.meta.put(metaKey,new Response(JSON.stringify({sha256:actual,bytes:received}),{headers:{'content-type':'application/json'}}));
+      };
+      try{
+        await writePair();
+        cached=true;
+      }catch(error){
+        try{
+          const freed=await evictLruEntries(Math.max(received*2,16*1024*1024),new Set([assetKey]),{includeBase:tier==='base'});
+          if(freed>0){await writePair();cached=true;}
+        }catch{}
+        if(!cached)console.warn('资源已加载，但浏览器未保存持久缓存：',error.name||error.message);
+      }
+      if(cached){
+        recentAccess.set(assetKey,nowTs);
+        requestPersistentStorage();
+        changed();
+        if(received>=256*1024)void enforceCacheBudget(new Set([assetKey]));
+      }
+    }
     check(signal);onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached});return result;
   }catch(error){
     check(signal);
@@ -173,19 +360,30 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs}=
       throw err;
     }
     throw error;
-  }finally{timed.cleanup();}
+  }finally{timed.cleanup();releaseNetSlot();}
+}
+
+function indexRawManifest(manifest){
+  if(!Array.isArray(manifest?.files))return;
+  for(const f of manifest.files){
+    if(typeof f?.path==='string'&&typeof f?.sha256==='string'){
+      rawManifestIndex.set(normalizedAssetURL(f.path).pathname,{sha256:f.sha256.toLowerCase(),bytes:f.bytes});
+    }
+  }
 }
 
 async function loadManifest({signal,refresh=true}={}){
   check(signal);if(!refresh&&manifestMemory)return manifestMemory;const cache=await stores();
-  if(!refresh&&cache){const hit=await cache.meta.match(manifestURL());if(hit){manifestMemory=clientAssetManifest(await hit.json(),!!globalThis.__DUST2_PRIVATE_MAP__);return manifestMemory;}}
+  const mKey=manifestCacheKey();
+  if(!refresh&&cache){const hit=await cache.meta.match(mKey);if(hit){const raw=await hit.json();indexRawManifest(raw);manifestMemory=clientAssetManifest(raw,!!globalThis.__DUST2_PRIVATE_MAP__);return manifestMemory;}}
   try{if(!bundled)await ensureDownloadOrigin(signal);
     const manifestCacheMode=getStaticRuntime()?'force-cache':'no-cache';
     const response=bundled?await fetch(manifestURL(),{cache:'no-cache',signal}):await fetchAssetDownload(manifestURL(),{pageURL:document.baseURI,cache:manifestCacheMode,signal});if(!response.ok)throw new Error(`资源清单加载失败 (${response.status})`);
     const manifest=await response.clone().json();
     if(!Array.isArray(manifest.files)||!manifest.files.every(f=>typeof f.path==='string'&&Number.isSafeInteger(f.bytes)&&f.bytes>=0&&/^[a-f\d]{64}$/i.test(f.sha256)))throw new Error('资源清单格式错误');
-    manifestMemory=clientAssetManifest(manifest,!!globalThis.__DUST2_PRIVATE_MAP__);manifestChecked=true;try{await cache?.meta.put(manifestURL(),response.clone());}catch{}return manifestMemory;
-  }catch(error){check(signal);const hit=await cache?.meta.match(manifestURL());if(hit){manifestMemory=clientAssetManifest(await hit.json(),!!globalThis.__DUST2_PRIVATE_MAP__);manifestChecked=true;return manifestMemory;}throw error;}
+    indexRawManifest(manifest);
+    manifestMemory=clientAssetManifest(manifest,!!globalThis.__DUST2_PRIVATE_MAP__);manifestChecked=true;try{await cache?.meta.put(mKey,response.clone());}catch{}return manifestMemory;
+  }catch(error){check(signal);const hit=await cache?.meta.match(mKey);if(hit){const raw=await hit.json();indexRawManifest(raw);manifestMemory=clientAssetManifest(raw,!!globalThis.__DUST2_PRIVATE_MAP__);manifestChecked=true;return manifestMemory;}throw error;}
 }
 
 async function matchManifest(manifest, flat, signal) {
@@ -199,11 +397,11 @@ async function matchManifest(manifest, flat, signal) {
 async function collectAssets({signal,onProgress,makeBlobs=false,flat=false}={}){
   if(makeBlobs)releaseDownloads();const controller=new AbortController(),parent=signal,abort=()=>controller.abort(parent?.reason);
   parent?.addEventListener('abort',abort,{once:true});if(parent?.aborted)abort();signal=controller.signal;let workers=[];
-  try{const manifest=await matchManifest(await loadManifest({signal}),flat,signal),total=manifest.files.reduce((n,f)=>n+f.bytes,0);
+  try{const manifest=await matchManifest(await loadManifest({signal}),flat,signal),total=manifest.files.reduce((n,f)=>n+(getBundledAssetMeta(f.path)?.bytes??f.bytes),0);
     let next=0,complete=0,bytes=0,lastBytes=0,lastTime=performance.now(),rate=0,cachedFiles=0;
     const tick=current=>{const now=performance.now(),elapsed=(now-lastTime)/1000;if(elapsed>.35){rate=(bytes-lastBytes)/elapsed;lastTime=now;lastBytes=bytes;}onProgress?.({bytes,total,complete,count:manifest.files.length,rate,current,cachedFiles});};tick('准备地图资源');
-    workers=Array.from({length:2},async()=>{while(next<manifest.files.length){check(signal);const file=manifest.files[next++],url=absolute(file.path);url.searchParams.set('v',file.sha256.slice(0,12));let seen=0,fromCache=false;
-      const response=await fetchCachedAsset(url,{sha256:file.sha256,bytes:file.bytes,signal,onProgress:p=>{bytes+=p.loaded-seen;seen=p.loaded;fromCache=p.fromCache;tick(file.group);}});
+    workers=Array.from({length:CACHE_READ_WORKERS},async()=>{while(next<manifest.files.length){check(signal);const file=manifest.files[next++],url=absolute(file.path);url.searchParams.set('v',file.sha256.slice(0,12));let seen=0,fromCache=false;
+      const response=await fetchCachedAsset(url,{sha256:file.sha256,bytes:file.bytes,tier:'base',signal,onProgress:p=>{bytes+=p.loaded-seen;seen=p.loaded;fromCache=p.fromCache;tick(file.group);}});
       if(makeBlobs)blobs.set(canonical(url),URL.createObjectURL(await response.blob()));if(fromCache)cachedFiles++;complete++;tick(file.group);
     }});await Promise.all(workers);if(makeBlobs)useDownloadedAssets();return manifest;
   }catch(error){controller.abort();await Promise.allSettled(workers);if(makeBlobs)releaseDownloads();throw error;}
@@ -224,9 +422,20 @@ export async function saveBaseAssets(options={}){
 }
 export async function getAssetCacheStats(){
   const cache=await stores(),manifest=await loadManifest({refresh:false}).catch(()=>null);
-  const stats={supported:!!cache,bytes:0,count:0,baseBytes:0,baseCount:0,totalBytes:manifest?.files.reduce((n,f)=>n+f.bytes,0)||0,totalCount:manifest?.files.length||0,complete:false,persisted:false,usage:null,quota:null};
+  const stats={supported:!!cache,bytes:0,count:0,baseBytes:0,baseCount:0,totalBytes:manifest?.files.reduce((n,f)=>n+(getBundledAssetMeta(f.path)?.bytes??f.bytes),0)||0,totalCount:manifest?.files.length||0,complete:false,persisted:false,usage:null,quota:null};
   if(cache){for(const key of await cache.assets.keys()){const r=await cache.assets.match(key);stats.bytes+=Number(r?.headers.get('x-dust2-bytes'))||0;stats.count++;}
-    for(const file of manifest?.files||[]){const r=await cache.assets.match(hashKey(file.sha256.toLowerCase()));if(r&&Number(r.headers.get('x-dust2-bytes'))===file.bytes){stats.baseCount++;stats.baseBytes+=file.bytes;}}
+    for(const file of manifest?.files||[]){
+      const opt=getBundledAssetMeta(file.path);
+      const expectedSha=(opt?.sha256||file.sha256).toLowerCase();
+      const expectedBytes=opt?opt.bytes:file.bytes;
+      let r=await cache.assets.match(hashKey(expectedSha));
+      let matchedBytes=r&&Number(r.headers.get('x-dust2-bytes'))===expectedBytes?expectedBytes:0;
+      if(!matchedBytes&&opt&&file.sha256.toLowerCase()!==expectedSha){
+        r=await cache.assets.match(hashKey(file.sha256.toLowerCase()));
+        if(r&&Number(r.headers.get('x-dust2-bytes'))===file.bytes)matchedBytes=file.bytes;
+      }
+      if(matchedBytes){stats.baseCount++;stats.baseBytes+=matchedBytes;}
+    }
     stats.complete=stats.totalCount>0&&stats.baseCount===stats.totalCount;}
   const privateName=privateMapCacheName();stats.privateMapBytes=0;
   for(const mapStore of [privateName,MAPS_CACHE_NAME].filter(Boolean)){
@@ -234,4 +443,4 @@ export async function getAssetCacheStats(){
   }
   try{stats.persisted=await navigator.storage?.persisted?.()||false;const e=await navigator.storage?.estimate?.();stats.usage=e?.usage??null;stats.quota=e?.quota??null;}catch{}return stats;
 }
-export async function clearAssetCache(){const n=cacheNames(),privateName=privateMapCacheName();if(globalThis.caches)await Promise.all([caches.delete(n.assets),caches.delete(n.meta),caches.delete(MAPS_CACHE_NAME),...(privateName?[caches.delete(privateName)]:[])]);manifestMemory=null;manifestChecked=false;changed();return getAssetCacheStats();}
+export async function clearAssetCache(){const n=cacheNames(),privateName=privateMapCacheName();if(globalThis.caches)await Promise.all([caches.delete(n.assets),caches.delete(n.meta),caches.delete(MAPS_CACHE_NAME),...(privateName?[caches.delete(privateName)]:[])]);manifestMemory=null;manifestChecked=false;rawManifestIndex.clear();recentAccess.clear();changed();return getAssetCacheStats();}

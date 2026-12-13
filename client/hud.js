@@ -14,7 +14,7 @@ import {KillCards} from './kill-cards.js';
 import './kill-cards.css';
 import {HudLoadout} from './hud-loadout.js';
 
-const TEAM_COLORS = { CT: '#6f9ce6', T: '#eabe54' };
+const TEAM_COLORS = { CT: '#b6bec8', T: '#e8cfa0' };
 const LOCATION_NAMES = {
   'T SPAWN': 'T 出生点', 'CT SPAWN': 'CT 出生点', A: 'A 包点', B: 'B 包点',
   MID: '中路', 'LONG A': 'A 大道', TUNNELS: 'B 洞', CATWALK: 'A 小道',

@@ -2,7 +2,10 @@ import {Quaternion,Vector3,Euler} from 'three';
 const RAD=Math.PI/180;
 const finite=(n,f,min,max)=>Number.isFinite(Number(n))?Math.max(min,Math.min(max,Number(n))):f;
 export const MOTION_KEY='dust2.motion.v1';
-export function normalizeMotion(v={}){return {mode:['off','scope'].includes(v.mode)?v.mode:'always',horizontal:finite(v.horizontal??1,1,.1,4),vertical:finite(v.vertical??1,1,.1,4),scope:finite(v.scope??1,1,.1,2),invertX:!!v.invertX,invertY:!!v.invertY,assist:['off','low'].includes(v.assist)?v.assist:'standard'};}
+export function normalizeMotion(v={}){
+ v??={};
+ return {mode:['always','scope'].includes(v.mode)?v.mode:'off',horizontal:finite(v.horizontal??1,1,.1,4),vertical:finite(v.vertical??1,1,.1,4),scope:finite(v.scope??1,1,.1,2),invertX:!!v.invertX,invertY:!!v.invertY,assist:['off','low'].includes(v.assist)?v.assist:'standard'};
+}
 export function browserQuaternion(alpha,beta,gamma){return new Quaternion().setFromEuler(new Euler(beta*RAD,gamma*RAD,alpha*RAD,'ZXY')).toArray();}
 export function screenRotation(vector,angle=0){const a=angle*RAD,c=Math.cos(a),s=Math.sin(a);return {yaw:-s*vector.x+c*vector.y,pitch:c*vector.x+s*vector.y};}
 /** Relative local rotations avoid absolute heading jumps and magnetic north. */

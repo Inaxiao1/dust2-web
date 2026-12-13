@@ -1,6 +1,16 @@
 import {mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
-import {ToyIdentity} from './toy-identity.js';
+import {ToyIdentity, seenVideos, videoNoticeKey} from './toy-identity.js';
 import {fetchGameApi} from './origin-failover.js';
+import {
+  REPORT_REASONS,
+  MAX_REPORT_NOTE_LEN,
+  MAX_REPORT_REASONS,
+  readRecentPlayers,
+  readReportedTargets,
+  markTargetReported,
+  formatRelativeEncounterTime,
+  formatCombatSummary,
+} from './recent-players.js';
 
 const ROOM_PASSWORD_KEY = 'cs.room.password.v1';
 const MAIL_CACHE_KEY = 'cs.mail.cache.v1';
@@ -105,7 +115,7 @@ let selected;
 let images = {};
 let stageTiles = [];
 let modalMapCards = [];
-let latestRecommendation = null;
+let recommendationRequest = 0;
 let controlPlaneEnabled = false;
 let activeBackdropLayer = 'A';
 let hasActiveBackdrop = false;
@@ -188,13 +198,66 @@ let latestLobbyMails = (() => {
   }
 })();
 
+let lobbyVideos = [];
+let loadingVideos = false;
+async function refreshVideoNotices() {
+  if (document.hidden || loadingVideos) return;
+  loadingVideos = true;
+  try {
+    const data = await apiJson('/perf/activities.json');
+    if (data.ok && Array.isArray(data.activities)) {
+      lobbyVideos = data.activities;
+      updateProgressionRedDot();
+      window.dispatchEvent(new CustomEvent('cs2-activities-updated', {detail:data.activities}));
+    }
+  } catch {
+    // A temporary outage should not clear an existing notification.
+  } finally {
+    loadingVideos = false;
+  }
+}
+
 function updateProgressionRedDot(progressOverride = null) {
   const dot = $('progRedDot');
-  if (!dot) return;
   const p = progressOverride || readLocalProgressRecord(toyIdentity.uid);
-  const followed = Boolean(p?.social?.followed);
-  const tripled = Boolean(p?.social?.tripled || (p?.social?.liked && p?.social?.coined && p?.social?.favorited));
-  dot.hidden = followed && tripled;
+  if (dot) {
+    const followed = Boolean(p?.social?.followed);
+    const tripled = Boolean(p?.social?.tripled || (p?.social?.liked && p?.social?.coined && p?.social?.favorited));
+    const seen = seenVideos(toyIdentity.uid);
+    const pending = lobbyVideos.filter(t => !p?.claimedVideoIds?.includes(t.bvid));
+    const unread = pending.filter(t => !seen.has(t.bvid)).length;
+    const promo = $('stagePromo');
+    const task = pending.find(t => t.pinned) || pending.find(t => !seen.has(t.bvid)) || pending[0];
+    promo.hidden = !task;
+    if (task) {
+      promo.dataset.bvid = task.bvid;
+      promo.querySelector('strong').textContent = task.title;
+      promo.querySelector('i').hidden = seen.has(task.bvid);
+      const art = promo.querySelector('img');
+      const url = task.preview?.startsWith('assets/') ? assetUrl(task.preview) : task.coverURL;
+      if (url !== art.getAttribute('src')) {
+        art.hidden = !url;
+        art.onerror = () => { art.hidden = true; };
+        if (url) art.src = url;
+        else art.removeAttribute('src');
+      }
+    }
+    dot.hidden = !unread && followed && tripled;
+    dot.classList.toggle('video-notice', unread > 0);
+    dot.textContent = unread ? (unread > 9 ? '9+' : String(unread)) : '';
+    dot.setAttribute('aria-label', unread ? '有 ' + unread + ' 条新活动' : '有未领取福利');
+  }
+  const caseDot = $('caseRedDot');
+  if (caseDot) {
+    const casesMap = p?.economy?.cases;
+    let total = 0;
+    if (casesMap && typeof casesMap === 'object') {
+      for (const qty of Object.values(casesMap)) total += Math.max(0, Math.floor(Number(qty) || 0));
+    }
+    // New accounts with no saved record yet receive 1 starter Pioneer Case on hub init
+    const hasPendingStarter = !p || !(Number(p?.economy?.claimedLevel) >= 1);
+    caseDot.hidden = total <= 0 && !hasPendingStarter;
+  }
 }
 
 function computeMailAttentionCount(mails, progress) {
@@ -308,6 +371,13 @@ window.addEventListener('cs2-progression-synced', (ev) => {
   updateMailRedDot(progress);
   renderHeroAgent(false);
 });
+window.addEventListener('cs2-activities-seen', () => updateProgressionRedDot());
+window.addEventListener('storage', event => {
+  if (event.key === videoNoticeKey(toyIdentity.uid)) updateProgressionRedDot();
+});
+document.addEventListener('visibilitychange', refreshVideoNotices);
+setInterval(refreshVideoNotices, 60000);
+void refreshVideoNotices();
 window.addEventListener('cs2-mail-updated', (ev) => {
   if (Array.isArray(ev?.detail?.mails)) latestLobbyMails = ev.detail.mails;
   updateMailRedDot(null, ev?.detail?.badges || null);
@@ -321,26 +391,33 @@ toyIdentity.init().then((s) => {
   if (s?.inToy && s?.authenticated) void syncLobbyCloudProgression();
 });
 
+let lobbyCloudSyncPromise = null;
 async function syncLobbyCloudProgression() {
-  try {
-    if (!hubLoader) hubLoader = import(new URL(staticUrl('assets/lobby-hub.js'), document.baseURI).href);
-    const mod = await hubLoader;
-    const initProg = mod?.initHubProgression || globalThis.__CS2_LOBBY_HUB__?.initHubProgression;
-    if (typeof initProg === 'function') {
-      const store = await initProg();
-      const updateMeta = () => {
-        const c = store.career;
-        const p = store.progress;
-        lobbyProgressSummary = `Lv.${c.level} · ${p.kills} 杀 · ${p.matches} 局`;
-        renderToyCard();
-        updateProgressionRedDot(p);
-        updateMailRedDot(p);
-        renderHeroAgent(false);
-      };
-      store.addEventListener('change', updateMeta);
-      updateMeta();
+  if (lobbyCloudSyncPromise) return lobbyCloudSyncPromise;
+  lobbyCloudSyncPromise = (async () => {
+    try {
+      if (!hubLoader) hubLoader = import(new URL(staticUrl('assets/lobby-hub.js'), document.baseURI).href);
+      const mod = await hubLoader;
+      const initProg = mod?.initHubProgression || globalThis.__CS2_LOBBY_HUB__?.initHubProgression;
+      if (typeof initProg === 'function') {
+        const store = await initProg();
+        const updateMeta = () => {
+          const c = store.career;
+          const p = store.progress;
+          lobbyProgressSummary = `Lv.${c.level} · ${p.kills} 杀 · ${p.matches} 局`;
+          renderToyCard();
+          updateProgressionRedDot(p);
+          updateMailRedDot(p);
+          renderHeroAgent(false);
+        };
+        store.addEventListener('change', updateMeta);
+        updateMeta();
+      }
+    } catch {
+      lobbyCloudSyncPromise = null;
     }
-  } catch {}
+  })();
+  return lobbyCloudSyncPromise;
 }
 
 /* 2. Equipped Hero Agent Showcase (Synced Live with Agent Warehouse) */
@@ -500,6 +577,7 @@ $('roomPasswordForm')?.addEventListener('submit', async (event) => {
 });
 
 const directory = mountRoomDirectory($('onlineRooms'), {
+  thumbnail: id => imageURL(images[id]?.thumbnail || id + '-thumb.webp'),
   graphics: () => 'performance',
   onJoin: async (event, room) => {
     if (room?.locked) {
@@ -535,6 +613,7 @@ let lastFocusedBeforeModal = null;
 
 function openCustomModal() {
   if (!customModal) return;
+  closeReportModal();
   lastFocusedBeforeModal = document.activeElement;
   customModal.hidden = false;
   $('closeCustomModal')?.focus();
@@ -544,6 +623,386 @@ function closeCustomModal() {
   customModal.hidden = true;
   if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
 }
+
+/* 4b. Recent Match Player Report Modal Controls */
+const MAP_ZH_FALLBACK = {
+  de_dust2: '炙热沙城 II',
+  de_mirage: '荒漠迷城',
+  de_inferno: '炼狱小镇',
+  de_nuke: '核子危机',
+  de_overpass: '死亡游乐园',
+  de_ancient: '远古遗迹',
+  de_anubis: '阿努比斯',
+  de_train: '列车停放站',
+  de_vertigo: '殒命大厦',
+};
+const reportModal = $('reportModal');
+const reportPlayerListEl = $('reportPlayerList');
+const reportEmptyStateEl = $('reportEmptyState');
+const reportRecentCountEl = $('reportRecentCount');
+const reportSearchInput = $('reportSearchInput');
+const reportSelectedCardEl = $('reportSelectedCard');
+const reportReasonGridEl = $('reportReasonGrid');
+const reportReasonCountEl = $('reportReasonCount');
+const reportNoteInput = $('reportNoteInput');
+const reportNoteCountEl = $('reportNoteCount');
+const reportFeedbackEl = $('reportFeedback');
+const reportSubmitBtn = $('reportSubmitBtn');
+
+let reportRecentCache = [];
+let reportReportedMap = {};
+let reportSelectedKey = '';
+let reportSelectedReasons = new Set();
+let reportSubmitting = false;
+
+function mapNameZhFor(mapId) {
+  const fromCatalog = maps.find((m) => m.id === mapId);
+  return fromCatalog?.nameZh || MAP_ZH_FALLBACK[mapId] || mapId || '未知地图';
+}
+
+function setReportFeedback(text, kind = '') {
+  if (!reportFeedbackEl) return;
+  if (!text) {
+    reportFeedbackEl.hidden = true;
+    reportFeedbackEl.textContent = '';
+    reportFeedbackEl.className = 'cs-report-feedback';
+    return;
+  }
+  reportFeedbackEl.textContent = text;
+  reportFeedbackEl.className = 'cs-report-feedback' + (kind ? ` is-${kind}` : '');
+  reportFeedbackEl.hidden = false;
+}
+
+function getSelectedEncounter() {
+  return reportRecentCache.find((e) => e.key === reportSelectedKey) || null;
+}
+
+function syncReportSubmitState() {
+  const target = getSelectedEncounter();
+  const already = target ? Boolean(reportReportedMap[target.key]) : false;
+  if (reportReasonCountEl) reportReasonCountEl.textContent = `已选 ${reportSelectedReasons.size} 项`;
+  if (reportNoteCountEl && reportNoteInput) {
+    reportNoteCountEl.textContent = `${reportNoteInput.value.length} / ${MAX_REPORT_NOTE_LEN}`;
+  }
+  if (!reportSubmitBtn) return;
+  if (reportSubmitting) {
+    reportSubmitBtn.disabled = true;
+    reportSubmitBtn.textContent = '提交中…';
+  } else if (already) {
+    reportSubmitBtn.disabled = true;
+    reportSubmitBtn.textContent = '已举报 ✓';
+  } else {
+    reportSubmitBtn.disabled = !target || reportSelectedReasons.size === 0;
+    reportSubmitBtn.textContent = '提交举报 →';
+  }
+}
+
+function renderReportReasonChips() {
+  if (!reportReasonGridEl) return;
+  const target = getSelectedEncounter();
+  const already = target ? Boolean(reportReportedMap[target.key]) : false;
+  const nodes = REPORT_REASONS.map((r) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cs-report-reason' + (reportSelectedReasons.has(r.id) ? ' active' : '');
+    btn.dataset.reason = r.id;
+    btn.setAttribute('aria-pressed', String(reportSelectedReasons.has(r.id)));
+    btn.disabled = !target || already || reportSubmitting;
+    const title = document.createElement('strong');
+    title.textContent = r.label;
+    const desc = document.createElement('small');
+    desc.textContent = r.desc;
+    btn.append(title, desc);
+    btn.addEventListener('click', () => {
+      if (reportSelectedReasons.has(r.id)) {
+        reportSelectedReasons.delete(r.id);
+      } else if (reportSelectedReasons.size < MAX_REPORT_REASONS) {
+        reportSelectedReasons.add(r.id);
+      }
+      renderReportReasonChips();
+      syncReportSubmitState();
+    });
+    return btn;
+  });
+  reportReasonGridEl.replaceChildren(...nodes);
+}
+
+function renderReportSelectedCard() {
+  if (!reportSelectedCardEl) return;
+  const target = getSelectedEncounter();
+  if (!target) {
+    reportSelectedCardEl.className = 'cs-report-selected is-empty';
+    const hint = document.createElement('span');
+    hint.className = 'cs-report-selected-hint';
+    hint.textContent = '请先选择一名最近遇到的玩家';
+    reportSelectedCardEl.replaceChildren(hint);
+    return;
+  }
+  const stats = formatCombatSummary(target);
+  const already = reportReportedMap[target.key];
+  reportSelectedCardEl.className = 'cs-report-selected';
+  const head = document.createElement('div');
+  head.className = 'cs-report-selected-head';
+  const nm = document.createElement('strong');
+  nm.textContent = target.name;
+  head.append(nm);
+  if (already) {
+    const badge = document.createElement('span');
+    badge.className = 'cs-rp-done';
+    badge.textContent = already.reportId ? `已举报 · ${already.reportId}` : '已举报 ✓';
+    head.append(badge);
+  }
+  const sub = document.createElement('div');
+  sub.className = 'cs-report-selected-sub';
+  const relLabel = target.team && target.myTeam ? (target.team === target.myTeam ? '同队' : '对手') : '';
+  sub.textContent = [
+    relLabel,
+    mapNameZhFor(target.mapId),
+    modeLabels[target.mode] || '对战',
+    `房间 ${target.room}`,
+    `K/D/A ${stats.kills}/${stats.deaths}/${stats.assists}`,
+    `爆头 ${stats.hsPct}%`,
+  ].filter(Boolean).join(' · ');
+  reportSelectedCardEl.replaceChildren(head, sub);
+}
+
+function renderReportPlayerList() {
+  if (!reportPlayerListEl || !reportEmptyStateEl) return;
+  const q = (reportSearchInput?.value || '').trim().toLowerCase();
+  const filtered = reportRecentCache.filter((entry) => {
+    if (!q) return true;
+    const mapZh = mapNameZhFor(entry.mapId).toLowerCase();
+    return entry.name.toLowerCase().includes(q)
+      || entry.room.toLowerCase().includes(q)
+      || entry.mapId.toLowerCase().includes(q)
+      || mapZh.includes(q);
+  });
+  if (reportRecentCountEl) {
+    reportRecentCountEl.textContent = q
+      ? `${filtered.length} / ${reportRecentCache.length} 人`
+      : `${reportRecentCache.length} 人`;
+  }
+  if (filtered.length === 0) {
+    reportPlayerListEl.replaceChildren();
+    reportPlayerListEl.hidden = true;
+    reportEmptyStateEl.hidden = false;
+    const titleEl = reportEmptyStateEl.querySelector('strong');
+    const descEl = reportEmptyStateEl.querySelector('p');
+    if (reportRecentCache.length > 0 && q) {
+      if (titleEl) titleEl.textContent = '没有匹配的玩家记录';
+      if (descEl) descEl.textContent = '请更换关键词，或清空搜索框查看最近 7 天内的全部对局遭遇。';
+    } else {
+      if (titleEl) titleEl.textContent = '暂无可举报的近期对局记录';
+      if (descEl) descEl.textContent = '完成或参与一局在线联机对战后，同局遇到的真人队友和对手会自动记录在这里，方便返回大厅后随时举报异常玩家。';
+    }
+    return;
+  }
+
+  reportEmptyStateEl.hidden = true;
+  reportPlayerListEl.hidden = false;
+  const now = Date.now();
+  const cards = filtered.map((entry) => {
+    const isSelected = entry.key === reportSelectedKey;
+    const reported = Boolean(reportReportedMap[entry.key]);
+    const stats = formatCombatSummary(entry);
+    const isEnemy = entry.team && entry.myTeam && entry.team !== entry.myTeam;
+    const suspect = stats.kills >= 8 && (stats.hsPct >= 75 || stats.kd >= 5);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cs-report-player' + (isSelected ? ' active' : '') + (reported ? ' is-reported' : '');
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', String(isSelected));
+
+    const top = document.createElement('div');
+    top.className = 'cs-rp-top';
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'cs-rp-name-wrap';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'cs-rp-name';
+    nameEl.textContent = entry.name;
+    nameWrap.append(nameEl);
+    if (entry.team && entry.myTeam) {
+      const rel = document.createElement('span');
+      rel.className = 'cs-rp-rel' + (isEnemy ? ' is-enemy' : '');
+      rel.textContent = isEnemy ? '对手' : '同队';
+      nameWrap.append(rel);
+    }
+    top.append(nameWrap);
+    if (reported) {
+      const done = document.createElement('span');
+      done.className = 'cs-rp-done';
+      done.textContent = '已举报 ✓';
+      top.append(done);
+    } else {
+      const timeEl = document.createElement('span');
+      timeEl.className = 'cs-rp-time';
+      timeEl.textContent = formatRelativeEncounterTime(entry.lastSeenAt, now);
+      top.append(timeEl);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'cs-rp-meta';
+    meta.textContent = `${mapNameZhFor(entry.mapId)} · ${modeLabels[entry.mode] || '对战'} · 房间 ${entry.room}`;
+
+    const statsRow = document.createElement('div');
+    statsRow.className = 'cs-rp-stats';
+    const kdaPill = document.createElement('span');
+    kdaPill.className = 'cs-rp-pill';
+    kdaPill.textContent = `K/D/A ${stats.kills}/${stats.deaths}/${stats.assists}`;
+    const kdPill = document.createElement('span');
+    kdPill.className = 'cs-rp-pill' + (suspect && stats.kd >= 5 ? ' is-suspect' : '');
+    kdPill.textContent = `KD ${stats.kd}`;
+    const hsPill = document.createElement('span');
+    hsPill.className = 'cs-rp-pill' + (suspect && stats.hsPct >= 75 ? ' is-suspect' : '');
+    hsPill.textContent = `爆头 ${stats.hsPct}%`;
+    statsRow.append(kdaPill, kdPill, hsPill);
+
+    btn.append(top, meta, statsRow);
+    btn.addEventListener('click', () => {
+      if (reportSubmitting) return;
+      reportSelectedKey = entry.key;
+      reportSelectedReasons = new Set();
+      if (reportNoteInput) reportNoteInput.value = '';
+      setReportFeedback('');
+      renderReportPlayerList();
+      renderReportSelectedCard();
+      renderReportReasonChips();
+      syncReportSubmitState();
+    });
+    return btn;
+  });
+  reportPlayerListEl.replaceChildren(...cards);
+}
+
+function openReportModal() {
+  if (!reportModal) return;
+  closeCustomModal();
+  closeRoomPasswordModal();
+  lastFocusedBeforeModal = document.activeElement;
+  reportRecentCache = readRecentPlayers();
+  reportReportedMap = readReportedTargets();
+  const firstUnreported = reportRecentCache.find((e) => !reportReportedMap[e.key]);
+  reportSelectedKey = firstUnreported?.key || reportRecentCache[0]?.key || '';
+  reportSelectedReasons = new Set();
+  if (reportSearchInput) reportSearchInput.value = '';
+  if (reportNoteInput) reportNoteInput.value = '';
+  setReportFeedback('');
+  renderReportPlayerList();
+  renderReportSelectedCard();
+  renderReportReasonChips();
+  syncReportSubmitState();
+  reportModal.hidden = false;
+  $('closeReportModal')?.focus();
+}
+
+function closeReportModal() {
+  if (!reportModal || reportModal.hidden) return;
+  reportModal.hidden = true;
+  if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
+}
+
+async function submitPlayerReport() {
+  const target = getSelectedEncounter();
+  if (!target || reportSelectedReasons.size === 0 || reportSubmitting) return;
+  reportSubmitting = true;
+  setReportFeedback('');
+  renderReportReasonChips();
+  syncReportSubmitState();
+
+  const stats = formatCombatSummary(target);
+  const identityToken = await toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
+  const payload = {
+    reporterUid: toyIdentity.uid || '',
+    reporterName: toyIdentity.playerName || '',
+    ...(identityToken ? { identityToken } : {}),
+    targetPlayerId: target.playerId,
+    targetName: target.name,
+    room: target.room,
+    mapId: target.mapId,
+    mode: target.mode,
+    reasons: [...reportSelectedReasons],
+    note: (reportNoteInput?.value || '').trim().slice(0, MAX_REPORT_NOTE_LEN),
+    stats: {
+      kills: stats.kills,
+      deaths: stats.deaths,
+      assists: stats.assists,
+      headshots: stats.headshots,
+    },
+  };
+
+  try {
+    let response = null;
+    if (target.nodeOrigin) {
+      try {
+        response = await fetch(target.nodeOrigin + '/perf/api/reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        response = null;
+      }
+    }
+    if (!response || response.status >= 500) {
+      const res = await fetchGameApi('/perf/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        timeoutMs: 5000,
+      });
+      response = res.response;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data.ok) {
+      reportReportedMap = markTargetReported(target.key, data.reportId || '');
+      reportSelectedReasons = new Set();
+      if (reportNoteInput) reportNoteInput.value = '';
+      setReportFeedback(
+        `举报已受理（编号 ${data.reportId || '已登记'}）。系统已关联该局战绩与服务端反作弊数据进行核查，感谢维护公平竞技！`,
+        'success',
+      );
+      renderReportPlayerList();
+      renderReportSelectedCard();
+    } else if (response.status === 409 || data.code === 'ALREADY_REPORTED') {
+      reportReportedMap = markTargetReported(target.key, data.reportId || '');
+      setReportFeedback(data.message || '你近期已经举报过该玩家，系统已受理无需重复提交。', 'warn');
+      renderReportPlayerList();
+      renderReportSelectedCard();
+    } else {
+      setReportFeedback(data.message || '提交失败，请稍后重试。', 'error');
+    }
+  } catch {
+    setReportFeedback('网络连接失败，请稍后重试。', 'error');
+  } finally {
+    reportSubmitting = false;
+    renderReportReasonChips();
+    syncReportSubmitState();
+  }
+}
+
+$('reportNavBtn')?.addEventListener('click', () => {
+  globalThis.__CS2_LOBBY_HUB__?.closeHub();
+  openReportModal();
+});
+$('closeReportModal')?.addEventListener('click', closeReportModal);
+reportModal?.addEventListener('click', (event) => {
+  if (event.target === reportModal) closeReportModal();
+});
+reportSearchInput?.addEventListener('input', renderReportPlayerList);
+reportNoteInput?.addEventListener('input', syncReportSubmitState);
+reportSubmitBtn?.addEventListener('click', () => { void submitPlayerReport(); });
+window.addEventListener('pageshow', () => {
+  if (reportModal && !reportModal.hidden) {
+    reportRecentCache = readRecentPlayers();
+    reportReportedMap = readReportedTargets();
+    renderReportPlayerList();
+    renderReportSelectedCard();
+  }
+});
 
 $('openCustomModal')?.addEventListener('click', openCustomModal);
 $('openCustomFromBar')?.addEventListener('click', openCustomModal);
@@ -556,6 +1015,9 @@ document.addEventListener('keydown', (event) => {
     if (roomPasswordModal && !roomPasswordModal.hidden) {
       event.preventDefault();
       closeRoomPasswordModal();
+    } else if (reportModal && !reportModal.hidden) {
+      event.preventDefault();
+      closeReportModal();
     } else if (customModal && !customModal.hidden) {
       event.preventDefault();
       closeCustomModal();
@@ -570,13 +1032,14 @@ async function openHub(panel, triggerBtn) {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
     closeCustomModal();
+    closeReportModal();
     if (!hubLoader) {
       hubLoader = import(new URL(staticUrl('assets/lobby-hub.js'), document.baseURI).href);
     }
     const mod = await hubLoader;
     const opener = mod?.openHubPanel || globalThis.__CS2_LOBBY_HUB__?.openHubPanel;
     if (typeof opener !== 'function') throw new Error('lobby-hub entrypoint unavailable');
-    await opener(panel);
+    await opener(panel, triggerBtn?.dataset.bvid);
   } catch (err) {
     console.error('Failed to open hub panel:', err);
     hubLoader = null;
@@ -584,10 +1047,15 @@ async function openHub(panel, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = false;
   }
 }
+$('stagePromo').addEventListener('click', event => openHub('progression', event.currentTarget));
 document.querySelectorAll('[data-hub]').forEach((btn) => {
   btn.addEventListener('click', () => openHub(btn.dataset.hub, btn));
 });
-document.querySelector('[data-tab-home]')?.addEventListener('click', () => closeCustomModal());
+document.querySelector('[data-tab-home]')?.addEventListener('click', () => {
+  closeCustomModal();
+  closeReportModal();
+  globalThis.__CS2_LOBBY_HUB__?.closeHub();
+});
 
 async function json(url) {
   const response = await fetch(url, { cache: 'no-store' });
@@ -685,7 +1153,7 @@ function setStageMapVisual(map) {
 
 /* 7. Quick Join Recommendation */
 function renderQuickJoinUI(rec) {
-  latestRecommendation = rec;
+  if ($("quickJoinBtn").disabled) return;
   const title = $('quickJoinTitle');
   const hint = $('quickJoinHint');
   if (!rec || !title || !hint) return;
@@ -719,10 +1187,12 @@ function renderQuickJoinUI(rec) {
 }
 
 async function refreshQuickJoin() {
+  const request = ++recommendationRequest;
   const preferredMap = selected?.id || 'de_dust2';
   const params = new URLSearchParams({ mode: quickMode, preferredMap });
   try {
     const rec = await apiJson('/perf/quick-join.json?' + params);
+    if (request !== recommendationRequest) return;
     if (rec?.joinUrl) {
       rec.joinUrl = toLocalMatchUrl(rec.joinUrl);
       if (rec.action === 'create') {
@@ -734,15 +1204,9 @@ async function refreshQuickJoin() {
     }
     renderQuickJoinUI(rec);
   } catch {
-    const fallbackMode = quickMode === 'deathmatch' ? 'deathmatch' : 'defuse';
-    const qt = QUICK_JOIN_TARGETS[fallbackMode];
-    renderQuickJoinUI({
-      action: 'create',
-      mapId: preferredMap,
-      mode: fallbackMode,
-      winTarget: qt,
-      joinUrl: matchRouteUrl(preferredMap, new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(qt) })),
-    });
+    if (request !== recommendationRequest || $('quickJoinBtn').disabled) return;
+    $('quickJoinTitle').textContent = '重试联机';
+    $('quickJoinHint').textContent = '暂时无法连接，可先进入人机练习';
   }
 }
 
@@ -875,6 +1339,7 @@ function updateSelectedMap() {
     const active = tile.dataset.map === selected.id;
     tile.classList.toggle('active', active);
     tile.setAttribute('aria-pressed', String(active));
+    if (active) tile.scrollIntoView({inline:'nearest',block:'nearest'});
   }
   for (const card of modalMapCards) {
     const active = card.dataset.map === selected.id;
@@ -885,6 +1350,22 @@ function updateSelectedMap() {
   refreshQuickJoin();
   $('announce').textContent = '已选择 ' + selected.nameZh;
 }
+
+const mapStrip = $('stageMapStrip');
+const nextPage = $('nextMapPage');
+function syncMapPager() {
+  nextPage.hidden = mapStrip.scrollWidth <= mapStrip.clientWidth + (nextPage.hidden ? 0 : nextPage.offsetWidth + 5);
+  const atEnd = mapStrip.scrollLeft + mapStrip.clientWidth >= mapStrip.scrollWidth - 2;
+  nextPage.textContent = atEnd ? '‹' : '›';
+  nextPage.setAttribute('aria-label', atEnd ? '返回首组地图' : '查看下一组地图');
+}
+mapStrip.addEventListener('scroll', syncMapPager, {passive:true});
+new ResizeObserver(syncMapPager).observe(mapStrip);
+nextPage.onclick = () => {
+  const start = mapStrip.getBoundingClientRect().left;
+  const next = stageTiles.find(tile => tile.getBoundingClientRect().right > start + mapStrip.clientWidth + 2);
+  mapStrip.scrollTo({left: next ? mapStrip.scrollLeft + next.getBoundingClientRect().left - start : 0, behavior:'smooth'});
+};
 
 function buildMapUI() {
   stageTiles = maps.map(map => {
@@ -912,7 +1393,8 @@ function buildMapUI() {
     });
     return btn;
   });
-  $('stageMapStrip')?.replaceChildren(...stageTiles);
+  mapStrip.replaceChildren(...stageTiles);
+  syncMapPager();
 
   modalMapCards = maps.map(map => {
     const btn = document.createElement('button');
@@ -1069,9 +1551,13 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
 
 $('quickJoinBtn')?.addEventListener('click', async () => {
   const btn = $('quickJoinBtn');
+  const mode = quickMode;
+  const preferredMap = selected?.id || 'de_dust2';
+  const changed = () => mode !== quickMode || preferredMap !== (selected?.id || 'de_dust2');
   btn.disabled = true;
+  $('quickJoinTitle').textContent = '正在匹配…';
+  $('quickJoinHint').textContent = '正在查询可用房间';
   try {
-    const preferredMap = selected?.id || 'de_dust2';
     if (controlPlaneEnabled) {
       const ticket = await postApiJson('/perf/api/quick-join', {
         mode: quickMode,
@@ -1079,6 +1565,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
         playerName: toyIdentity.playerName,
         playerUid: toyIdentity.uid || '',
       }).catch(() => null);
+      if (changed()) return;
       if (ticket?.joinUrl) {
         stageJoinTicket(ticket);
         const modeKey = ticket.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
@@ -1090,8 +1577,10 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       }
     }
     const params = new URLSearchParams({ mode: quickMode, preferredMap });
-    const fresh = await apiJson('/perf/quick-join.json?' + params).catch(() => latestRecommendation);
+    const fresh = await apiJson('/perf/quick-join.json?' + params).catch(() => null);
+    if (changed()) return;
     if (fresh?.action === 'full' || fresh?.clusterFull) {
+      btn.disabled = false;
       renderQuickJoinUI(fresh);
       return;
     }
@@ -1103,8 +1592,11 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       location.assign(targetUrl);
       return;
     }
+    $('quickJoinTitle').textContent = '连接失败 · 点击重试';
+    $('quickJoinHint').textContent = '未能获取房间，可先进入人机练习';
   } finally {
     btn.disabled = false;
+    if (changed()) refreshQuickJoin();
   }
 });
 

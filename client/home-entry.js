@@ -2,6 +2,7 @@ import '../shared/compat-polyfill.js';
 import {mountMapStyle} from './map-style.js';
 import './style.css';
 import './interface.css';
+import './mw-design-system.css';
 import './mobile-layout.css';
 import './home-menu.css';
 import {preferences} from './persistence.js';
@@ -88,8 +89,8 @@ if(installed){
   try{const game=await prepare();if(action==='start'||action==='join'){prepareHomeMapImages(selected.id);game.startFromHome(action==='join');}else game.openHomePanel(action);}catch{}
  }
  // Capture prevents a lazy-loaded runtime from handling the same first click twice.
- const actions={'start-button':'start','join-button':'join','menu-settings':'settings','menu-skins':'skins','menu-agents':'agents','menu-music':'music','menu-offline':'offline'};
- for(const [id,action]of Object.entries(actions))$(id).addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();activate(action);},true);
+ const actions={'start-button':'start','join-button':'join','menu-cases':'cases','menu-settings':'settings','menu-skins':'skins','menu-agents':'agents','menu-music':'music','menu-offline':'offline','menu-progression':'progression'};
+ for(const [id,action]of Object.entries(actions))$(id)?.addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();activate(action);},true);
  $('menu-play-tab').addEventListener('click',()=>$('start-button').focus());
  $('credits-button').addEventListener('click',()=>{$('credits').hidden=false;});$('close-credits').addEventListener('click',()=>{$('credits').hidden=true;});
  function syncMode(){const defuse=$('mode').value==='defuse';$('room-mode-note').textContent=defuse?'13 回合获胜 · 每 12 回合换边 · 12:12 加时，每 3 回合换边':'团队击杀累计至 100，比赛结束';$('loadout-mode').textContent=defuse?'手枪局开场，B 购买主武器':'团队死斗开局直接装备';$('lobby-mode-label').textContent=defuse?'竞技爆破':'团队死斗';}

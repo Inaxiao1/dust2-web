@@ -18,7 +18,7 @@ export function mountOfflineMenu(){
   initOffline({onStatus:state=>{offline=state;$('install-game').textContent=state.installed?'已安装到主屏幕':'安装到主屏幕';$('install-game').disabled=!!state.installed;}}).catch(e=>{$('cache-status').textContent=e.message;});
   if(bundled){$('save-base-assets').hidden=true;$('install-game').hidden=true;modal.querySelector('.config-card>p').textContent='地图和默认装备已安装；好友联机仍连接在线服务器。额外外观首次使用时下载。';}
   $('close-offline').onclick=()=>modal.hidden=true;
-  modal.addEventListener('keydown',e=>{if(e.code==='Escape'){modal.hidden=true;e.preventDefault();}});
+  modal.addEventListener('keydown',e=>{if(e.code==='Escape'){modal.hidden=true;e.preventDefault();e.stopPropagation();}});
   $('save-base-assets').onclick=async()=>{
     if(aborter)return;aborter=new AbortController();$('save-base-assets').disabled=true;$('cancel-cache').hidden=false;
     await requestPersistentStorage().catch(()=>false);

@@ -178,3 +178,77 @@ test('root HOME and index navigation still update the complete lobby cache',asyn
  }
  f.routes.clear();assert.match(await(await f.dispatch('index.html','navigate')).text(),/Updated index.html/);
 });
+
+test('versioned Bilibili Toy releases share one stable cache root, prune legacy orphaned version buckets, and keep textured map-cs2 assets cached across publishes',async t=>{
+ assert.equal(publicPoolAssetCacheBase('https://www.bilibilitoy.com/toy/anytime-cs/v101/index.html').pathname,'/toy/anytime-cs/');
+ assert.equal(publicPoolAssetCacheBase('https://www.bilibilitoy.com/toy/anytime-cs/v102/play.html?map=de_dust2').pathname,'/toy/anytime-cs/');
+ assert.equal(publicPoolAssetCacheBase('https://s1.hdslb.com/bfs/static/toy/app/anytime-cs/rev9/play.html').pathname,'/bfs/static/toy/app/anytime-cs/');
+ assert.equal(publicPoolAssetCacheBase('https://www.bilibilitoy.com/toy/anytime-cs/index.html').pathname,'/toy/anytime-cs/');
+
+ const f=await assetFixture(t);
+ await f.caches.open('dust2-assets-v1:/toy/anytime-cs/v99/');
+ await f.caches.open('dust2-meta-v1:/toy/anytime-cs/v99/');
+ await f.caches.open('dust2-assets-v1:/toy/other-game/v1/');
+ await f.caches.open('dust2-maps-v1');
+
+ const skinBody='awp-dragon-lore-glb-bytes',skinHash=sha(skinBody);
+ const dust2TexBody='dust2-original-cs2-texture',dust2TexHash=sha(dust2TexBody);
+ const baseAudioBody='ak47-fire-sfx',baseAudioHash=sha(baseAudioBody);
+ const manifestJson=JSON.stringify({
+  files:[
+   {path:'assets/audio/ak47.mp3',bytes:baseAudioBody.length,sha256:baseAudioHash,group:'audio'},
+   {path:'assets/map-cs2/wall.webp',bytes:dust2TexBody.length,sha256:dust2TexHash,group:'map'},
+  ],
+ });
+
+ // 1. Load on Toy v101 under private-map mode (simulating play.html?map=de_dust2)
+ globalThis.__DUST2_PRIVATE_MAP__={id:'de_dust2',flatOnly:true};
+ document.baseURI='https://www.bilibilitoy.com/toy/anytime-cs/v101/play.html?map=de_dust2';
+ f.routes.set('/toy/anytime-cs/v101/assets/asset-manifest.json',manifestJson);
+ f.routes.set('/toy/anytime-cs/v101/assets/weapons/awp.glb',skinBody);
+ f.routes.set('/toy/anytime-cs/v101/assets/map-cs2/wall.webp',dust2TexBody);
+ const v101=await f.load();
+ assert.equal(await(await v101.fetchCachedAsset('assets/weapons/awp.glb',{sha256:skinHash,bytes:skinBody.length})).text(),skinBody);
+ // High-quality map-cs2 texture requested WITHOUT explicit sha256 still resolves via rawManifestIndex & stable indexKey
+ assert.equal(await(await v101.fetchCachedAsset('assets/map-cs2/wall.webp?v=e4f2b2d3903c')).text(),dust2TexBody);
+ await new Promise(r=>setTimeout(r,20));
+ const keysAfterV101=await f.caches.keys();
+ assert.equal(keysAfterV101.includes('dust2-assets-v1:/toy/anytime-cs/v99/'),false,'legacy versioned assets bucket must be pruned');
+ assert.equal(keysAfterV101.includes('dust2-meta-v1:/toy/anytime-cs/v99/'),false,'legacy versioned meta bucket must be pruned');
+ assert.equal(keysAfterV101.includes('dust2-assets-v1:/toy/other-game/v1/'),true,'unrelated Toy app cache must be preserved');
+ assert.equal(keysAfterV101.includes('dust2-maps-v1'),true,'shared maps cache must be preserved');
+
+ // 2. Publish Toy v102 (new version path) and clear all network routes: both skin AND textured map-cs2 hit cache with 0 downloads!
+ const netBefore=f.requests.filter(u=>!u.endsWith('asset-manifest.json')).length;
+ f.routes.clear();
+ document.baseURI='https://www.bilibilitoy.com/toy/anytime-cs/v102/play.html?map=de_dust2';
+ const v102=await f.load();
+ assert.equal(await(await v102.fetchCachedAsset('assets/weapons/awp.glb',{sha256:skinHash,bytes:skinBody.length})).text(),skinBody);
+ assert.equal(await(await v102.fetchCachedAsset('assets/map-cs2/wall.webp?v=e4f2b2d3903c')).text(),dust2TexBody);
+ assert.equal(f.requests.filter(u=>!u.endsWith('asset-manifest.json')).length,netBefore,'zero asset network requests after Toy version bump');
+});
+
+test('QuotaExceededError triggers LRU eviction of oldest optional assets and retries save cleanly',async t=>{
+ const f=await assetFixture(t);
+ document.baseURI='https://www.bilibilitoy.com/toy/anytime-cs/v200/play.html';
+ const stableCache=await f.caches.open('dust2-assets-v1:/toy/anytime-cs/');
+ const origPut=stableCache.put.bind(stableCache);
+ stableCache.put=async(k,v)=>{
+  if(stableCache.entries.size>=2)throw new DOMException('Quota exceeded','QuotaExceededError');
+  return origPut(k,v);
+ };
+ const oldOpt='old-skin-body',oldOptHash=sha(oldOpt);
+ const baseCore='core-sfx-body',baseCoreHash=sha(baseCore);
+ const newSkin='new-skin-body',newSkinHash=sha(newSkin);
+ await origPut('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+oldOptHash,new Response(oldOpt,{headers:{'x-dust2-sha256':oldOptHash,'x-dust2-bytes':String(oldOpt.length),'x-dust2-atime':'1000','x-dust2-tier':'optional'}}));
+ await origPut('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+baseCoreHash,new Response(baseCore,{headers:{'x-dust2-sha256':baseCoreHash,'x-dust2-bytes':String(baseCore.length),'x-dust2-atime':'500','x-dust2-tier':'base'}}));
+ f.routes.set('/toy/anytime-cs/v200/assets/weapons/new.glb',newSkin);
+ const api=await f.load();
+ let lastProg=null;
+ const res=await api.fetchCachedAsset('assets/weapons/new.glb',{sha256:newSkinHash,bytes:newSkin.length,onProgress:p=>lastProg=p});
+ assert.equal(await res.text(),newSkin);
+ assert.equal(lastProg.cached,true,'retry after LRU eviction must succeed');
+ assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+newSkinHash),true,'new skin saved');
+ assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+oldOptHash),false,'optional entry evicted first');
+ assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+baseCoreHash),true,'base tier entry preserved over optional entry');
+});

@@ -1,9 +1,11 @@
 const STORAGE_KEY = 'dust2.desktop-guard.v1';
 
 // Keys locked via W3C Keyboard Lock API while in desktop fullscreen.
-// Captures Ctrl+W/R/T/N/A/S/D and Tab at the browser level on Chromium
-// while keeping Escape normal so players can always open menus / exit fullscreen cleanly.
+// Captures Escape (short-press opens in-game pause/closes menus while staying fullscreen;
+// Chromium still allows holding Escape ~1.5s as the built-in browser exit hatch),
+// plus Ctrl+W/R/T/N/A/S/D and Tab at the browser level on Chromium.
 export const LOCKED_GAME_KEYS = Object.freeze([
+  'Escape',
   'KeyW',
   'KeyA',
   'KeyS',
@@ -15,6 +17,7 @@ export const LOCKED_GAME_KEYS = Object.freeze([
   'ControlRight',
   'Tab',
 ]);
+const FALLBACK_LOCKED_KEYS = Object.freeze(LOCKED_GAME_KEYS.filter(k => k !== 'Escape'));
 
 export const DANGEROUS_CTRL_CODES = new Set([
   'KeyW',
@@ -67,6 +70,7 @@ export class DesktopShortcutGuard {
     this.onWindowedCtrlHint = onWindowedCtrlHint;
 
     this.keyboardLocked = false;
+    this.escapeLocked = false;
     this.keyboardLockDenied = false;
     this.lastCtrlHintAt = 0;
     this.ctrlHintShownForMatch = false;
@@ -83,8 +87,13 @@ export class DesktopShortcutGuard {
     };
 
     this._onKeyDown = (event) => {
-      if (!event || !this.isMatchActive() || isEditableEvent(event)) return;
+      if (!event || !this.isMatchActive()) return;
       const code = event.code || '';
+      if (code === 'Escape' && this.isFullscreen()) {
+        event.preventDefault?.();
+        return;
+      }
+      if (isEditableEvent(event)) return;
       const hasModifier = Boolean(event.ctrlKey || event.metaKey);
       if (hasModifier && DANGEROUS_CTRL_CODES.has(code)) {
         event.preventDefault?.();
@@ -148,6 +157,7 @@ export class DesktopShortcutGuard {
       fullscreen: this.isFullscreen(),
       fullscreenSupported: this.isFullscreenSupported(),
       keyboardLocked: this.keyboardLocked,
+      escapeLocked: this.escapeLocked,
       keyboardLockSupported: this.isKeyboardLockSupported(),
       autoFullscreen: this.autoFullscreen,
     };
@@ -168,16 +178,27 @@ export class DesktopShortcutGuard {
   async lockKeyboard() {
     if (!this.isFullscreen() || !this.nav?.keyboard || typeof this.nav.keyboard.lock !== 'function') {
       this.keyboardLocked = false;
+      this.escapeLocked = false;
       this._notify();
       return false;
     }
     try {
       await this.nav.keyboard.lock([...LOCKED_GAME_KEYS]);
       this.keyboardLocked = true;
+      this.escapeLocked = true;
       this.keyboardLockDenied = false;
     } catch {
-      this.keyboardLocked = false;
-      this.keyboardLockDenied = true;
+      // Fallback: if a browser rejects locking 'Escape' specifically, still lock Ctrl+W/Tab.
+      try {
+        await this.nav.keyboard.lock([...FALLBACK_LOCKED_KEYS]);
+        this.keyboardLocked = true;
+        this.escapeLocked = false;
+        this.keyboardLockDenied = false;
+      } catch {
+        this.keyboardLocked = false;
+        this.escapeLocked = false;
+        this.keyboardLockDenied = true;
+      }
     }
     this._notify();
     return this.keyboardLocked;
@@ -190,23 +211,33 @@ export class DesktopShortcutGuard {
       } catch {}
     }
     this.keyboardLocked = false;
+    this.escapeLocked = false;
+  }
+
+  async requestFullscreenOnly() {
+    if (this.isFullscreen()) {
+      return { ok: true, reason: 'already-fullscreen', ...this.getState() };
+    }
+    if (!this.isFullscreenSupported()) {
+      return { ok: false, reason: 'unsupported', ...this.getState() };
+    }
+    const el = this.doc.documentElement;
+    try {
+      await el.requestFullscreen({ navigationUI: 'hide' });
+    } catch {
+      try {
+        await el.requestFullscreen();
+      } catch {
+        return { ok: false, reason: 'denied', ...this.getState() };
+      }
+    }
+    return { ok: this.isFullscreen(), reason: this.isFullscreen() ? 'fullscreen' : 'denied', ...this.getState() };
   }
 
   async enterFullscreenLock() {
     if (!this.isFullscreen()) {
-      if (!this.isFullscreenSupported()) {
-        return { ok: false, reason: 'unsupported', ...this.getState() };
-      }
-      const el = this.doc.documentElement;
-      try {
-        await el.requestFullscreen({ navigationUI: 'hide' });
-      } catch {
-        try {
-          await el.requestFullscreen();
-        } catch {
-          return { ok: false, reason: 'denied', ...this.getState() };
-        }
-      }
+      const fs = await this.requestFullscreenOnly();
+      if (!fs.ok) return fs;
     }
     const locked = await this.lockKeyboard();
     return { ok: this.isFullscreen(), reason: locked ? 'locked' : 'fullscreen-only', ...this.getState() };

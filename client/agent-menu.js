@@ -37,7 +37,7 @@ export class AgentMenu {
     const modal=document.createElement('div');modal.id='agent-menu';modal.className='overlay';modal.hidden=true;
     modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');
     modal.setAttribute('aria-labelledby','agent-menu-title');modal.setAttribute('aria-describedby','agent-menu-description');
-    modal.innerHTML=`<section class="agent-card"><header><div><span class="eyebrow">AGENT LOADOUT // 成长与 Toy 解锁</span><h2 id="agent-menu-title">探员仓库</h2></div><div class="agent-header-actions">${onProgression?'<button class="agent-sub-btn" type="button" data-agent-open-prog>成长任务</button>':''}<button class="agent-close" type="button" aria-label="关闭探员仓库">完成 ×</button></div></header><p id="agent-menu-description">开局配备 CT/T 基础探员；精英探员可通过实战击杀/局数或 B站 Toy 关注与三连免费解锁并同步云存档。</p><div class="agent-growth-bar"><div class="agent-growth-info" data-agent-growth-info></div><div class="agent-growth-actions"><button type="button" class="agent-social-btn" data-agent-verify-follow>关注解锁</button><button type="button" class="agent-social-btn agent-social-gold" data-agent-verify-triple>三连解锁</button></div></div><div class="agent-teams"></div><footer><p>探员只改变外观，战斗属性保持一致。</p><progress class="agent-progress" max="100" hidden aria-label="探员下载进度"></progress><div class="agent-status" role="status" aria-live="polite"></div></footer></section>`;
+    modal.innerHTML=`<section class="agent-card"><header><div><span class="eyebrow">AGENTS</span><h2 id="agent-menu-title">探员仓库</h2></div><div class="agent-header-actions">${onProgression?'<button class="agent-sub-btn" type="button" data-agent-open-prog>成长福利</button>':''}<button class="agent-close" type="button" aria-label="关闭探员仓库">完成 ×</button></div></header><div class="agent-growth-bar"><div class="agent-growth-info" data-agent-growth-info></div><div class="agent-growth-actions"><button type="button" class="agent-social-btn" data-agent-verify-follow>关注解锁</button><button type="button" class="agent-social-btn agent-social-gold" data-agent-verify-triple>三连解锁</button></div></div><div class="agent-teams"></div><footer><progress class="agent-progress" max="100" hidden aria-label="探员下载进度"></progress><div class="agent-status" role="status" aria-live="polite"></div></footer></section>`;
     document.body.append(modal);this.element=modal;
     modal.querySelector('.agent-close').onclick=()=>this.close();
     modal.querySelector('[data-agent-open-prog]')?.addEventListener('click',()=>{this.close();onProgression?.();});
@@ -97,8 +97,8 @@ export class AgentMenu {
     }
     const fBtn=this.element.querySelector('[data-agent-verify-follow]');
     const tBtn=this.element.querySelector('[data-agent-verify-triple]');
-    if(fBtn){fBtn.textContent=progress.social.followed?'✓ 已关注解锁':'关注 UP 主解锁';fBtn.classList.toggle('done',progress.social.followed);fBtn.disabled=this.busy;}
-    if(tBtn){tBtn.textContent=progress.social.tripled?'✓ 已三连解锁':'一键三连解锁';tBtn.classList.toggle('done',progress.social.tripled);tBtn.disabled=this.busy;}
+    if(fBtn){fBtn.textContent=progress.social.followed?'✓ 已关注':'关注解锁';fBtn.classList.toggle('done',progress.social.followed);fBtn.disabled=this.busy;}
+    if(tBtn){tBtn.textContent=progress.social.tripled?'✓ 已三连':'三连解锁';tBtn.classList.toggle('done',progress.social.tripled);tBtn.disabled=this.busy;}
 
     const focusedAgent=this.element.contains(document.activeElement)?document.activeElement?.dataset?.agent:null;
     const teams=this.element.querySelector('.agent-teams');teams.replaceChildren();teams.setAttribute('aria-busy',String(this.busy));

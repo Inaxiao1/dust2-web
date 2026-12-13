@@ -175,6 +175,8 @@ export async function startGameServer({
   heartbeatIntervalMs = Number(process.env.DUST2_HEARTBEAT_MS) || 3000,
   reconnectGraceMs = Math.max(0, Math.min(120000, Number(process.env.DUST2_RECONNECT_GRACE_MS ?? 30000))),
   matchEndCleanupMs = Math.max(0, Math.min(600000, Number(process.env.DUST2_MATCH_END_CLEANUP_MS ?? 60000))),
+  afkKickMs = Math.max(0, Number(process.env.DUST2_AFK_KICK_MS ?? 120000)),
+  afkWarnMs = null,
 } = {}) {
   if(MAP.private&&(!privateMap||privateMap.mapSignature!==MAP.mapSignature))throw Error('A fixed private-map process cannot start a different map server');
   if(!privateMap)await loadPhysics();
@@ -187,9 +189,82 @@ export async function startGameServer({
   const privateMaxRooms = Math.max(1, Math.min(24, Number(process.env.DUST2_PRIVATE_MAX_ROOMS) || 1));
   const maxRooms = privateMap ? privateMaxRooms : Math.max(1, Math.min(100, Number(process.env.MAX_ROOMS) || 12));
   const maxWsConnections = Math.max(20, Number(process.env.DUST2_MAX_WS_CONNECTIONS) || (maxRooms * 10 + 20));
+  const effectiveAfkKickMs = Number.isFinite(afkKickMs) && afkKickMs > 0 ? Math.floor(afkKickMs) : 0;
+  const rawAfkWarnMs = afkWarnMs !== null && afkWarnMs !== undefined
+    ? Number(afkWarnMs)
+    : (process.env.DUST2_AFK_WARN_MS !== undefined ? Number(process.env.DUST2_AFK_WARN_MS) : Math.round(effectiveAfkKickMs * 0.75));
+  const effectiveAfkWarnMs = effectiveAfkKickMs > 0 && Number.isFinite(rawAfkWarnMs) && rawAfkWarnMs > 0 && rawAfkWarnMs < effectiveAfkKickMs
+    ? Math.floor(rawAfkWarnMs)
+    : 0;
+  const afkCheckStride = effectiveAfkKickMs > 0 && effectiveAfkKickMs < 5000 ? 1 : TICK_RATE;
+  const AFK_AIM_RAD = 0.015; // ~0.86 deg threshold ignores sub-pixel noise while detecting active aiming
+  const resetAfkState = (sock, ts) => {
+    sock.afkMs = 0;
+    sock.afkTickAt = ts;
+    sock.afkWarned = false;
+  };
+  const isActiveInputMessage = (sock, msg) => {
+    if (!msg || typeof msg !== 'object') return false;
+    let active = false;
+    if (Math.abs(Number(msg.forward) || 0) > 0.05 || Math.abs(Number(msg.right) || 0) > 0.05) active = true;
+    if (msg.jump === true || msg.crouch === true || msg.fire === true || msg.fire2 === true
+      || msg.reload === true || msg.interact === true || msg.toggleBurst === true || msg.cancelGrenade === true) {
+      active = true;
+    }
+    if (!active && Array.isArray(msg.moves)) {
+      for (let i = 0; i < msg.moves.length; i++) {
+        const m = msg.moves[i];
+        if (!m) continue;
+        if (Math.abs(Number(m.forward) || 0) > 0.05 || Math.abs(Number(m.right) || 0) > 0.05 || m.jump === true || m.crouch === true) {
+          active = true;
+          break;
+        }
+      }
+    }
+    const shotId = Number(msg.shotId) || 0;
+    if (shotId > 0) {
+      if (shotId !== sock.afkLastShotId) active = true;
+      sock.afkLastShotId = shotId;
+    }
+    const jumpId = Number(msg.jumpId) || 0;
+    if (jumpId > 0) {
+      if (sock.afkLastJumpId !== null && jumpId !== sock.afkLastJumpId) active = true;
+      sock.afkLastJumpId = jumpId;
+    }
+    const reloadId = Number(msg.reloadId) || 0;
+    if (reloadId > 0) {
+      if (sock.afkLastReloadId !== null && reloadId !== sock.afkLastReloadId) active = true;
+      sock.afkLastReloadId = reloadId;
+    }
+    const slot = Number(msg.slot) || 0;
+    if (slot > 0) {
+      if (sock.afkLastSlot > 0 && slot !== sock.afkLastSlot) active = true;
+      sock.afkLastSlot = slot;
+    }
+    if (Number.isInteger(msg.zoomLevel)) {
+      if (sock.afkLastZoom !== null && msg.zoomLevel !== sock.afkLastZoom) active = true;
+      sock.afkLastZoom = msg.zoomLevel;
+    }
+    const yaw = Number(msg.yaw), pitch = Number(msg.pitch);
+    if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
+      if (sock.afkLastAim) {
+        let dy = yaw - sock.afkLastAim.yaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        const dp = pitch - sock.afkLastAim.pitch;
+        if (Math.hypot(dy, dp) >= AFK_AIM_RAD) {
+          active = true;
+          sock.afkLastAim = { yaw, pitch };
+        }
+      } else {
+        sock.afkLastAim = { yaw, pitch };
+      }
+    }
+    return active;
+  };
   const startedAt = Date.now();
   const performanceMetrics=new ServerPerformance();
-  const workerMetrics = { joinTokenRejected: 0, wsRateLimited: 0, wsConnectionsRejected: 0, slowClientDrops: 0 };
+  const workerMetrics = { joinTokenRejected: 0, wsRateLimited: 0, wsConnectionsRejected: 0, slowClientDrops: 0, afkKicks: 0 };
   const telemetryUrl = (process.env.PERF_TELEMETRY_URL || '').trim();
   const telemetryToken = (process.env.PERF_TELEMETRY_TOKEN || '').trim();
   const localTelemetryStore = (!telemetryUrl && process.env.PERF_TELEMETRY_DIR)
@@ -221,7 +296,7 @@ export async function startGameServer({
     else if (telemetryUrl && telemetryToken) {
       if (telemetryOutbox.length < 512) telemetryOutbox.push(ev);
       if (ev.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetryOutbox();
-      else if (ev.k === 'sess' && !telemetrySessFlush) {
+      else if ((ev.k === 'sess' || ev.k === 'enc') && !telemetrySessFlush) {
         telemetrySessFlush = setTimeout(() => { telemetrySessFlush = null; void flushTelemetryOutbox(); }, 400);
         telemetrySessFlush.unref?.();
       }
@@ -409,6 +484,9 @@ export async function startGameServer({
         '# HELP cs2_worker_slow_client_drops_total Clients disconnected for excessive send backpressure.',
         '# TYPE cs2_worker_slow_client_drops_total counter',
         `cs2_worker_slow_client_drops_total{map_id="${mapLabel}"} ${workerMetrics.slowClientDrops}`,
+        '# HELP cs2_worker_afk_kicks_total Clients removed from rooms for AFK inactivity.',
+        '# TYPE cs2_worker_afk_kicks_total counter',
+        `cs2_worker_afk_kicks_total{map_id="${mapLabel}"} ${workerMetrics.afkKicks}`,
         '# HELP cs2_worker_process_rss_bytes Worker resident set size in bytes.',
         '# TYPE cs2_worker_process_rss_bytes gauge',
         `cs2_worker_process_rss_bytes{map_id="${mapLabel}"} ${mem.rss}`,
@@ -479,14 +557,19 @@ export async function startGameServer({
     socket.ackDelta = 0; socket.nextSnapSid = 0; socket.clientAckSid = 0; socket.sentSnaps = null; socket.lastFullResyncAt = 0;
     socket.snapSentAt = null; socket.measuredRtts = []; socket.inputKey = null;
     socket.gatewayBufferedBytes = 0; socket.lastSnapshotSentAt = 0; socket.pendingEvents = []; socket.lastClientRtt = 0; socket.legacySkipToggle = false;
-    socket.transport = req?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws';
-    socket.fromGateway = req?.headers?.['x-cs2-gateway'] === '1';
-    socket.ipHash = typeof req?.headers?.['x-cs2-client-ip-hash'] === 'string'
+    const remoteAddr = String(req?.socket?.remoteAddress || '');
+    const isLoopbackProxy = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    socket.transport = isLoopbackProxy && req?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws';
+    socket.fromGateway = isLoopbackProxy && req?.headers?.['x-cs2-gateway'] === '1';
+    socket.ipHash = socket.fromGateway && typeof req?.headers?.['x-cs2-client-ip-hash'] === 'string'
       ? req.headers['x-cs2-client-ip-hash'].slice(0, 16)
       : String(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '');
-    socket.banIpHash = typeof req?.headers?.['x-cs2-ban-ip-hash'] === 'string'
+    socket.banIpHash = socket.fromGateway && typeof req?.headers?.['x-cs2-ban-ip-hash'] === 'string'
       ? req.headers['x-cs2-ban-ip-hash'].slice(0, 24)
       : clusterIpHash(String(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || ''));
+    socket.verifiedUid = socket.fromGateway && typeof req?.headers?.['x-cs2-verified-uid'] === 'string'
+      ? req.headers['x-cs2-verified-uid'].trim().slice(0, 128)
+      : '';
     socket.pingSentAt = 0;
     try { socket.handshakeToken = req?.url ? new URL(req.url, 'http://localhost').searchParams.get('token') : null; }
     catch { socket.handshakeToken = null; }
@@ -626,7 +709,7 @@ export async function startGameServer({
             return;
           }
         }
-        const effectiveMsg = tokenClaims
+        const baseEffectiveMsg = tokenClaims
           ? {
               ...msg,
               room: tokenClaims.roomCode || msg.room,
@@ -637,6 +720,9 @@ export async function startGameServer({
               existing: tokenClaims.action === 'join' ? true : msg.existing,
             }
           : msg;
+        const effectiveMsg = socket.verifiedUid
+          ? { ...baseEffectiveMsg, playerUid: socket.verifiedUid }
+          : baseEffectiveMsg;
         const settings = joinSettings(effectiveMsg);
         if (settings.error) { error(socket, 'BAD_JOIN', settings.error); return; }
         const normalizedIpHash = hashIp(socket.ipHash);
@@ -690,6 +776,16 @@ export async function startGameServer({
           socket.lastFullResyncAt = 0;
           socket.reconnectOptIn = msg.reconnect === true;
           socket.resumeToken = player.resumeToken;
+          socket.afkKicked = false;
+          socket.afkMs = 0;
+          socket.afkTickAt = now;
+          socket.afkWarned = false;
+          socket.afkLastAim = null;
+          socket.afkLastSlot = 0;
+          socket.afkLastZoom = null;
+          socket.afkLastShotId = 0;
+          socket.afkLastJumpId = null;
+          socket.afkLastReloadId = null;
           telemetry.startSession({
             playerId: player.id,
             uid: player.playerUid,
@@ -698,6 +794,19 @@ export async function startGameServer({
             room: room.code,
             mode: room.mode,
             transport: socket.transport,
+          });
+          emitTelemetryEvent({
+            t: Math.floor(now / 1000),
+            k: 'enc',
+            r: room.code,
+            pid: player.id,
+            uid: player.playerUid || 'anon',
+            auth: socket.verifiedUid ? 'toy_jwt' : 'none',
+            iph: normalizedIpHash,
+            biph: effectiveBanIp,
+            nm: player.name,
+            m: privateMap?.mapId || MAP.id || 'de_dust2',
+            md: room.mode,
           });
           antiCheat.startSession({
             playerId: player.id,
@@ -742,42 +851,51 @@ export async function startGameServer({
       }
       const room = rooms.get(socket.roomCode);
       if (!room || !socket.playerId) { error(socket, 'NOT_JOINED', '请先加入一个房间。'); return; }
-      if(msg.type==='chat'){const result=room.chat(socket.playerId,msg.text,msg.channel);if(!result.ok)error(socket,'CHAT_REJECTED',result.message);}
-      else if(msg.type==='requestWeapon'||msg.type==='donateWeapon'){const result=msg.type==='requestWeapon'?room.requestWeapon(socket.playerId,msg.weapon):room.donateWeapon(socket.playerId,msg.playerId,msg.weapon);if(!result.ok)error(socket,'TEAM_GEAR_REJECTED',result.message);else send(socket,{type:'teamGear',...result});}
+      if(msg.type==='chat'){resetAfkState(socket,now);const result=room.chat(socket.playerId,msg.text,msg.channel);if(!result.ok)error(socket,'CHAT_REJECTED',result.message);}
+      else if(msg.type==='requestWeapon'||msg.type==='donateWeapon'){resetAfkState(socket,now);const result=msg.type==='requestWeapon'?room.requestWeapon(socket.playerId,msg.weapon):room.donateWeapon(socket.playerId,msg.playerId,msg.weapon);if(!result.ok)error(socket,'TEAM_GEAR_REJECTED',result.message);else send(socket,{type:'teamGear',...result});}
       else if (msg.type === 'input') {
         if (msg.ackSid !== undefined) applyClientAck(msg.ackSid);
         const inputOk = room.receiveInput(socket.playerId, msg, { allowUnordered: socket.ackDelta === 1 && socket.transport === 'udp' });
+        if (inputOk && isActiveInputMessage(socket, msg)) resetAfkState(socket, now);
         telemetry.recordInput(socket.playerId, msg, inputOk, Boolean(room.players.get(socket.playerId)?.alive));
         if (!inputOk) { if (++socket.strikes > 100) socket.close(1008, 'Invalid input'); }
       } else if(msg.type==='takeBot'){
+        resetAfkState(socket,now);
         if(now-(socket.takeBotAt||0)<300)return;
         socket.takeBotAt=now;const result=room.takeBot(socket.playerId,typeof msg.botId==='string'?msg.botId:null);
         if(!result.ok)error(socket,'BOT_CONTROL_REJECTED',result.message);else send(socket,{type:'botControl',...result});
       } else if(msg.type==='takeSeat'||msg.type==='setSeatBot'){
+        resetAfkState(socket,now);
         if(now-(socket.seatAt||0)<300){error(socket,'SEAT_RATE','请稍后再操作席位。');return;}
         socket.seatAt=now;const result=msg.type==='takeSeat'?room.takeSeat(socket.playerId,msg.team,msg.seat):room.setSeatBot(socket.playerId,msg.team,msg.seat,msg.enabled);
         if(!result.ok)error(socket,'SEAT_REJECTED',result.message);else send(socket,{type:'seatUpdated',...result});
       } else if(msg.type==='setWeaponLoadout'){
+        resetAfkState(socket,now);
         if(now-(socket.setLoadoutAt||0)<500){error(socket,'LOADOUT_RATE','设置过于频繁，请稍后重试。');return;}
         socket.setLoadoutAt=now;const result=room.setWeaponLoadout(socket.playerId,msg.weaponLoadout);
         if(!result.ok)error(socket,'LOADOUT_REJECTED',result.message);else send(socket,{type:'weaponLoadoutUpdated',...result});
       } else if(msg.type==='setBotDifficulty'){
+        resetAfkState(socket,now);
         if(now-(socket.setDifficultyAt||0)<250){error(socket,'BOT_DIFFICULTY_RATE','设置过于频繁，请稍后重试。');return;}
         socket.setDifficultyAt=now;const result=room.setBotDifficulty(socket.playerId,msg.botDifficulty);
         if(!result.ok)error(socket,'BOT_DIFFICULTY_REJECTED',result.message);else send(socket,{type:'botDifficultyUpdated',...result});
       } else if(msg.type==='setBots'){
+        resetAfkState(socket,now);
         if(now-(socket.setBotsAt||0)<250){error(socket,'BOTS_RATE','设置过于频繁，请稍后重试。');return;}
         socket.setBotsAt=now;const result=room.setBots(socket.playerId,msg.bots);
         if(!result.ok)error(socket,'BOTS_REJECTED',result.message);else send(socket,{type:'botsUpdated',...result});
       } else if(msg.type==='dropWeapon'){
+        resetAfkState(socket,now);
         if(now-(socket.dropWeaponAt||0)<250){error(socket,'DROP_RATE','丢弃过于频繁，请稍后重试。');return;}
         socket.dropWeaponAt=now;const result=room.dropWeapon(socket.playerId);
         if(!result.ok)error(socket,'DROP_REJECTED',result.message);else send(socket,{type:'weaponDropped',...result});
       } else if(msg.type==='equipSkin'){
+        resetAfkState(socket,now);
         if(now-(socket.equipSkinAt||0)<250){error(socket,'SKIN_RATE','更换过于频繁，请稍后重试。');return;}
         socket.equipSkinAt=now;const result=room.equipSkin(socket.playerId,msg.weapon,msg.skin);
         if(!result.ok)error(socket,'SKIN_REJECTED',result.message);else send(socket,{type:'skinEquipped',...result});
       } else if(msg.type==='equipMusic'){
+        resetAfkState(socket,now);
         const player=room.players.get(socket.playerId);
         if(!player||!isMusicKit(msg.kit)){error(socket,'MUSIC_REJECTED','无效的音乐盒。');return;}
         if(player.musicKit!==msg.kit){
@@ -785,14 +903,17 @@ export async function startGameServer({
           room.emit('music_equipped',{playerId:player.id,musicKit:player.musicKit});
         }
       } else if(msg.type==='equipAgent'){
+        resetAfkState(socket,now);
         if(now-(socket.equipAgentAt||0)<250){error(socket,'AGENT_RATE','更换过于频繁，请稍后重试。');return;}
         socket.equipAgentAt=now;const result=room.equipAgent(socket.playerId,msg.agent);
         if(!result.ok)error(socket,'AGENT_REJECTED',result.message);else send(socket,{type:'agentEquipped',...result});
       } else if(msg.type==='refund'){
+        resetAfkState(socket,now);
         if(now-socket.buyAt<250){error(socket,'BUY_RATE','请稍后再退还。');return;}
         socket.buyAt=now;const result=room.refund(socket.playerId,msg.weapon);
         if(!result.ok)error(socket,'BUY_REJECTED',result.message);else send(socket,{type:'refund',...result});
       } else if (msg.type === 'buy') {
+        resetAfkState(socket,now);
         if (now - socket.buyAt < 250) { error(socket, 'BUY_RATE', '购买操作过于频繁。'); return; }
         socket.buyAt = now;
         const result = room.buy(socket.playerId, msg.weapon);
@@ -801,13 +922,13 @@ export async function startGameServer({
     });
     socket.on('close', (code) => {
       if (socket.playerId) {
-        telemetry.finishSession(socket.playerId, code === 1000 ? 'normal' : `code_${code}`);
+        telemetry.finishSession(socket.playerId, socket.afkKicked ? 'afk_kick' : (code === 1000 ? 'normal' : `code_${code}`));
         antiCheat.endSession(socket.playerId);
       }
       const room = rooms.get(socket.roomCode); if (!room) return;
       const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
-      const abnormalDrop = !matchEnded && socket.reconnectOptIn && code !== 1000 && reconnectGraceMs > 0;
-      if (!matchEnded && reconnectGraceMs > 0 && (room.humanCount > 1 || abnormalDrop)) {
+      const abnormalDrop = !socket.afkKicked && !matchEnded && socket.reconnectOptIn && code !== 1000 && reconnectGraceMs > 0;
+      if (!socket.afkKicked && !matchEnded && reconnectGraceMs > 0 && (room.humanCount > 1 || abnormalDrop)) {
         room.saveReconnectSession(socket.playerId, reconnectGraceMs);
       }
       room.removePlayer(socket.playerId);
@@ -841,6 +962,47 @@ export async function startGameServer({
         room.tick(1 / TICK_RATE);
         if (tickNumber % TICK_RATE === 0) {
           for (const pid of room.clients.keys()) telemetry.samplePlayerSpeed(room.players.get(pid));
+        }
+        if (effectiveAfkKickMs > 0 && tickNumber % afkCheckStride === 0) {
+          const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
+          for (const [pid, sock] of room.clients) {
+            if (sock.readyState !== WebSocket.OPEN || sock.afkKicked) continue;
+            const lastAt = sock.afkTickAt || nowWall;
+            const dtMs = Math.min(5000, Math.max(0, nowWall - lastAt));
+            sock.afkTickAt = nowWall;
+            if (matchEnded) {
+              resetAfkState(sock, nowWall);
+              continue;
+            }
+            const controlled = typeof room.controlledPlayer === 'function'
+              ? room.controlledPlayer(pid)
+              : room.players.get(pid);
+            // In defuse, pause AFK accumulation while dead/spectating (a C4 round can exceed 120s);
+            // in deathmatch (3s respawn), accumulate continuously so AFK spawn-targets are evicted at 2 min sharp.
+            const shouldCount = room.mode === 'deathmatch' || Boolean(controlled?.alive);
+            if (!shouldCount) continue;
+            sock.afkMs = (sock.afkMs || 0) + dtMs;
+            if (!sock.afkWarned && effectiveAfkWarnMs > 0 && sock.afkMs >= effectiveAfkWarnMs && sock.afkMs < effectiveAfkKickMs) {
+              sock.afkWarned = true;
+              const remainSec = Math.max(1, Math.ceil((effectiveAfkKickMs - sock.afkMs) / 1000));
+              error(sock, 'AFK_WARNING', `检测到您已挂机，${remainSec} 秒后若无操作将自动移出房间。`);
+            }
+            if (sock.afkMs >= effectiveAfkKickMs) {
+              sock.afkKicked = true;
+              workerMetrics.afkKicks++;
+              const afkMin = Math.max(1, Math.round(effectiveAfkKickMs / 60000));
+              const kickMsg = effectiveAfkKickMs >= 60000
+                ? `您因挂机超过 ${afkMin} 分钟已被移出房间。`
+                : '您因长时间挂机已被移出房间。';
+              error(sock, 'AFK_KICK', kickMsg);
+              const closeTimer = setTimeout(() => { try { sock.close(1000, 'AFK'); } catch {} }, 40);
+              closeTimer.unref?.();
+              const forceClose = setTimeout(() => {
+                if (sock.readyState !== WebSocket.CLOSED) { try { sock.terminate(); } catch {} }
+              }, 3000);
+              forceClose.unref?.();
+            }
+          }
         }
         if (tickNumber % (TICK_RATE / SNAPSHOT_RATE) === 0) {
           const snapshot = room.snapshot(), sideSnaps = new Map(), jsonViews = new Map(), deltaViews = new Map();

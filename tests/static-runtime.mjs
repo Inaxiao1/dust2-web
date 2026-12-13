@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
   getStaticRuntime,
+  getBundledAssetMeta,
   gameApiURL,
   lobbyHref,
   matchHref,
@@ -116,6 +117,37 @@ test('static-runtime routes Toy-bundled assets/maps locally (.gz) and spills opt
       resolveStaticMapFile('de_dust2', 'map.json', pageBase).url.href,
       'https://toy.bilibilitoy.com/app/maps/de_dust2/compiled/map.json.gz',
     );
+
+    // Zstd .zst.glb asset/map routing + transparent 0x28 0xb5 0x2f 0xfd auto-decode + bundledAssetMeta
+    const optSha = 'a'.repeat(64);
+    globalThis.__CS2_STATIC_RUNTIME__ = {
+      ...globalThis.__CS2_STATIC_RUNTIME__,
+      bundledZstAssets: ['assets/weapons/cs2-loadout/ak47-vulcan.glb'],
+      bundledMapsZst: true,
+      bundledAssetMeta: {
+        'assets/weapons/cs2-loadout/ak47-vulcan.glb': [254000, optSha],
+      },
+    };
+    const zstAsset = resolveStaticAsset('assets/weapons/cs2-loadout/ak47-vulcan.glb', pageBase);
+    assert.equal(zstAsset.source, 'toy');
+    assert.equal(zstAsset.zst, true);
+    assert.equal(zstAsset.url.href, 'https://toy.bilibilitoy.com/app/assets/weapons/cs2-loadout/ak47-vulcan.glb.zst.glb');
+    assert.deepEqual(getBundledAssetMeta('assets/weapons/cs2-loadout/ak47-vulcan.glb'), { bytes: 254000, sha256: optSha });
+    assert.equal(
+      resolveStaticMapFile('de_dust2', 'render/map.mgp', pageBase).url.href,
+      'https://toy.bilibilitoy.com/app/maps/de_dust2/render/map.mgp.zst.glb',
+    );
+    assert.equal(
+      resolveStaticMapFile('de_dust2', 'map.json', pageBase).url.href,
+      'https://toy.bilibilitoy.com/app/maps/de_dust2/compiled/map.json.zst.glb',
+    );
+    const zstBytes = zlib.zstdCompressSync(sample);
+    const decodedZst = await maybeGunzipResponse(new Response(zstBytes, { status: 200 }));
+    assert.deepEqual(Buffer.from(await decodedZst.arrayBuffer()), sample);
+
+    // Corrupt Zstd frame must reject rather than returning empty 0-byte 200 response
+    const corruptZst = Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd]), Buffer.alloc(32, 0xff)]);
+    await assert.rejects(() => maybeGunzipResponse(new Response(corruptZst, { status: 200 })), /ZSTD_DECODE_FAILED/);
   } finally {
     delete globalThis.__CS2_STATIC_RUNTIME__;
   }

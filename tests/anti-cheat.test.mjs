@@ -723,7 +723,7 @@ test('full-speed legit human stress session (sprint + bhop + 180 flicks + full-a
   }
 });
 
-test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, GUEST IP+UID ban, toid NAT safety, infra IP protection, disk persistence, and CRDT peer sync/unban', async () => {
+test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, UID+IP ban for all accounts, explicit banIp:false override, infra/relay IP protection, disk persistence, and CRDT peer sync/unban', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cs2-ban-test-'));
   const fileA = path.join(dir, 'nodeA-bans.json');
   const fileB = path.join(dir, 'nodeB-bans.json');
@@ -732,12 +732,15 @@ test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, GU
     const nodeA = createBanStore({ filePath: fileA, nodeId: 'ningbo' });
     const nodeB = createBanStore({ filePath: fileB, nodeId: 'xiangyang32' });
 
-    // 1. Protected infra / loopback / relay IPs must NEVER produce a bannable IP hash.
+    // 1. Protected infra / loopback / relay IPs and non-IP 12-char telemetry tokens must NEVER produce a bannable IP hash.
     assert.equal(clusterIpHash('127.0.0.1'), '');
     assert.equal(clusterIpHash('160.30.230.81'), ''); // kunming relay
     assert.equal(clusterIpHash('156.225.18.250'), '');
     assert.equal(clusterIpHash('111.170.156.109'), '');
+    assert.equal(clusterIpHash('122.228.116.58'), ''); // wenzhou node
+    assert.equal(clusterIpHash('175.178.168.136'), ''); // guangzhou node
     assert.equal(clusterIpHash('192.168.1.25'), '');
+    assert.equal(clusterIpHash('92f185b09380'), ''); // 12-char telemetry hash must never be re-hashed as raw IP
     const cheaterIp = '203.0.113.77';
     const cheaterIpHash = nodeA.hashIp(`${cheaterIp}, 160.30.230.81`);
     assert.match(cheaterIpHash, /^[a-f0-9]{20}$/);
@@ -756,18 +759,32 @@ test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, GU
     assert.equal(altCheck.by, 'ip');
     assert.ok(altCheck.remainingSec >= 7 * 86400 - 20);
 
-    // 3. Authenticated toid_* cheater bans UID only (does NOT ban shared campus/cafe IP).
-    const cafeIp = '198.51.100.42';
-    const rToid = nodeA.recordBan({ uid: 'toid_v1_cheater', rawIp: cafeIp, reason: 'SILENT_AIM_DESYNC', now: t0, immediatePersist: true });
-    assert.ok(rToid.uidRecord && !rToid.ipRecord, 'toid account bans UID only');
-    assert.equal(nodeA.checkBan({ uid: 'toid_v1_cheater', rawIp: cafeIp, now: t0 + 1000 }).banned, true);
-    assert.equal(nodeA.checkBan({ uid: 'toid_v1_innocent_roommate', rawIp: cafeIp, now: t0 + 1000 }).banned, false);
+    // 3. Authenticated toid_* cheater ALSO bans BOTH UID and IP by default; explicit banIp:false still allows UID-only;
+    //    protected infra/relay IPs or 12-char telemetry hashes are NEVER IP-banned.
+    const toidIp = '198.51.100.42';
+    const rToid = nodeA.recordBan({ uid: 'toid_v1_cheater', rawIp: toidIp, reason: 'SILENT_AIM_DESYNC', now: t0, immediatePersist: true });
+    assert.ok(rToid.uidRecord && rToid.ipRecord, 'toid account bans BOTH UID and IP by default');
+    assert.equal(nodeA.checkBan({ uid: 'toid_v1_cheater', rawIp: toidIp, now: t0 + 1000 }).banned, true);
+    const toidAltCheck = nodeA.checkBan({ uid: 'toid_v1_alt_account', rawIp: toidIp, now: t0 + 1000 });
+    assert.equal(toidAltCheck.banned, true);
+    assert.equal(toidAltCheck.by, 'ip');
+
+    // Explicit banIp: false override remains available for manual UID-only bans.
+    const manualOnlyIp = '198.51.100.99';
+    const rUidOnly = nodeA.recordBan({ uid: 'toid_v1_uid_only', rawIp: manualOnlyIp, banIp: false, reason: 'MANUAL_BAN', now: t0, immediatePersist: true });
+    assert.ok(rUidOnly.uidRecord && !rUidOnly.ipRecord, 'explicit banIp:false bans UID only');
+    assert.equal(nodeA.checkBan({ uid: 'toid_v1_other_same_ip', rawIp: manualOnlyIp, now: t0 + 1000 }).banned, false);
+
+    // 12-char telemetry IP hash fallback (when gateway cleared banIpHash for a protected relay IP) never creates an IP ban.
+    const rRelay = nodeA.recordBan({ uid: 'toid_v1_via_relay', ipHash: '92f185b09380', reason: 'KD_HS_EXTREME', now: t0, immediatePersist: true });
+    assert.ok(rRelay.uidRecord && !rRelay.ipRecord, '12-char telemetry hash is never IP-banned');
 
     // 4. CRDT cluster merge propagates bans from ningbo -> xiangyang32 cleanly.
     const merged = nodeB.mergeSnapshot(nodeA.exportForPeer(t0 + 2000), t0 + 2000);
     assert.equal(merged, true);
     assert.equal(nodeB.checkBan({ uid: 'GUEST-NEW99', rawIp: cheaterIp, now: t0 + 3000 }).banned, true);
     assert.equal(nodeB.checkBan({ uid: 'toid_v1_cheater', now: t0 + 3000 }).banned, true);
+    assert.equal(nodeB.checkBan({ uid: 'toid_v1_alt_account', rawIp: toidIp, now: t0 + 3000 }).banned, true);
 
     // 5. Disk persistence survives restart (verify active 7-day GUEST ban + IP ban reload cleanly).
     nodeA.persistNow();
@@ -924,4 +941,237 @@ test('browser cursor-warp glitches (rapid desync burst & missed V-spikes) never 
     ac.onInput(psilentReal, { seq: baseSeq + 2, forward: 0, right: 0, yaw: 0.005, pitch: 0, fire: false, moves: [] }, null, baseT + 66);
   }
   assert.ok(realCheaterKicked !== null, 'real pSilent V-spike landing 2 hits must still kick and ban');
+});
+
+test('KD_HS_EXTREME requires 30 human kills, KD > 15 and HS > 90%, excludes bot kills, and sync-kicks live banned sessions', () => {
+  const events = [];
+  const pushedBans = [];
+  const ac = createAntiCheat({
+    mapId: 'de_dust2',
+    enforceMode: 'soft',
+    emitEvent: (ev) => events.push(ev),
+    onBanIssued: (b) => pushedBans.push(b),
+  });
+
+  const makeRoom = (players) => ({ players: new Map(players.map((p) => [p.id, p])) });
+
+  // 1. Bot kills do not count. The rule also requires at least 30 human kills,
+  //    humanKills / max(1, deaths) > 15, and humanHeadshots / humanKills > 90%.
+  let cheaterKicked = null;
+  const cheater = makePlayer('c_kdhs', 'T', { weapon: 'ak47' });
+  const humanVictim = makePlayer('v_human', 'CT', { bot: false });
+  const botVictim = makePlayer('v_bot', 'CT', { bot: true });
+  const room1 = makeRoom([cheater, humanVictim, botVictim]);
+  const cIpHash = clusterIpHash('203.0.113.99');
+  ac.startSession({
+    playerId: cheater.id,
+    uid: 'GUEST-88440',
+    ipHash: 'aaaaaaaaaaaa',
+    banIpHash: cIpHash,
+    name: '干员#88440',
+    room: 'R_KD1',
+    onKick: (info) => { cheaterKicked = info; },
+  });
+  // First kill 20 bots (10 HS + 10 body) + 15 humans (14/15 HS = 93.3%) -> total kills = 35, but humanKills = 15 (KD == 15, NOT > 15)!
+  for (let i = 0; i < 20; i++) {
+    ac.observeRoomEvents(room1, [{
+      type: 'kill',
+      killerId: cheater.id,
+      victimId: botVictim.id,
+      headshot: i < 10,
+      weapon: 'ak47',
+      credited: true,
+    }], 90_000 + i * 200);
+  }
+  for (let i = 0; i < 15; i++) {
+    ac.observeRoomEvents(room1, [{
+      type: 'kill',
+      killerId: cheater.id,
+      victimId: humanVictim.id,
+      headshot: i !== 0, // 14/15 human HS (93.3%)
+      weapon: 'ak47',
+      credited: true,
+    }], 100_000 + i * 2000);
+  }
+  assert.equal(cheaterKicked, null, '20 bot kills + 15 human kills (human KD == 15) must NOT trigger KD > 15 ban');
+  // Another bot headshot still must NOT trigger!
+  ac.observeRoomEvents(room1, [{
+    type: 'kill',
+    killerId: cheater.id,
+    victimId: botVictim.id,
+    headshot: true,
+    weapon: 'ak47',
+    credited: true,
+  }], 135_000);
+  assert.equal(cheaterKicked, null, 'bot kills never trigger KD_HS_EXTREME');
+  // 16–29 human kills satisfy KD and HS, but remain below the 30-kill sample minimum.
+  for (let humanKills = 16; humanKills < 30; humanKills++) {
+    ac.observeRoomEvents(room1, [{
+      type: 'kill',
+      killerId: cheater.id,
+      victimId: humanVictim.id,
+      headshot: true,
+      weapon: 'ak47',
+      credited: true,
+    }], 140_000 + (humanKills - 16) * 1000);
+  }
+  assert.equal(cheaterKicked, null, '29 human kills must remain below the 30-kill sample minimum');
+  // The 30th human kill reaches the minimum. Human KD is 30 and HS is 29/30.
+  ac.observeRoomEvents(room1, [{
+    type: 'kill',
+    killerId: cheater.id,
+    victimId: humanVictim.id,
+    headshot: true,
+    weapon: 'ak47',
+    credited: true,
+  }], 154_000);
+  assert.ok(cheaterKicked !== null, 'human KD > 15 & human HS > 90% triggers instant kick');
+  assert.equal(cheaterKicked.reason, 'KD_HS_EXTREME');
+  assert.ok(cheaterKicked.message.includes('30 天'), `kick message includes 30-day duration: ${cheaterKicked.message}`);
+  const kdBan = pushedBans.find((b) => b.uid === 'GUEST-88440');
+  assert.ok(kdBan && kdBan.banIp === true, 'GUEST KD_HS_EXTREME bans UID + IP');
+  assert.equal(kdBan.durationMs, 30 * DAY_MS, 'KD_HS_EXTREME ban duration is exactly 30 days');
+  assert.equal(ac.checkBan({ uid: 'GUEST-NEW', ipHash: cIpHash, now: 141_000 }).banned, true);
+  assert.ok(events.some((e) => e.rule === 'KD_HS_EXTREME' && e.val.hk === 30 && e.val.hhs === 29 && e.val.kd === 30 && e.val.hsPct === 97));
+  assert.ok(events.some((e) => e.rule === 'AC_ENFORCE_KICK' && e.val.trigger === 'KD_HS_EXTREME' && e.val.banDays === 30));
+
+  // 2. Authenticated toid_* cheater with deaths: 31 human kills / 2 deaths (KD = 15.5 > 15), 28/31 HS (90.32% > 90%) -> 30d UID+IP ban.
+  let toidKicked = null;
+  const toidCheater = makePlayer('c_toid', 'CT', { weapon: 'deagle' });
+  const enemy = makePlayer('v_enemy', 'T', { bot: false });
+  const room2 = makeRoom([toidCheater, enemy]);
+  const toidCheaterIpHash = clusterIpHash('198.51.100.77');
+  ac.startSession({
+    playerId: toidCheater.id,
+    uid: 'toid_v1_extreme_aim',
+    ipHash: 'bbbbbbbbbbbb',
+    banIpHash: toidCheaterIpHash,
+    name: '中国时刻',
+    room: 'R_KD2',
+    onKick: (info) => { toidKicked = info; },
+  });
+  // Record 2 deaths first
+  ac.observeRoomEvents(room2, [
+    { type: 'kill', killerId: enemy.id, victimId: toidCheater.id, headshot: false, weapon: 'ak47', credited: true },
+    { type: 'kill', killerId: enemy.id, victimId: toidCheater.id, headshot: false, weapon: 'ak47', credited: true },
+  ], 200_000);
+  // 30 human kills / 2 deaths = KD 15.0 (not > 15) with 27/30 = 90.0% HS
+  for (let i = 0; i < 30; i++) {
+    ac.observeRoomEvents(room2, [{
+      type: 'kill',
+      killerId: toidCheater.id,
+      victimId: enemy.id,
+      headshot: i < 27,
+      weapon: 'deagle',
+      credited: true,
+    }], 205_000 + i * 1000);
+  }
+  assert.equal(toidKicked, null, '30/2 (KD == 15) and 90.0% HS must not trigger');
+  // 31st human kill (HS): 31/2 = 15.5 > 15, 28/31 = 90.32% > 90% -> triggers 30-day UID+IP ban!
+  ac.observeRoomEvents(room2, [{
+    type: 'kill',
+    killerId: toidCheater.id,
+    victimId: enemy.id,
+    headshot: true,
+    weapon: 'deagle',
+    credited: true,
+  }], 240_000);
+  assert.ok(toidKicked !== null, '31/2 (15.5 KD) & 28/31 (90.3% HS) triggers kick');
+  const toidBan = pushedBans.find((b) => b.uid === 'toid_v1_extreme_aim');
+  assert.ok(toidBan && toidBan.banIp === true && toidBan.durationMs === 30 * DAY_MS, 'toid KD_HS_EXTREME issues 30-day UID+IP ban');
+  const altSameIpCheck = ac.checkBan({ uid: 'toid_v1_alt_same_ip', ipHash: toidCheaterIpHash, now: 241_000 });
+  assert.equal(altSameIpCheck.banned, true);
+  assert.equal(altSameIpCheck.by, 'ip');
+
+  // 3. At the 30-kill minimum with KD > 15, exactly 90.0% HS must not trigger.
+  let hs90Kicked = null;
+  const p90 = makePlayer('p_hs90', 'T');
+  const room3 = makeRoom([p90, humanVictim]);
+  ac.startSession({ playerId: p90.id, uid: 'toid_hs90', ipHash: 'cccccccccccc', name: 'Exact90', room: 'R_KD3', onKick: (info) => { hs90Kicked = info; } });
+  for (let i = 0; i < 30; i++) {
+    ac.observeRoomEvents(room3, [{
+      type: 'kill',
+      killerId: p90.id,
+      victimId: humanVictim.id,
+      headshot: i >= 3, // 27/30 = exactly 90.0%
+      weapon: 'ak47',
+      credited: true,
+    }], 300_000 + i * 1000);
+  }
+  assert.equal(hs90Kicked, null, 'exact 90.0% HS (18/20) must not trigger > 90% rule');
+
+  // 4. Bot kills cannot satisfy the 30-human-kill minimum. At 29 human kills
+  //    the player stays below the threshold, then the 30th human kill triggers.
+  let botFarmKicked = null;
+  const botFarmer = makePlayer('p_botfarm', 'CT');
+  const room4 = makeRoom([botFarmer, botVictim, humanVictim]);
+  ac.startSession({ playerId: botFarmer.id, uid: 'toid_botfarm', ipHash: 'dddddddddddd', name: 'BotWarmup', room: 'R_KD4', onKick: (info) => { botFarmKicked = info; } });
+  for (let i = 0; i < 30; i++) {
+    ac.observeRoomEvents(room4, [{
+      type: 'kill',
+      killerId: botFarmer.id,
+      victimId: botVictim.id,
+      headshot: true,
+      weapon: 'ak47',
+      credited: true,
+    }], 400_000 + i * 1000);
+  }
+  assert.equal(botFarmKicked, null, '30 bot kills alone must not satisfy the human-kill minimum');
+  for (let i = 0; i < 29; i++) {
+    ac.observeRoomEvents(room4, [{
+      type: 'kill',
+      killerId: botFarmer.id,
+      victimId: humanVictim.id,
+      headshot: true,
+      weapon: 'ak47',
+      credited: true,
+    }], 440_000 + i * 1000);
+  }
+  assert.equal(botFarmKicked, null, '30 bot kills plus 29 human kills must remain below the human-kill minimum');
+  ac.observeRoomEvents(room4, [{
+    type: 'kill',
+    killerId: botFarmer.id,
+    victimId: humanVictim.id,
+    headshot: true,
+    weapon: 'ak47',
+    credited: true,
+  }], 470_000);
+  assert.equal(botFarmKicked?.reason, 'KD_HS_EXTREME', 'the 30th human kill triggers regardless of bot-kill totals');
+
+  // 5. Shadow mode logs KD_HS_EXTREME without kicking or banning.
+  const shadowEvents = [];
+  let shadowKicked = null;
+  const shadowAc = createAntiCheat({ mapId: 'de_dust2', enforceMode: 'shadow', emitEvent: (ev) => shadowEvents.push(ev) });
+  const pShadow = makePlayer('p_shadow', 'T');
+  const room5 = makeRoom([pShadow, humanVictim]);
+  shadowAc.startSession({ playerId: pShadow.id, uid: 'toid_shadow', ipHash: 'eeeeeeeeeeee', name: 'ShadowTest', room: 'R_KD5', onKick: (info) => { shadowKicked = info; } });
+  for (let i = 0; i < 30; i++) {
+    shadowAc.observeRoomEvents(room5, [{
+      type: 'kill',
+      killerId: pShadow.id,
+      victimId: humanVictim.id,
+      headshot: true,
+      weapon: 'ak47',
+      credited: true,
+    }], 500_000 + i * 1000);
+  }
+  assert.equal(shadowKicked, null, 'shadow mode must not kick');
+  assert.ok(shadowEvents.some((e) => e.rule === 'KD_HS_EXTREME'), 'shadow mode still logs KD_HS_EXTREME');
+
+  // 6. mergeBans() immediately kicks an already-connected session matching a synced/manual ban.
+  let syncedKicked = null;
+  const remoteAc = createAntiCheat({ mapId: 'de_mirage', enforceMode: 'soft' });
+  remoteAc.startSession({
+    playerId: 'live_cheater',
+    uid: 'toid_v1_extreme_aim',
+    ipHash: 'ffffffffffff',
+    name: '中国时刻',
+    room: 'R_MIRAGE',
+    onKick: (info) => { syncedKicked = info; },
+  });
+  const changed = remoteAc.mergeBans(ac.banStore.exportForPeer(250_000), 250_000);
+  assert.equal(changed, true);
+  assert.ok(syncedKicked !== null, 'mergeBans immediately kicks already-connected banned session');
+  assert.equal(syncedKicked.reason, 'KD_HS_EXTREME');
+  assert.ok(syncedKicked.message.includes('29 天 23 小时') || syncedKicked.message.includes('30 天'), `synced kick message includes ~30-day ban: ${syncedKicked.message}`);
 });

@@ -1,8 +1,8 @@
-# Windows 本机与便携版构建
+# Windows 便携版构建记录
 
-当前推荐使用[在线最新版](https://cs2.duskrain.cn/)。旧的预打包 Windows ZIP 已从项目介绍撤下，不再标记为「当前包」；旧离线包不会自动更新本地客户端和人机服务器。
+> **历史记录**　本文保留上游 Windows 便携包的构建流程。当前九图项目使用[本地启动器](../本地使用说明.md)，和朋友联机请看[联机说明](../ONLINE.md)。
 
-## 从当前源码运行
+## 旧版单图服务
 
 安装 Node.js 22.12 或更新版本，在项目目录执行：
 
@@ -13,7 +13,7 @@ npm run build
 npm start
 ```
 
-打开 [localhost:3000](http://localhost:3000/)。也可在依赖与资源齐全后使用 `Start-Game.cmd`；启动、停止与联机见 [ONLINE.md](../ONLINE.md)。
+上游单图服务使用 [localhost:3000](http://localhost:3000/)。
 
 ## 自行生成便携包
 
@@ -33,4 +33,4 @@ python deploy/package-portable.py
 
 朋友收到后解压整个目录，游戏期间保留启动窗口。在线模式用相同房间码加入；离线房间只存在于当前电脑。
 
-本页提供当前源码的构建方法，没有新的预打包 ZIP 下载。自行分发前应校验 ZIP、解压后的文件清单，并验证在线和离线启动。素材归属见 [ASSETS.md](ASSETS.md)。
+自行分发前应校验 ZIP、解压后的文件清单，并验证在线和离线启动。素材归属见 [ASSETS.md](ASSETS.md)。

@@ -1,6 +1,7 @@
 import {alignC4Viewmodel,c4Display,c4KeypadText} from './c4-display.js';
 import * as THREE from 'three';
 import {gameGLTFLoader} from './gltf-loader.js';
+import {fetchCachedAsset} from './loading.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { UTILITY_IDS } from '../shared/equipment.js';
 import { WEAPONS, getWeapon } from '../shared/weapons.js';
@@ -11,6 +12,8 @@ import { loadedSkin, requestSkin, resolveFallbackSkin, retainSkin, releaseSkin }
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
 import {DEFAULT_AGENT_IDS,getAgent} from '../shared/agents.js';
 import {loadAgentArms,loadedAgentArms,requestAgentArms,retainAgentArms,releaseAgentArms} from './agent-arms.js';
+import {DEFAULT_GLOVE_ID,normalizeGloveId} from '../shared/gloves.js';
+import {loadedGlove,requestGlove,applyGloveToArms} from './glove-assets.js';
 import {playWeaponAction,beginWeaponInspect,cancelWeaponInspect} from './viewmodel-animation.js';
 
 const loader = gameGLTFLoader();
@@ -21,7 +24,13 @@ const weaponKeys = { ak47:'rifle', m4a1:'m4a1', awp:'sniper', pistol:'pistol', u
 
 export async function loadViewModels(library) {
   Object.assign(weaponSources, library);
-  const results=await Promise.all([loader.loadAsync('assets/viewmodel/animations.glb'),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
+  const animUrl = new URL('assets/viewmodel/animations.glb', document.baseURI).href;
+  const loadAnim = async () => {
+    const resp = await fetchCachedAsset(animUrl);
+    if (!resp.ok) throw new Error(`视图动作加载失败 (${resp.status})`);
+    return loader.parseAsync(await resp.arrayBuffer(), new URL('.', animUrl).href);
+  };
+  const results=await Promise.all([loadAnim(),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
   animationSource=results[0];
 }
 
@@ -47,6 +56,7 @@ export class ViewWeapon {
     this.clock = 0;
     this.aimBlend=0;
     this.id = '';
+    this.gloveId = DEFAULT_GLOVE_ID;
     this.cache = new Map();
     this.inverseRig = new THREE.Matrix4();
     this.attachmentMatrix = new THREE.Matrix4();
@@ -57,12 +67,13 @@ export class ViewWeapon {
 
   }
 
-  build(id,skinId,agentId) {
+  build(id,skinId,agentId,gloveId=DEFAULT_GLOVE_ID) {
     const source = loadedSkin(skinId)||weaponSources[weaponKeys[id]];
     if (!source) throw new Error(`Missing original viewmodel weapon: ${id}`);
     const armSource=loadedAgentArms(agentId);
     if(!armSource)throw new Error(`Missing original first-person agent arms: ${agentId}`);
     const root = new THREE.Group(), arms = clone(armSource.scene), weapon = clone(source.scene), mount = new THREE.Group();
+    const disposeGlove = applyGloveToArms(arms, gloveId);
     // World models have a convenience wrapper. First-person animation needs
     // the unmodified authored coordinates inside it, never a Box3 recenter.
     const normalization = weapon.getObjectByName('normalization');
@@ -100,7 +111,7 @@ export class ViewWeapon {
     }
     const wpn = arms.getObjectByName('wpn');
     retainSkin(skinId);retainAgentArms(agentId);
-    const item = { root, arms, weapon, mount, mixer, actions, wpn, current:null, actionName:'',skinId,agentId };
+    const item = { root, arms, weapon, mount, mixer, actions, wpn, current:null, actionName:'',skinId,agentId,gloveId,disposeGlove };
     mixer.addEventListener('finished', event => {
       if (item.current !== event.action) return;
       if (item.actionName === 'plant' && this.planting) return; // Hold the lowered pose until the server resolves the action.
@@ -130,24 +141,26 @@ export class ViewWeapon {
     return playWeaponAction(item,name,fade,duration);
   }
 
-  set(id,skinId,agentId=this.agentId||'ct-sas') {
+  set(id,skinId,agentId=this.agentId||'ct-sas',gloveId=this.gloveId||DEFAULT_GLOVE_ID) {
     if (!WEAPONS[id]&&!UTILITY_IDS.includes(id)&&id!=='c4') {this.group.visible=false;return;}
     if(UTILITY_IDS.includes(id)||id==='c4')skinId=id;else if(getSkin(skinId)?.weapon!==id)skinId=STARTER_SKINS[id]||DEFAULT_SKINS[id];
     if(!getAgent(agentId))agentId='ct-sas';requestAgentArms(agentId);
     const fallback=DEFAULT_AGENT_IDS[getAgent(agentId).team];requestAgentArms(fallback);
     const visibleAgent=loadedAgentArms(agentId)?agentId:fallback;
+    const wantedGlove=normalizeGloveId(gloveId);requestGlove(wantedGlove);
+    const visibleGlove=loadedGlove(wantedGlove)?wantedGlove:DEFAULT_GLOVE_ID;
     requestSkin(skinId);
     const fallbackSkin=resolveFallbackSkin(skinId,id);
     if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
-    const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin+':'+visibleAgent;
+    const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin+':'+visibleAgent+':'+visibleGlove;
     if(!loadedSkin(visibleSkin)||!loadedAgentArms(visibleAgent)){this.waiting=true;this.rig.visible=false;return;}this.waiting=false;this.rig.visible=true;
-    if (id === this.id && this.skinId===visibleSkin && this.agentId===visibleAgent) return;
+    if (id === this.id && this.skinId===visibleSkin && this.agentId===visibleAgent && this.gloveId===visibleGlove) return;
     if (this.active) { this.rig.remove(this.active.root); this.active.flash.visible=false; this.active.light.intensity=0; }
-    this.id=id;this.skinId=visibleSkin;this.agentId=visibleAgent;
-    if (!this.cache.has(cacheKey)) this.cache.set(cacheKey,this.build(id,visibleSkin,visibleAgent));
+    this.id=id;this.skinId=visibleSkin;this.agentId=visibleAgent;this.gloveId=visibleGlove;
+    if (!this.cache.has(cacheKey)) this.cache.set(cacheKey,this.build(id,visibleSkin,visibleAgent,visibleGlove));
     this.active=this.cache.get(cacheKey); this.rig.add(this.active.root);
     this.cache.delete(cacheKey);this.cache.set(cacheKey,this.active);
-    while(this.cache.size>4){const key=this.cache.keys().next().value,item=this.cache.get(key);this.cache.delete(key);disposeInstanceAnimation(item.mixer,item.root);disposeInstanceSkeletons(item.root);item.display?.dispose();item.flash.geometry.dispose();item.flash.material.dispose();item.root.removeFromParent();releaseSkin(item.skinId);releaseAgentArms(item.agentId);}
+    while(this.cache.size>4){const key=this.cache.keys().next().value,item=this.cache.get(key);this.cache.delete(key);disposeInstanceAnimation(item.mixer,item.root);disposeInstanceSkeletons(item.root);item.disposeGlove?.();item.display?.dispose();item.flash.geometry.dispose();item.flash.material.dispose();item.root.removeFromParent();releaseSkin(item.skinId);releaseAgentArms(item.agentId);}
     this.active.mixer.stopAllAction();
     this.playOn(this.active,'draw',0);
     this.active.mixer.update(0);
@@ -211,9 +224,9 @@ export class ViewWeapon {
     item.mount.updateWorldMatrix(false,true);
   }
 
-  update(dt,p,scoped,{optic=false}={}) {
+  update(dt,p,scoped,{optic=false,gloveId=null}={}) {
     dt=Math.min(.1,Math.max(0,dt||0));this.clock+=dt;
-    if(p?.weapon)this.set(p.weapon,p.skinId,p.agentId||DEFAULT_AGENT_IDS[p.team]||'ct-sas');
+    if(p?.weapon)this.set(p.weapon,p.skinId,p.agentId||DEFAULT_AGENT_IDS[p.team]||'ct-sas',gloveId||p.gloveId||this.gloveId||DEFAULT_GLOVE_ID);
     this.group.visible=Boolean(p?.alive&&!scoped&&!this.waiting&&this.id===p?.weapon);
     if(!p||!this.active)return;
     if(this.opticActive!==optic){this.opticActive=optic;if(['sg553','aug'].includes(this.id))this.playOn(this.active,optic?'aimIdle':'idle',.1);}
@@ -257,6 +270,7 @@ export class ViewWeapon {
     for(const item of this.cache.values()){
       disposeInstanceAnimation(item.mixer,item.root);
       disposeInstanceSkeletons(item.root,skeletons);
+      item.disposeGlove?.();
       item.display?.dispose();item.flash.geometry.dispose();item.flash.material.dispose();
       item.root.removeFromParent();
       releaseSkin(item.skinId);

@@ -85,4 +85,8 @@ export function deviceTypeSummary(storage = preferences) {
   };
 }
 
-export const assetManifestName = () => mobileDevice() ? 'asset-manifest-mobile.json' : 'asset-manifest.json';
+export const assetManifestName = () => {
+  const rt = globalThis.__CS2_STATIC_RUNTIME__;
+  if (mobileDevice()) return rt?.assetManifestMobileName || 'asset-manifest-mobile.json';
+  return rt?.assetManifestName || 'asset-manifest.json';
+};

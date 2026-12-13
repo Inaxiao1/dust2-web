@@ -12,8 +12,16 @@
  *   and client-next alike.
  */
 import { SKINS, getSkin } from './skins.js';
+import { GLOVES, DEFAULT_GLOVE_ID, getGlove } from './gloves.js';
 import { AGENT_CATALOG, DEFAULT_AGENT_IDS, getAgent } from './agents.js';
 import { WEAPONS, getWeapon } from './weapons.js';
+import {
+  CASE_RARITIES,
+  getCaseSourceForSkin,
+  getCaseSourceForGlove,
+  createEmptyEconomy,
+  normalizeEconomy,
+} from './cases.js';
 
 export const PROGRESSION_SCHEMA_VERSION = 1;
 
@@ -37,6 +45,8 @@ export const STARTER_SKIN_SET = new Set([
 
 export const STARTER_AGENTS = Object.freeze({ ...DEFAULT_AGENT_IDS });
 export const STARTER_AGENT_SET = new Set(Object.values(STARTER_AGENTS));
+export const STARTER_GLOVE_ID = DEFAULT_GLOVE_ID;
+export const STARTER_GLOVE_SET = new Set([STARTER_GLOVE_ID]);
 
 /** Curated Bilibili Toy Follow (关注 UP 主) exclusive rewards */
 export const TOY_FOLLOW_SKIN_IDS = Object.freeze([
@@ -232,25 +242,42 @@ for (const [weapon, list] of weaponSkinBuckets) {
         summary: formatGrowthSummary(cfg, weapon),
       }));
     } else {
-      const idx = remaining.findIndex((s) => s.id === skin.id);
-      const tierCfg = GENERIC_TIERS[Math.min(GENERIC_TIERS.length - 1, Math.max(0, idx))];
-      const cfg = {
-        kills: tierCfg.kills,
-        matches: tierCfg.matches,
-        weaponKills: weapon === 'knife' ? 0 : tierCfg.weaponKills,
-        mode: tierCfg.mode,
-        tier: tierCfg.tier,
-        label: tierCfg.label,
-      };
-      skinRequirements.set(skin.id, Object.freeze({
-        kind: 'skin',
-        itemId: skin.id,
-        type: 'growth',
-        weapon,
-        ...cfg,
-        title: cfg.label,
-        summary: formatGrowthSummary(cfg, weapon),
-      }));
+      const caseSrc = getCaseSourceForSkin(skin.id);
+      if (caseSrc) {
+        const rarityInfo = CASE_RARITIES[caseSrc.rarity] || CASE_RARITIES.milspec;
+        skinRequirements.set(skin.id, Object.freeze({
+          kind: 'skin',
+          itemId: skin.id,
+          type: 'case',
+          weapon,
+          caseId: caseSrc.caseId,
+          caseName: caseSrc.caseName,
+          rarity: caseSrc.rarity,
+          tier: rarityInfo.order,
+          title: `${caseSrc.caseName} · ${rarityInfo.label}`,
+          summary: `开启「${caseSrc.caseName}」解锁`,
+        }));
+      } else {
+        const idx = remaining.findIndex((s) => s.id === skin.id);
+        const tierCfg = GENERIC_TIERS[Math.min(GENERIC_TIERS.length - 1, Math.max(0, idx))];
+        const cfg = {
+          kills: tierCfg.kills,
+          matches: tierCfg.matches,
+          weaponKills: weapon === 'knife' ? 0 : tierCfg.weaponKills,
+          mode: tierCfg.mode,
+          tier: tierCfg.tier,
+          label: tierCfg.label,
+        };
+        skinRequirements.set(skin.id, Object.freeze({
+          kind: 'skin',
+          itemId: skin.id,
+          type: 'growth',
+          weapon,
+          ...cfg,
+          title: cfg.label,
+          summary: formatGrowthSummary(cfg, weapon),
+        }));
+      }
     }
   }
 }
@@ -297,6 +324,34 @@ for (const agent of AGENT_CATALOG) {
   }
 }
 
+const gloveRequirements = new Map();
+for (const glove of GLOVES) {
+  if (STARTER_GLOVE_SET.has(glove.id)) {
+    gloveRequirements.set(glove.id, Object.freeze({
+      kind: 'glove',
+      itemId: glove.id,
+      type: 'starter',
+      tier: 0,
+      title: '开局原厂手套',
+      summary: '开局自带',
+    }));
+  } else {
+    const caseSrc = getCaseSourceForGlove(glove.id);
+    gloveRequirements.set(glove.id, Object.freeze({
+      kind: 'glove',
+      itemId: glove.id,
+      type: 'case',
+      caseId: caseSrc?.caseId || 'case_pioneer_sport',
+      caseName: caseSrc?.caseName || '武器箱',
+      caseIds: Object.freeze(caseSrc?.caseIds || ['case_pioneer_sport']),
+      rarity: 'exceedingly_rare',
+      tier: 6,
+      title: '武器箱罕见金色物品 ★',
+      summary: `开启「${caseSrc?.caseName || '主题武器箱'}」出金解锁`,
+    }));
+  }
+}
+
 function formatGrowthSummary(cfg, weaponId = null) {
   const parts = [];
   if (cfg.weaponKills > 0 && weaponId) {
@@ -321,9 +376,12 @@ export function createEmptyProgress(uid = '') {
     weaponKills: {},
     grantedSkins: [],
     grantedAgents: [],
+    grantedGloves: [],
     bonusXp: 0,
+    economy: createEmptyEconomy(),
     customItems: {},
     readMailIds: [],
+    claimedVideoIds: [],
     claimedMailIds: [],
     social: {
       followed: false,
@@ -410,9 +468,12 @@ export function normalizeProgress(raw, fallbackUid = '') {
   }
   base.grantedSkins = cleanIdList(raw.grantedSkins, 500, (id) => Boolean(getSkin(id)));
   base.grantedAgents = cleanIdList(raw.grantedAgents, 100, (id) => Boolean(getAgent(id)));
+  base.grantedGloves = cleanIdList(raw.grantedGloves, 64, (id) => Boolean(getGlove(id)));
   base.bonusXp = clampInt(raw.bonusXp);
+  base.economy = normalizeEconomy(raw.economy);
   base.customItems = normalizeCustomItems(raw.customItems);
   const mailIdOk = (id) => /^[a-zA-Z0-9_.:-]{1,64}$/.test(id);
+  base.claimedVideoIds = cleanIdList(raw.claimedVideoIds, 500, id => /^BV1[0-9A-Za-z]{9}$/.test(id));
   base.claimedMailIds = cleanIdList(raw.claimedMailIds, 300, mailIdOk);
   base.readMailIds = cleanIdList([...(Array.isArray(raw.readMailIds) ? raw.readMailIds : []), ...base.claimedMailIds], 300, mailIdOk);
   const s = raw.social && typeof raw.social === 'object' ? raw.social : {};
@@ -439,8 +500,63 @@ export function mergeProgress(localRaw, remoteRaw, uid = '') {
   }
   const grantedSkins = [...new Set([...a.grantedSkins, ...b.grantedSkins])].slice(0, 500);
   const grantedAgents = [...new Set([...a.grantedAgents, ...b.grantedAgents])].slice(0, 100);
+  const grantedGloves = [...new Set([...a.grantedGloves, ...b.grantedGloves])].slice(0, 64);
   const claimedMailIds = [...new Set([...a.claimedMailIds, ...b.claimedMailIds])].slice(0, 300);
   const readMailIds = [...new Set([...a.readMailIds, ...b.readMailIds, ...claimedMailIds])].slice(0, 300);
+  // Economy merge: pick the more-progressed consumable state (higher opens/spent/earned, tie-broken by updatedAt)
+  // so opening a case or spending points on one device never duplicates spent resources on cloud sync,
+  // while unlocked skins/gloves and claimedLevel always stay strictly monotone!
+  const econScore = (p) => (p.economy.totalCasesOpened * 100000) + p.economy.totalPointsSpent + p.economy.totalPointsEarned;
+  const primaryEcon = econScore(b) > econScore(a)
+    ? b.economy
+    : econScore(a) > econScore(b)
+      ? a.economy
+      : (b.updatedAt >= a.updatedAt ? b.economy : a.economy);
+  const mergedDrops = [...a.economy.recentDrops, ...b.economy.recentDrops]
+    .sort((x, y) => (y.at || 0) - (x.at || 0))
+    .filter((d, idx, arr) => arr.findIndex((o) => o.at === d.at && o.itemId === d.itemId && o.caseId === d.caseId) === idx)
+    .slice(0, 12);
+  const aDropDay = a.economy.dailyDropDay || '';
+  const bDropDay = b.economy.dailyDropDay || '';
+  let dailyDropDay = '';
+  let dailyDrops = 0;
+  if (aDropDay && bDropDay) {
+    if (aDropDay === bDropDay) {
+      dailyDropDay = aDropDay;
+      dailyDrops = Math.max(a.economy.dailyDrops || 0, b.economy.dailyDrops || 0);
+    } else if (bDropDay > aDropDay) {
+      dailyDropDay = bDropDay;
+      dailyDrops = b.economy.dailyDrops || 0;
+    } else {
+      dailyDropDay = aDropDay;
+      dailyDrops = a.economy.dailyDrops || 0;
+    }
+  } else if (bDropDay) {
+    dailyDropDay = bDropDay;
+    dailyDrops = b.economy.dailyDrops || 0;
+  } else if (aDropDay) {
+    dailyDropDay = aDropDay;
+    dailyDrops = a.economy.dailyDrops || 0;
+  }
+  const mergedCases = { ...(primaryEcon.cases || {}) };
+  if (a.economy.totalCasesOpened === b.economy.totalCasesOpened && a.economy.totalPointsSpent === b.economy.totalPointsSpent) {
+    for (const src of [a.economy.cases || {}, b.economy.cases || {}]) {
+      for (const [cid, qty] of Object.entries(src)) {
+        mergedCases[cid] = Math.max(mergedCases[cid] || 0, Number(qty) || 0);
+      }
+    }
+  }
+  const economy = normalizeEconomy({
+    ...primaryEcon,
+    cases: mergedCases,
+    totalPointsEarned: Math.max(a.economy.totalPointsEarned, b.economy.totalPointsEarned),
+    totalPointsSpent: Math.max(a.economy.totalPointsSpent, b.economy.totalPointsSpent),
+    totalCasesOpened: Math.max(a.economy.totalCasesOpened, b.economy.totalCasesOpened),
+    claimedLevel: Math.max(a.economy.claimedLevel, b.economy.claimedLevel),
+    dailyDropDay,
+    dailyDrops,
+    recentDrops: mergedDrops,
+  });
   const customItems = { ...a.customItems };
   for (const [id, item] of Object.entries(b.customItems)) {
     const prev = customItems[id];
@@ -469,9 +585,12 @@ export function mergeProgress(localRaw, remoteRaw, uid = '') {
     weaponKills,
     grantedSkins,
     grantedAgents,
+    grantedGloves,
     bonusXp: Math.max(a.bonusXp, b.bonusXp),
+    economy,
     customItems,
     readMailIds,
+    claimedVideoIds: [...new Set([...a.claimedVideoIds, ...b.claimedVideoIds])],
     claimedMailIds,
     social: {
       followed: a.social.followed || b.social.followed,
@@ -502,17 +621,35 @@ export function getAgentUnlockRequirement(agentId) {
   return agentRequirements.get(agent.id) || null;
 }
 
+export function getGloveUnlockRequirement(gloveId) {
+  const glove = getGlove(gloveId);
+  if (!glove) return null;
+  return gloveRequirements.get(glove.id) || null;
+}
+
 export function evaluateRequirement(req, progressRaw) {
   if (!req) return { unlocked: false, pct: 0, progressText: '未知物品', actionLabel: '未解锁' };
   const p = normalizeProgress(progressRaw);
   if (req.kind === 'skin' && p.grantedSkins.includes(req.itemId)) {
-    return { unlocked: true, pct: 100, progressText: '已通过邮件/活动赠送解锁', actionLabel: '已拥有' };
+    return { unlocked: true, pct: 100, progressText: req.type === 'case' ? `已通过「${req.caseName || '武器箱'}」开箱解锁` : '已通过开箱/活动解锁', actionLabel: '已拥有' };
   }
   if (req.kind === 'agent' && p.grantedAgents.includes(req.itemId)) {
     return { unlocked: true, pct: 100, progressText: '已通过邮件/活动赠送解锁', actionLabel: '已拥有' };
   }
+  if (req.kind === 'glove' && p.grantedGloves.includes(req.itemId)) {
+    return { unlocked: true, pct: 100, progressText: '已通过武器箱出金解锁 ★', actionLabel: '已拥有' };
+  }
   if (req.type === 'starter') {
     return { unlocked: true, pct: 100, progressText: '开局原厂基础装备', actionLabel: '已拥有' };
+  }
+  if (req.type === 'case') {
+    return {
+      unlocked: false,
+      pct: 0,
+      progressText: req.summary || '开启对应武器箱解锁',
+      actionLabel: `前往「${req.caseName || '开箱工坊'}」`,
+      caseId: req.caseId || null,
+    };
   }
   if (req.type === 'toy_follow') {
     const unlocked = p.social.followed;
@@ -594,6 +731,20 @@ export function isAgentUnlocked(agentId, progress) {
   return evaluateRequirement(req, progress).unlocked;
 }
 
+export function isGloveUnlocked(gloveId, progress) {
+  const glove = getGlove(gloveId);
+  if (!glove) return false;
+  if (STARTER_GLOVE_SET.has(glove.id)) return true;
+  if (Array.isArray(progress?.grantedGloves) && progress.grantedGloves.includes(glove.id)) return true;
+  return false;
+}
+
+export function enforceUnlockedGlove(gloveId, progress) {
+  const candidate = getGlove(gloveId);
+  if (candidate && isGloveUnlocked(candidate.id, progress)) return candidate.id;
+  return STARTER_GLOVE_ID;
+}
+
 /**
  * Normalize & gate a skin loadout against unlocked progression.
  * Any missing, invalid, or locked skin falls back to that weapon's vanilla starter model!
@@ -665,20 +816,25 @@ export function computeCareerLevel(progressRaw) {
 export function countUnlockedSummary(progress) {
   let skinsUnlocked = 0;
   let agentsUnlocked = 0;
+  let glovesUnlocked = 0;
   for (const skin of SKINS) if (isSkinUnlocked(skin.id, progress)) skinsUnlocked++;
   for (const agent of AGENT_CATALOG) if (isAgentUnlocked(agent.id, progress)) agentsUnlocked++;
+  for (const glove of GLOVES) if (isGloveUnlocked(glove.id, progress)) glovesUnlocked++;
   return {
     skinsUnlocked,
     skinsTotal: SKINS.length,
     agentsUnlocked,
     agentsTotal: AGENT_CATALOG.length,
+    glovesUnlocked,
+    glovesTotal: GLOVES.length,
   };
 }
 
-/** Find newly unlocked skins and agents between two progress snapshots. */
+/** Find newly unlocked skins, agents, and gloves between two progress snapshots. */
 export function diffNewUnlocks(beforeProgress, afterProgress) {
   const skins = [];
   const agents = [];
+  const gloves = [];
   for (const skin of SKINS) {
     if (!isSkinUnlocked(skin.id, beforeProgress) && isSkinUnlocked(skin.id, afterProgress)) {
       skins.push(skin);
@@ -689,5 +845,10 @@ export function diffNewUnlocks(beforeProgress, afterProgress) {
       agents.push(agent);
     }
   }
-  return { skins, agents };
+  for (const glove of GLOVES) {
+    if (!isGloveUnlocked(glove.id, beforeProgress) && isGloveUnlocked(glove.id, afterProgress)) {
+      gloves.push(glove);
+    }
+  }
+  return { skins, agents, gloves };
 }

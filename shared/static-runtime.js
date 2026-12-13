@@ -84,7 +84,11 @@ export function getStaticRuntime() {
   const mapBaseURL = cleanBaseURL(raw.mapBaseURL);
   const bundledAssetSet = new Set(Array.isArray(raw.bundledAssets) ? raw.bundledAssets : []);
   const bundledGzAssetSet = new Set(Array.isArray(raw.bundledGzAssets) ? raw.bundledGzAssets : []);
+  const bundledZstAssetSet = new Set(Array.isArray(raw.bundledZstAssets) ? raw.bundledZstAssets : []);
   const bundledMapSet = new Set(Array.isArray(raw.bundledMaps) ? raw.bundledMaps : []);
+  const bundledAssetMeta = raw.bundledAssetMeta && typeof raw.bundledAssetMeta === 'object'
+    ? Object.freeze(raw.bundledAssetMeta)
+    : Object.freeze({});
   cachedSource = raw;
   cachedRuntime = Object.freeze({
     gameServerOrigin,
@@ -93,11 +97,18 @@ export function getStaticRuntime() {
     mapBaseURL,
     bundledAssetSet,
     bundledGzAssetSet,
+    bundledZstAssetSet,
+    bundledAssetMeta,
     bundledMapSet,
     bundledMapsGz: raw.bundledMapsGz !== false,
+    bundledMapsZst: raw.bundledMapsZst === true,
     bundledMapsBinExt: typeof raw.bundledMapsBinExt === 'string' ? raw.bundledMapsBinExt : '',
     staticPlayPath: typeof raw.staticPlayPath === 'string' && raw.staticPlayPath ? raw.staticPlayPath : './play.html',
     staticLobbyPath: typeof raw.staticLobbyPath === 'string' && raw.staticLobbyPath ? raw.staticLobbyPath : './',
+    offlineMapsPath: typeof raw.offlineMapsPath === 'string' && raw.offlineMapsPath ? raw.offlineMapsPath : './offline-maps.json',
+    catalogPath: typeof raw.catalogPath === 'string' && raw.catalogPath ? raw.catalogPath : './catalog.json',
+    assetManifestName: typeof raw.assetManifestName === 'string' && raw.assetManifestName ? raw.assetManifestName : 'asset-manifest.json',
+    assetManifestMobileName: typeof raw.assetManifestMobileName === 'string' && raw.assetManifestMobileName ? raw.assetManifestMobileName : 'asset-manifest-mobile.json',
   });
   return cachedRuntime;
 }
@@ -258,6 +269,19 @@ export function parseMatchRoute(urlLike) {
   return null;
 }
 
+/** Return optimized { bytes, sha256 } metadata when a Toy-bundled asset was re-encoded (e.g., Meshopt GLB or AAC SFX). */
+export function getBundledAssetMeta(assetRelPath) {
+  const rt = getStaticRuntime();
+  if (!rt) return null;
+  const clean = String(assetRelPath || '').replace(/^\/+/, '');
+  const entry = rt.bundledAssetMeta?.[clean];
+  if (!Array.isArray(entry) || entry.length < 2) return null;
+  const bytes = Number(entry[0]);
+  const sha256 = typeof entry[1] === 'string' ? entry[1].toLowerCase() : '';
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || !/^[a-f\d]{64}$/.test(sha256)) return null;
+  return { bytes, sha256 };
+}
+
 /** Resolve an `assets/...` relative path in static/Toy mode: Toy-bundled first, then external CDN. */
 export function resolveStaticAsset(assetRelPath, pageBase) {
   const rt = getStaticRuntime();
@@ -265,6 +289,9 @@ export function resolveStaticAsset(assetRelPath, pageBase) {
   const clean = String(assetRelPath || '').replace(/^\/+/, '');
   if (!clean.startsWith('assets/')) return null;
   const base = new URL('.', pageBase);
+  if (rt.bundledZstAssetSet.has(clean)) {
+    return { url: new URL('./' + clean + '.zst.glb', base), gz: true, zst: true, source: 'toy' };
+  }
   if (rt.bundledGzAssetSet.has(clean)) {
     return { url: new URL('./' + clean + '.gz', base), gz: true, source: 'toy' };
   }
@@ -297,6 +324,14 @@ export function resolveStaticMapFile(mapId, relativeFile, pageBase) {
   const diskRel = COMPILED_MAP_FILES.has(rel) ? 'compiled/' + rel : rel;
   const base = new URL('.', pageBase);
   if (rt.bundledMapSet.has(mapId)) {
+    if (rt.bundledMapsZst) {
+      return {
+        url: new URL('./maps/' + mapId + '/' + diskRel + '.zst.glb', base),
+        gz: true,
+        zst: true,
+        source: 'toy',
+      };
+    }
     const mappedRel =
       rt.bundledMapsBinExt && NON_WEB_MAP_BIN_EXT.test(diskRel)
         ? diskRel + rt.bundledMapsBinExt
@@ -319,12 +354,39 @@ export function resolveStaticMapFile(mapId, relativeFile, pageBase) {
   return null;
 }
 
-/** Transparently gunzip a Response body when raw gzip bytes (magic 0x1f 0x8b) are served without HTTP Content-Encoding. */
+let zstdDecoderPromise = null;
+async function getZstdDecoder() {
+  if (!zstdDecoderPromise) {
+    zstdDecoderPromise = import('three/addons/libs/zstddec.module.js').then(async ({ ZSTDDecoder }) => {
+      const dec = new ZSTDDecoder();
+      await dec.init();
+      return dec;
+    }).catch((err) => {
+      zstdDecoderPromise = null;
+      throw err;
+    });
+  }
+  return zstdDecoderPromise;
+}
+
+/**
+ * Transparently decompress a Response body when raw Gzip (0x1f 0x8b) or Zstandard
+ * (0x28 0xb5 0x2f 0xfd) bytes are served without HTTP Content-Encoding.
+ */
 export async function maybeGunzipResponse(response) {
   if (!response?.ok) return response;
   const raw = new Uint8Array(await response.arrayBuffer());
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
+  if (raw.length >= 4 && raw[0] === 0x28 && raw[1] === 0xb5 && raw[2] === 0x2f && raw[3] === 0xfd) {
+    const decoder = await getZstdDecoder();
+    const out = decoder.decode(raw);
+    if (out.byteLength === 0 && raw.byteLength > 18) {
+      throw new Error('ZSTD_DECODE_FAILED');
+    }
+    headers.set('content-length', String(out.byteLength));
+    return new Response(out, { status: response.status, statusText: response.statusText, headers });
+  }
   if (raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b) {
     let out;
     if (typeof DecompressionStream === 'function') {

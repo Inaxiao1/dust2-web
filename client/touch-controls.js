@@ -105,7 +105,7 @@ export class TouchControls {
    this.element.hidden=true;
    return;
   }
-  const pointerLockedNow=Boolean(typeof document!=='undefined'&&document.pointerLockElement);
+  const pointerLockedNow=Boolean(typeof document!=='undefined'&&(document.pointerLockElement||document.webkitPointerLockElement||document.mozPointerLockElement));
   // Never let a transient `(pointer: coarse)` media query flicker steal an active desktop pointer lock in auto mode.
   const enabled=(this.settings.mode==='auto'&&pointerLockedNow&&!this.touchObserved)
    ? false

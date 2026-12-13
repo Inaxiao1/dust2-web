@@ -1,6 +1,15 @@
 import { defineConfig } from 'vite';
 import {fileURLToPath} from 'node:url';
+import {releaseNotices, noticeText} from './scripts/release-notices.mjs';
+const notices = releaseNotices();
 export default defineConfig({
+  define: { __CS2_RELEASE_NOTICES__: JSON.stringify(notices) },
+  plugins: [{
+    name: 'release-notices',
+    generateBundle() {
+      this.emitFile({type: 'asset', fileName: 'NOTICE.txt', source: noticeText(notices)});
+    },
+  }],
   base: './',
   server: { proxy: { '/ws': { target: 'ws://127.0.0.1:3000', ws: true }, '/api': 'http://127.0.0.1:3000' } },
   build: {

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "probes": {
+    "assets": {
+      "path": "sky/source.json",
+      "bytes": 427,
+      "sha256": "6ec2208c3f8d7ded7e933b86c2a8f761d7d3b3fd0faad33093a1da00af67d934"
+    },
+    "maps": {
+      "path": "de_train/compiled/map.json",
+      "bytes": 4838,
+      "sha256": "6af2221a138cef697b9bd23961143f66299997d147a833de92455698852f0093"
+    }
+  },
+  "nodes": [
+    {
+      "id": "primary",
+      "baseURL": "https://cdn-primary.example.com/",
+      "enabled": true,
+      "priority": 0,
+      "weight": 1
+    },
+    {
+      "id": "standby",
+      "baseURL": "https://cdn-standby.example.com/cs2-cdn/",
+      "enabled": true,
+      "priority": 10,
+      "weight": 1
+    }
+  ]
+}

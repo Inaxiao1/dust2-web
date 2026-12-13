@@ -26,4 +26,5 @@ test('skin library filters existing finishes without needing model downloads',()
  const knives=filterSkins({category:'melee'});assert(knives.some(s=>s.id.includes('butterfly')));assert(knives.some(s=>s.id.includes('m9')));
  assert.equal(filterSkins({availability:'equipped',loadout:DEFAULT_SKINS}).length,Object.keys(DEFAULT_SKINS).length);
  assert.deepEqual(filterSkins({availability:'saved',downloaded:new Set(['ak47-vulcan'])}).map(s=>s.id),['ak47-vulcan']);
+ assert.equal(filterSkins({availability:'unlocked'}).length+filterSkins({availability:'locked'}).length,SKINS.length);
 });

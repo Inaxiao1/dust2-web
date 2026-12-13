@@ -57,7 +57,7 @@ export function assetDownloadURL(value,{pageURL=defaultPageURL(),config=download
  const staticHit=resolveStaticAsset(assetPath,page);
  if(staticHit){
   const target=new URL(staticHit.url.href);
-  if(staticHit.source==='cdn')target.search=url.search;
+  if(url.search)target.search=url.search;
   return target;
  }
  if(!config.assetBaseURL)return url;
@@ -78,10 +78,10 @@ export async function fetchAssetDownload(value,options={}){
  const {pageURL=defaultPageURL(),config=downloadOrigin||DEFAULT_CONFIG,fetcher=globalThis.fetch,...request}=options;
  check(request.signal);
  const original=new URL(value,pageURL),remote=assetDownloadURL(original,{pageURL,config});
- const isGzLocal=remote.origin===original.origin&&remote.pathname.endsWith('.gz')&&!original.pathname.endsWith('.gz');
+ const isCompressedLocal=remote.origin===original.origin&&((remote.pathname.endsWith('.gz')&&!original.pathname.endsWith('.gz'))||(remote.pathname.endsWith('.zst.glb')&&!original.pathname.endsWith('.zst.glb')));
  const fetchOriginal=async()=>{check(request.signal);const response=await fetcher(original,request);check(request.signal);return response;};
  if(remote.href===original.href)return fetchOriginal();
- if(isGzLocal){
+ if(isCompressedLocal){
   const response=await fetcher(remote,request);
   check(request.signal);
   return maybeGunzipResponse(response);

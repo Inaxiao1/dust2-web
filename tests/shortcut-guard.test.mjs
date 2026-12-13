@@ -80,12 +80,18 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   const ctrlRInInput = dispatch(env.win, 'keydown', { code: 'KeyR', ctrlKey: true, target: inputTarget });
   assert.equal(ctrlRInInput.defaultPrevented, false);
 
-  // Entering fullscreen locks LOCKED_GAME_KEYS via navigator.keyboard.lock.
+  // Entering fullscreen locks LOCKED_GAME_KEYS (including Escape) via navigator.keyboard.lock.
+  assert.ok(LOCKED_GAME_KEYS.includes('Escape'));
   const entered = await guard.enterFullscreenLock();
   assert.equal(entered.ok, true);
   assert.equal(entered.fullscreen, true);
   assert.equal(entered.keyboardLocked, true);
+  assert.equal(entered.escapeLocked, true);
   assert.deepEqual(env.lockCalls.at(-1), [...LOCKED_GAME_KEYS]);
+
+  // While fullscreen in-match, Escape keydown is preventDefault'd so short-press keeps fullscreen.
+  const escEv = dispatch(env.win, 'keydown', { code: 'Escape' });
+  assert.equal(escEv.defaultPrevented, true);
 
   // Once keyboard is locked, pressing ControlLeft no longer spams windowed hints.
   const prevHints = hints;
@@ -96,6 +102,7 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   await guard.exitFullscreenLock();
   assert.equal(guard.getState().fullscreen, false);
   assert.equal(guard.getState().keyboardLocked, false);
+  assert.equal(guard.getState().escapeLocked, false);
   assert.ok(env.getUnlockCalls() >= 1);
 
   // Auto-fullscreen defaults to enabled on desktop and persists opt-out / re-enable across instances.
@@ -112,6 +119,15 @@ test('DesktopShortcutGuard locks browser shortcuts in desktop fullscreen and sup
   guard.destroy();
 });
 
+test('DesktopShortcutGuard requestFullscreenOnly enters fullscreen without awaiting keyboard lock', async () => {
+  const env = createMockEnv({ fullscreenEnabled: true, keyboardLockSucceeds: false });
+  const guard = new DesktopShortcutGuard({ ...env, isMatchActive: () => true });
+  const res = await guard.requestFullscreenOnly();
+  assert.equal(res.ok, true);
+  assert.equal(res.fullscreen, true);
+  guard.destroy();
+});
+
 test('DesktopShortcutGuard handles keyboard-lock rejection in restricted contexts without touching window.top', async () => {
   const env = createMockEnv({ fullscreenEnabled: true, keyboardLockSucceeds: false });
   const guard = new DesktopShortcutGuard({ ...env, isMatchActive: () => true });
@@ -119,6 +135,22 @@ test('DesktopShortcutGuard handles keyboard-lock rejection in restricted context
   assert.equal(res.ok, true);
   assert.equal(res.fullscreen, true);
   assert.equal(res.keyboardLocked, false);
+  assert.equal(res.escapeLocked, false);
   assert.equal(guard.getState().keyboardLockSupported, false);
+  guard.destroy();
+});
+
+test('DesktopShortcutGuard falls back to non-Escape keys if locking Escape specifically fails', async () => {
+  const env = createMockEnv({ fullscreenEnabled: true, keyboardLockSucceeds: true });
+  env.nav.keyboard.lock = async (keys) => {
+    env.lockCalls.push(keys);
+    if (keys.includes('Escape')) throw new Error('Escape rejected');
+  };
+  const guard = new DesktopShortcutGuard({ ...env, isMatchActive: () => true });
+  const res = await guard.enterFullscreenLock();
+  assert.equal(res.ok, true);
+  assert.equal(res.keyboardLocked, true);
+  assert.equal(res.escapeLocked, false);
+  assert.deepEqual(env.lockCalls.at(-1), LOCKED_GAME_KEYS.filter(k => k !== 'Escape'));
   guard.destroy();
 });

@@ -133,3 +133,69 @@ test('SHA-versioned compact performance map files persist in Cache Storage and s
  assert.equal(await (await reader(urlV2)).text(),payloadV2);
  assert.equal(networkCalls,2);
 });
+
+test('map cache recovers from QuotaExceededError by evicting oldest stale map entries and retrying',async()=>{
+ const store=new Map();
+ const oldSha=sha('stale-map-geometry'),newSha=sha('fresh-map-geometry');
+ const oldKey='https://game.test:8443/__map_cache__/sha256/'+oldSha;
+ store.set(oldKey,new Response('stale-map-geometry',{headers:{'x-dust2-bytes':'18','x-dust2-atime':'1000'}}));
+ const cachesApi={
+  async open(){
+   return {
+    async match(key){return store.get(typeof key==='string'?key:key.url)?.clone();},
+    async keys(){return [...store.keys()].map(u=>new Request(u));},
+    async delete(key){return store.delete(typeof key==='string'?key:key.url);},
+    async put(key,res){
+     if(store.size>=1)throw new DOMException('Full','QuotaExceededError');
+     store.set(typeof key==='string'?key:key.url,res);
+    },
+   };
+  },
+ };
+ const config=privateMapDownloads({...base,flatOnly:true},delivery);
+ let fetches=0;
+ const reader=privateMapFetcher(config,{
+  cachesApi,
+  fetcher:async()=>{fetches++;return new Response('fresh-map-geometry',{status:200});},
+ });
+ const urlNew=new URL('map.mgp?v='+newSha,base.renderUrl);
+ assert.equal(await (await reader(urlNew)).text(),'fresh-map-geometry');
+ // Second call awaits pending write & hits cache with 0 extra network calls!
+ assert.equal(await (await reader(urlNew)).text(),'fresh-map-geometry');
+ assert.equal(fetches,1,'fresh map entry saved after evicting stale entry');
+ assert.equal(store.has(oldKey),false,'stale map entry evicted');
+});
+
+test('corrupt or HTML-200 map responses never poison dust2-maps-v1 cache',async()=>{
+ const store=new Map();
+ const cachesApi={
+  async open(){
+   return {
+    async match(key){return store.get(typeof key==='string'?key:key.url)?.clone();},
+    async put(key,res){store.set(typeof key==='string'?key:key.url,res);},
+   };
+  },
+ };
+ const realPayload='valid-map-binary-content'.repeat(50);
+ const expectedSha=sha(realPayload);
+ const config=privateMapDownloads({...base,flatOnly:true},delivery);
+ let attempt=0;
+ const reader=privateMapFetcher(config,{
+  cachesApi,
+  fetcher:async()=>{
+   attempt++;
+   if(attempt===1)return new Response('<html>502 gateway</html>',{status:200,headers:{'content-type':'text/html'}});
+   if(attempt===2)return new Response('truncated-corrupt-bytes',{status:200});
+   return new Response(realPayload,{status:200});
+  },
+ });
+ const url=new URL('map.mgp?v='+expectedSha,base.renderUrl);
+ await (await reader(url)).text();
+ await (await reader(url)).text();
+ assert.equal(store.size,0,'HTML and mismatched-SHA payloads must never be cached');
+ assert.equal(await (await reader(url)).text(),realPayload);
+ // Subsequent read hits cache with 0 extra network calls once valid payload is verified
+ assert.equal(await (await reader(url)).text(),realPayload);
+ assert.equal(attempt,3);
+ assert.equal(store.size,1);
+});

@@ -36,7 +36,7 @@ export class MatchAudio {
     // Cosmetics may fail independently of joining the game; cancellation still exits immediately.
     await Promise.allSettled(files.map(async([id,cue])=>{
       const clip=(await this.kitInfo(id)).cues[cue];
-      if(clip&&!await isAssetSaved(clip.sha256,clip.bytes))await fetchClip(clip,signal,6000);
+      if(clip&&!await isAssetSaved(clip.sha256,clip.bytes,'assets/audio/music/optional/'+clip.file))await fetchClip(clip,signal,6000);
     }));
     if(signal?.aborted)throw signal.reason||new DOMException('已取消','AbortError');
   }
@@ -56,7 +56,7 @@ export class MatchAudio {
     this.abort=new AbortController();const signal=this.abort.signal,valid=()=>generation===this.generation;
     try{
       const info=await this.kitInfo(kit),clip=info.cues[cue];if(!clip||!valid())return false;
-      if(info.downloadRequired&&cue!=='mvp'&&cue!=='startAction'&&!await isAssetSaved(clip.sha256,clip.bytes))return false;
+      if(info.downloadRequired&&cue!=='mvp'&&cue!=='startAction'&&!await isAssetSaved(clip.sha256,clip.bytes,'assets/audio/music/optional/'+clip.file))return false;
       const key=kit+'/'+cue;let blob=this.cache.get(key);
       if(!blob){const response=await fetchClip(clip,signal);if(!response.ok)throw Error('音乐片段加载失败');blob=await response.blob();}
       if(!valid())return false;
@@ -113,7 +113,7 @@ export class MatchAudio {
     if(e.type==='bomb_defused'){a.play('bombDefuseFinish',{level:.6});a.play('announceDefuse',{level:.7,delay:.25});}
     if(e.type==='bomb_exploded'){a.play('bombExplosion',{level:.85});a.play('bombDebris',{level:.55,delay:.12});}
     if((e.type==='join'||e.type==='music_equipped')&&isMusicKit(e.musicKit)&&e.musicKit!=='none'&&this.kit!=='none'&&this.volume){
-      this.kitInfo(e.musicKit).then(async info=>{const clip=info.cues.mvp;if(!await isAssetSaved(clip.sha256,clip.bytes))await fetchClip(clip);}).catch(()=>{});
+      this.kitInfo(e.musicKit).then(async info=>{const clip=info.cues.mvp;if(!await isAssetSaved(clip.sha256,clip.bytes,'assets/audio/music/optional/'+clip.file))await fetchClip(clip);}).catch(()=>{});
     }
   }
   update(snapshot,listener,now){
@@ -154,7 +154,7 @@ export function mountMusicSettings(settings,music,audio,masterAudio=null){
   async function saved(kit){
     if(!kit.downloadRequired)return true;
     // Existing installations add the new action cue on their next room load.
-    const checks=await Promise.all(Object.entries(kit.cues).filter(([cue])=>cue!=='startAction').map(([,clip])=>isAssetSaved(clip.sha256,clip.bytes)));
+    const checks=await Promise.all(Object.entries(kit.cues).filter(([cue])=>cue!=='startAction').map(([,clip])=>isAssetSaved(clip.sha256,clip.bytes,'assets/audio/music/optional/'+clip.file)));
     return checks.length>0&&checks.every(Boolean);
   }
   let revision=0;

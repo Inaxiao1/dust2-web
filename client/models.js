@@ -1,7 +1,7 @@
 import {playerAnimationClips} from './player-animation-clips.js';
 import {alignC4Viewmodel} from './c4-display.js';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { gameGLTFLoader } from './gltf-loader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { loadPlayerAssets, choosePlayerAnimation, loadedPlayerAsset } from './player-assets.js';
 import { loadViewModels } from './viewmodel.js';
@@ -14,7 +14,7 @@ import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-l
 import { floorHeight } from '../shared/physics.js';
 export { ViewWeapon } from './viewmodel.js';
 
-const loader=new GLTFLoader();
+const loader=gameGLTFLoader();
 const library={};
 const sourceBasisInverse=new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(-.5,-.5,-.5,.5)).invert();
 export async function loadModels(){

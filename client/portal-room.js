@@ -20,7 +20,7 @@ export function mountPortalRoom(id, graphicsMode) {
   brand.className = 'portal-brand';
   brand.href = library;
   brand.setAttribute('aria-label', '随时随地CS，返回对战大厅');
-  brand.innerHTML = '<span class="portal-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>随时随地CS</strong>';
+  brand.innerHTML = '<span class="portal-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" focusable="false"><path d="M16 3.5H48L60.5 16V48L48 60.5H16L3.5 48V16L16 3.5Z" fill="#12151a" stroke="#eef0f2" stroke-opacity="0.26" stroke-width="2"/><path d="M5.4 17.4L17.4 5.4H27" stroke="#d4a857" stroke-width="2.4"/><path d="M58.6 46.6L46.6 58.6H37" stroke="#d4a857" stroke-width="2.4"/><rect x="30.8" y="7" width="2.4" height="5.4" fill="#d4a857"/><rect x="30.8" y="51.6" width="2.4" height="5.4" fill="#d4a857"/><path d="M30 19.5H19L13.5 25V39L19 44.5H30V38.6H21.6L19.4 36.4V27.6L21.6 25.4H30V19.5Z" fill="#eef0f2"/><path d="M50.5 19.5H38.2L33.5 24.2V31.2L37.4 34.9H44.6V38.6H33.5V44.5H45.8L50.5 39.8V32.8L46.6 29.1H39.4V25.4H50.5V19.5Z" fill="#d4a857"/></svg></span><span class="portal-wordmark"><strong>随时随地<em>CS</em></strong><small>TACTICAL 5V5</small></span>';
   const loadingBrand = document.querySelector('#loading-screen .loading-header .wordmark');
   loadingBrand.replaceWith(brand.cloneNode(true));
   document.querySelector('#loading-screen .loading-map-title .eyebrow').textContent = 'DEPLOYMENT // 加载战局';

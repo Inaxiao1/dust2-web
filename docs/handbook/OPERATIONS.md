@@ -1,164 +1,71 @@
-# 生产集群运维与故障应急手册（OPERATIONS）
+# 随时随地CS · 运维说明
 
-> 本手册覆盖生产集群拓扑、**免重启热配置与热发邮件**、**零踢人蓝绿热更新 SOP**、TLS 证书与 CDN 维护、同机共存服务边界，以及故障应急处理。
->
-> **安全约定**：真实主机 IP、SSH 端口与指纹配置在本机 `~/.ssh/config`（别名：`xiangyang-109`、`xiangyang-84`、`server-156`、`kunming`）与私密运维手册中，本文不保存任何明文口令、Token 或原始 IP。
+[工程手册](README.md) · [开发与构建](DEVELOPMENT.md) · [玩家存档与邮箱](STORAGE-AND-MAIL.md)
 
----
+本页适用于[九图网关](../../server/performance-maps.js)。节点、端口、证书、容量和切换目标以受控的部署记录为准。仓库只放配置模板，示例中的节点和邮件均为演示数据。
 
-## 一、生产 4 节点分流集群拓扑（总容量 `320` 人，`cluster-config.json` v16）
+## 配置与检查入口
 
-所有节点运行同一套无状态对局网关（`server/performance-maps.js`）+ 按图自动启停/分片的 `GameRoom` 子进程（`server/private-map-server.js`），节点间每 **2.5 秒**独立单节点互探（单节点 2.5s 硬超时 + 6s 锁自愈，单点宕机不拖死其余节点）`/perf/health?local=1` 与 `/perf/rooms.json?local=1` 实现全服房间联邦、自动负载路由和反作弊 7 天封禁表同步。
+| 项目 | 配置来源 | 生效后检查 |
+| --- | --- | --- |
+| 集群、容量和 CDN | `PERF_CLUSTER_CONFIG` 指向的文件，参见[集群模板](../../ops/cluster-config.example.json) | `/perf/config.json` 中的节点状态和配置版本，实际新房的去向 |
+| 公告与奖励 | `PERF_MAIL_CONFIG` 指向的文件，参见[邮件模板](../../ops/mail-announcements.example.json) | `/perf/mail.json` 的邮件版本、受众过滤和生效时间 |
+| 本机服务 | `/perf/health?local=1` | `ready`、`draining`、`node.humans`、`workers` 和 `maps` |
+| 集群整体 | `/perf/health` | 已配置集群时核对 `cluster` 汇总与各节点情况，检查 `config.error` |
 
-| 节点 ID | SSH 别名 | 展示名称 | 硬件规格 | 软/硬上限 | 权重 | 角色与入口特性 |
-|---|---|---|---|---:|---:|---|
-| `xiangyang32` | `xiangyang-109` | **华中旗舰** | 32C / 32G / 50M / 流量无限 | `120 / 130` | **2.8** | **长期维护核心纯 IP 直连主力**：海外 `:80` 放通，`lego` 自动续期 Let's Encrypt 短期 IP 证书（`:3245` / `:443` 零中转直连）；最大 16 Worker |
-| `xiangyang84` | `xiangyang-84` | 华中二区（1天临时） | 32C / 31G / 174G | `100 / 110` | **1.8** | 2026-12-01 晚临时购入 1 天分流节点（海外 `:80` 受限，Nginx `:3245` 配十年内网 IP 证书，对外经 `kunming:3243` 纯 IP 无 SNI 转发，预计 2026-12-02 晚到期前摘除）；最大 16 Worker |
-| `node2` | `server-156` | 高速二区 | 8C / 16G | `80 / 90` | 0.8 | 承接主域名入口 `https://cs2-ws.apikeygame.top`、CDN 源站 `https://cs2-cdn.apikeygame.top`；最大 12 Worker |
-| `kunming` | `kunming` | 昆明三区 | 4C / 4G / 500M / 1,200G | `20 / 25` | 0.5 | **长期维护国内纯 IP 证书转发枢纽**（复用机上自动续期 IP 证书服务 `:3243` 襄阳临时转发与 `:3245` 本机；原 `:3244` 宁波 / `:3246` 十堰已停用）+ 轻载西南补充节点（最大 3 Worker） |
+## 更新配置和邮件
 
-> 历史下线节点：`xiangyang`（`111.170.156.78`）、`shiyan`（`211.154.19.71`）已到期下线；`ningbo`（`114.66.0.56`）CS2 服务已于 2026-12-01 晚零踢人排空并停用退出集群。
+1. 保存上一版配置，检查 JSON 格式、版本、节点标识和容量。维护期间如需暂停分配新房，设置 `acceptNewRooms` 为 `false`，并跟踪已有房间。
+2. 将同一版配置同步到相关节点。等待热加载，或从节点本机通过 `POST /perf/internal/reload-config` 或 `POST /perf/internal/reload-mail` 触发相应重载。
+3. 逐节点核对加载结果和版本，确认新房路由或邮件展示符合预期。异常时恢复上一版文件，重新加载并复查。
 
-### 关键分流与限流公式
-- 新房选点函数 `rankClusterNodesForNewRoom()` 过滤条件：`enabled && acceptNewRooms && healthy && ready && !draining && !overloaded && !full && !hardFull`。
-- 排序评分：`score = (humans / maxHumans) / weight + cpuPenalty`（当 `load1m / cpus > 0.65` 时叠加 CPU 惩罚）。
-- 结果：最高权重（`2.8`）的 32 核纯 IP 直连主力 `xiangyang32` 优先承接新房，其余国内 16C 节点分担波峰，同时保留 `kunming` 轻载保护同机业务、`server-156` 作门户与境外热备。
+新邮件使用独立的 `id`。定向邮件用测试账号分别验证目标和非目标视图，检查公开响应不包含 `targetUids`。线上正文和真实名单保留在私密运营配置中。
 
----
+## CDN 节点池
 
-## 二、日常免重启热运营（2.5 秒生效，零中断）
+游戏入口的 `/perf/download-config.json` 从节点池选出一套素材和地图地址。玩家从选中的 CDN 直接下载。`/perf/cdn-health.json` 显示当前入口看到的池版本、节点健康和最后探测时间，下载配置响应的 `X-CS2-CDN-Node` 显示选中的节点。
 
-### 2.1 动态调整集群上限、权重、摘流或切换 CDN
-配置文件路径（六台节点保持一致）：`/opt/cs2-web/cluster-config.json`（模板见 [ops/cluster-config.example.json](../../ops/cluster-config.example.json)）。
+节点池服务只监听本机 `127.0.0.1:3259`，每个游戏入口独立探测。每轮请求一个素材文件和一个地图文件，检查跨域响应头、长度和 SHA-256。连续两轮失败后摘除节点，恢复后连续通过两轮再接流量。健康节点中 `priority` 数字最小的组优先，同组按 `weight` 分配，`enabled: false` 立即停用。路由器不可用或所有节点均不健康时，Nginx 使用原有的 `/perf/download-config-1.3.0.json` 路由，返回游戏集群配置中的默认 CDN。
 
-常用场景：
-1. **调高/调低某节点人数上限或权重**：修改对应节点的 `maxHumans` / `hardMaxHumans` / `weight` 与顶层 `version` 字段。
-2. **某机房带宽告警 / 计划维护（优雅摘流）**：
-   - 将该节点设为 `"acceptNewRooms": false`（停止接新房，老房间继续打完）或 `"enabled": false`（全服摘除）；
-   - 同步到 6 台节点并调用环回热重载，**10 秒内新流量全部切走且不踢走任何正在打游戏的玩家**。
-3. **动态切换 CDN 源站**：修改 `cdn.assetBaseURL` / `cdn.mapBaseURL`，新进入战局的客户端会自动通过 `/perf/download-config.json` 拉取新 CDN 地址，无需重发 Toy。
+1. 加节点前同步发布目录，校验文件清单和摘要，并从玩家侧实测 HTTPS、跨域响应和分段下载。节点可承受的出网带宽决定它的优先级和权重。
+2. 按[节点池模板](../../ops/cdn-pool.example.json)编辑同一份配置，递增 `version`。素材或地图探测文件变动时，同步更新 `probes` 里的文件长度和 SHA-256。
+3. 将配置原子替换到每个游戏入口的 `/opt/cs2-cdn-router/pool.json`。用新版本恢复旧参数即可回滚。逐入口检查健康接口的版本和节点状态，再检查下载配置和实际文件。
 
-同步并立刻触发热重载（无需等 2.5s 轮询）：
-```bash
-for h in xiangyang-109 ningbo server-156 kunming; do
-  scp -o BatchMode=yes /tmp/cluster-config.json "$h:/opt/cs2-web/cluster-config.json"
-done
-# 按各节点当前活跃本地端口触发立即重载（示例端口以各节点 nginx upstream 为准）
-ssh xiangyang-109 'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-ssh ningbo        'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-ssh server-156    'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-ssh kunming       'curl -fsS -X POST http://127.0.0.1:<ACTIVE_PORT>/perf/internal/reload-config'
-```
+新游戏入口可使用[路由服务](../../ops/cdn-router.mjs)、[服务单元](../../ops/cdn-router.service)和 [Nginx 接入片段](../../ops/cdn-router.nginx.conf)。镜像与游戏同机时可按[限速示例](../../ops/cdn-mirror.nginx.conf)配置 CDN 的独立连接数和单连接速率。节点选择在客户端请求下载配置时发生。已经打开的页面会继续使用当时拿到的地址，重新进局会请求新的配置。
 
-### 2.2 发送全服公告 / 皮肤 / 匕首 / 探员 / 经验 / 自定义物品奖励
-配置文件路径（四台节点保持一致）：`/opt/cs2-web/mail-announcements.json`（模板见 [ops/mail-announcements.example.json](../../ops/mail-announcements.example.json)）。
+## 双槽位切换与回滚
 
-- **方式 A（推荐，同步文件至四台节点，2.5s 热生效）**：编辑 JSON 增删邮件条目（务必保证 `id` 全局唯一），`scp` 覆盖四台节点的 `/opt/cs2-web/mail-announcements.json` 即可。
-- **方式 B（本机环回实时 API）**：
-  - 新增/更新单封邮件：`curl -X POST http://127.0.0.1:<PORT>/perf/internal/mail -H 'Content-Type: application/json' -d '{...}'`
-  - 删除邮件：`curl -X DELETE http://127.0.0.1:<PORT>/perf/internal/mail/<MAIL_ID>`
-  - 强制重载：`curl -X POST http://127.0.0.1:<PORT>/perf/internal/reload-mail`
-  - 注意：若通过单机 API 写入，务必同步到其余 3 台节点，保证玩家无论命中哪个容灾入口看到的邮箱一致。
+适用于已配置新旧两套服务、反向代理和排空信号的部署。按节点依次执行。
 
-奖励条目示例（支持自由混搭，未来新物品用 `type: "item"` 即可免改客户端发放）：
-```json
-{
-  "id": "event-2026-winter",
-  "category": "reward",
-  "pinned": true,
-  "sender": "随时随地CS 运营组",
-  "title": "版本更新补偿与限定纪念章",
-  "body": "正文支持换行，安全按纯文本渲染。",
-  "createdAt": 1795900000000,
-  "target": "all",
-  "rewards": [
-    { "type": "skin", "skinId": "karambit-vanilla" },
-    { "type": "agent", "agentId": "ct-ava" },
-    { "type": "xp", "amount": 1000 },
-    {
-      "type": "item",
-      "itemId": "badge-winter-2026",
-      "title": "冬季赛季限定徽章",
-      "category": "badge",
-      "quantity": 1,
-      "icon": "W26",
-      "description": "活动限定收藏品"
-    }
-  ]
-}
-```
-> 若只需发给特定玩家，将 `"target"` 改为 `"uids"` 并添加 `"targetUids": ["目标toyOpenId"]`；对外 `/perf/mail.json` 接口会自动剔除 `targetUids` 字段，绝不泄露名单。
+1. 核对代理当前指向和两个槽位的本机健康信息。确认备用槽位无人且没有活动连接，再更新该槽位。无法读取健康信息时，先查清进程状态。
+2. 启动新版本，确认服务就绪、地图数量符合预期，实测建房、加入和资源加载。保留旧版本和代理配置。
+3. 检查代理配置后切换新连接。确认新版本能够正常接房，已有对局保持连接。若验证失败，在旧槽位仍可接房时切回。
+4. 验收通过后，对旧网关发送 `SIGUSR2`。检查 `draining` 变为 `true`，等 `node.humans` 和活动连接归零，再停止旧进程。
+5. 如旧槽位已进入排空状态，先在空闲槽位恢复已知可用版本并验证 `ready`，再切回流量。记录切换时间、版本和验证结果。
 
----
+## 常见故障
 
-## 三、零踢人蓝绿热更新 SOP（服务端代码升级唯一允许方式）
+| 现象 | 优先检查 |
+| --- | --- |
+| 网页可打开，但进不了房间 | 代理是否转发 WebSocket 升级请求，目标节点是否就绪，外观预检和加入是否到达同一节点 |
+| 新房分配异常 | 对照各节点的 `enabled`、`acceptNewRooms`、容量、负载和权重，检查配置是否同步 |
+| 地图或外观加载失败 | 检查本次构建的 CDN 基址、文件清单、跨域响应头和缓存。仅对内容随路径版本化的文件启用长期不可变缓存 |
+| 证书或入口异常 | 检查续期任务、代理配置和默认站点，确认变更没有影响同机其他服务 |
 
-每台节点均配置双 systemd 槽位：**Blue（`cs2-web-perf.service`）** 与 **Green（`cs2-web-perf-green.service`）**，各监听不同本地环回端口：
+## 视频三连活动
 
-| 节点 | Blue 端口 | Green 端口 | Nginx 指向配置文件 |
-|---|---:|---:|---|
-| `xiangyang-109` | `:3240` | `:3241` | `/etc/nginx/conf.d/cs2-node-tls.conf`（`upstream cs2_xy_local`） |
-| `server-156` | `:3240` | `:3241` | `/etc/nginx/snippets/cs2-perf.conf` + `/etc/nginx/conf.d/cs2-node-relays.conf` |
-| `ningbo` | `:3240` | `:3242` | `/etc/nginx/conf.d/cs2-internal-tls-3241.conf`（`upstream cs2_local_3240`） |
-| `kunming` | `:3248` | `:3247` | `/etc/nginx/conf.d/cs2-node3-3245.conf` + `:3244` 宁波转发（原 `:3243`/`:3246` 已停用） |
+新增活动请按[视频三连活动运维手册](VIDEO-ACTIVITIES.md)执行绑定、定时预检、Toy SDK 真机验收和回滚。
 
-### 标准切换步骤（逐节点执行，严禁跳过第 1 步！）
-1. **核查双槽位在线人数**：
-   ```bash
-   curl -sS http://127.0.0.1:<BLUE_PORT>/perf/health?local=1
-   curl -sS http://127.0.0.1:<GREEN_PORT>/perf/health?local=1
-   ```
-   **仅当空闲槽位 `node.humans === 0` 时才允许重启该空闲槽位！** 若旧排水槽仍有玩家在局，切勿强杀，等该局结束自然归零后再升级。
-2. **同步新代码到 `/opt/cs2-web/`**（已在运行中的 Node 进程已加载内存模块，覆盖磁盘文件不会影响在局玩家）。
-3. **重启空闲槽位并探活**：
-   ```bash
-   systemctl restart <IDLE_SERVICE>
-   curl -fsS http://127.0.0.1:<IDLE_PORT>/perf/health?local=1
-   curl -fsS http://127.0.0.1:<IDLE_PORT>/perf/mail.json
-   ```
-4. **切流 Nginx 并平滑重载**：修改对应 nginx 配置中的 `127.0.0.1:<PORT>` 指向新槽位，执行 `nginx -t && systemctl reload nginx`。
-5. **优雅排水旧槽位（零踢人）**：
-   ```bash
-   systemctl kill -s SIGUSR2 <OLD_SERVICE>
-   ```
-   旧网关收到 `SIGUSR2` 后将 `draining = true` 同步给全部子 Worker，不再接受新连接，已连接玩家打完当前对局后自动释放，全程无掉线感知。
+首次部署时给九图网关设置 `PERF_ACTIVITY_CONFIG`，指向该节点的活动 JSON 文件。未配置时活动列表为空。使用[示例文件](../../ops/video-activities.example.json)复制出自己的配置。示例默认停用。
 
----
+1. 每期在 `activities` 数组增加一项，同优先级且开始时间相同时按数组顺序展示。填写 `title` 和视频的完整 `bvid`，确认该视频可通过本作品的 Toy SDK 查询互动状态。每个 BV 号只对应一次领取，修改标题或下架重开同一视频不会重置领取记录。
+2. 在 `rewards` 组合 1 至 8 项奖励。皮肤用 `skinId`，经验用 `amount`，武器箱用 `caseId` 和 `quantity`。ID 取自[皮肤表](../../shared/skins.js)和[武器箱表](../../shared/cases.js)。玩家已有的皮肤按现有奖励系统去重。
+3. `startsAt` 和 `expiresAt` 是毫秒时间戳，0 表示该端不限时。开始时刻生效，截止时刻停止领取。将 `enabled` 设为 true 上架，改为 false 下架。将同一份配置原子替换到各网关，逐个核对 `/perf/activities.json`。每次读取都会应用当前配置，大厅每分钟和回到前台时检查新活动，进入福利中心也会重新加载。未读活动在福利入口显示红色数字，按账号在本机记录浏览状态。已领取的活动不计入未读，常驻礼包保留原有小红点。
+4. 用非作者账号实测「福利 → 前往三连 → 验证并领取」，确认缺项提示、奖励入库以及重进后的领取状态。活动校验没有作者自测豁免。领取记录按 BV 号存入账号进度，随 Toy 云存档同步，当前支持 500 条历史记录。该方案沿用客户端发奖模式，跨设备同时操作没有服务端事务保证。
 
-## 四、TLS 证书、CDN 与同机共存红线
+### 多活动展示
 
-1. **TLS 自动续期**
-   - `xiangyang-109`：纯 IP Let's Encrypt 短期（6 天）证书（`/etc/cs2-tls/prod/`，`lego` + 海外 `:80` HTTP-01），由 `cs2-ip-cert-renew.timer` 每 6 小时自动续期并重载 nginx。
-   - `kunming`：复用机上自动续期 IP 证书（`/var/lib/aimarena-local-test/tls/prod/`），作为国内主纯 IP 入口枢纽（`:3243` 襄阳、`:3244` 宁波、`:3245` 本机、`:3246` 十堰）。
-   - `server-156`：`cs2-apikeygame` 域名证书（`cs2-ws.apikeygame.top` / `cs2-cdn.apikeygame.top`）由 `cs2-certificate.timer` 自动续期；IP 证书（`/etc/letsencrypt/live/freeship26-ip/`）由 `freeship26-ip-certificate.timer` 维护，同时保留 `:3243`/`:3244`/`:3246` 作应急热备中转。
-   - `shiyan` / `xiangyang` / `ningbo`：后端仅走纯 IP TLS（转发端关闭 upstream SNI，规避境内机房 `:80/:443` 及高防 SNI 拦截）。
-2. **Nginx 关键约束**
-   - Ubuntu 24.04 自带 Nginx `1.24.0` **不支持** `http2 on;` 指令，保持标准 `listen <port> ssl;`。
-   - `server-156` 上 `/etc/nginx/sites-enabled/z-cs2-domains.conf` 必须以 `z-` 前缀命名，确保字母序排在 `freeship26-ip` 默认站点之后，避免覆盖 IP 默认证书导致其他服务及 Peer 探活报 TLS 域名不匹配。
-3. **CDN 缓存架构**
-   - `cs2-cdn.apikeygame.top` 走 Cloudflare **橙云代理**回源至 `server-156:/opt/cs2-web/cdn`，所有带哈希/不可变资产带 `Cache-Control: public, max-age=31536000, immutable`，绝大部分静态流量由 Cloudflare 边缘节点直接命中消化。
-   - `cs2-ws.apikeygame.top` 走 Cloudflare **灰云直连**（不经过 CF 代理，确保低延迟直连 WebSocket）。
-4. **同机共存业务严禁触碰清单**
-   - `server-156`：Golden Hour（`:443 /api/rooms` 反代）、FreeShip；
-   - `ningbo`：Golden Hour 游戏主服（`golden-hour.service`）、GetJobs（`getjobs-control`）；
-   - `kunming`：AimArena（`:8443` / `:18080`）、Inkwave、Hi-Zhichang Auth。
-
----
-
-## 五、巡检与故障应急速查
-
-### 一键全服巡检
-```bash
-# 1. 公网健康与 4 节点容量汇总
-curl -sS https://cs2-ws.apikeygame.top/perf/health
-curl -sS https://cs2-ws.apikeygame.top/perf/config.json
-curl -sS https://cs2-ws.apikeygame.top/perf/mail.json
-
-# 2. 查看某节点实时遥测（RTT、人数、防作弊日志，仅本机环回可读）
-ssh xiangyang 'curl -sS http://127.0.0.1:3240/perf/internal/telemetry.json'
-```
-
-### 高频故障处理预案
-- **单机房流量耗尽 / 宕机**：在剩余健康节点的 `/opt/cs2-web/cluster-config.json` 中把故障节点 `"enabled": false` 并调用 `POST /perf/internal/reload-config`。若故障的是主域名 `cs2-ws.apikeygame.top` 源站，同时在 Cloudflare DNS 将 `cs2-ws` A 记录切至健康节点，或依赖客户端内置 5 入口自动容灾（60 秒冷却退避）无缝顶上。
-- **新加入加密房报“房间已关闭”**：优先排查目标节点是否已升级至包含 `roomCosmetics` 跨节点桥接的版本（提交 `1bbb499` 及以后），以及四台节点间 `2.5s` 心跳是否全部 `healthy: true`。
-- **某节点 CPU 飙高 / Tick 抖动**：检查 `perf/health` 中 `load1m / cpus` 是否超过 `maxLoadPerCpu`，必要时在 `cluster-config.json` 临时调低该节点 `maxHumans` 或 `weight`，系统将自动把新房导流至其余节点。
+- 首页仅展示未领取的有效活动，最多一张主推和两条任务。左右滑动主推图或点击箭头切换。全部领完后只保留列表入口。
+- `pinned: true` 置顶，组内按 `priority` 整数从大到小、再按 `startsAt` 从新到旧排序。没有置顶时优先主推未读活动。长期活动可填实际发布时间并设置 `expiresAt: 0`。
+- `coverURL` 填可公开加载的 HTTPS 图片地址。留空或加载失败时主推位使用默认地图背景。
+- 「全部」仅统计有效活动，分为未完成和已领取。保留已过期条目并保持启用，玩家即可在「已结束」查看。用 `/perf/activities.json?history=1` 核对含历史的列表。停用和未开始的活动均不可见。

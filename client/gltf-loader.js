@@ -1,5 +1,6 @@
 import {Texture} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mobileDevice} from './device-profile.js';
 
 // Share one decode budget across the map, arms, agents and optional weapons.
@@ -9,6 +10,7 @@ function pump(){while(active<4&&pending.length){const job=pending.shift();active
 
 export function gameGLTFLoader(manager,{signal,preserveTextureResolution=false,fetchAsset=null}={}){
   const loader=new GLTFLoader(manager);
+  loader.setMeshoptDecoder(MeshoptDecoder);
   const readUrl=(resolved,abortSignal)=>{
     if(fetchAsset&&!/^(?:blob:|data:)/i.test(resolved))return fetchAsset(resolved,{signal:abortSignal});
     return fetch(resolved,{signal:abortSignal});

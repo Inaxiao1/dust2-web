@@ -1,0 +1,419 @@
+/* ============================================================================
+ * In-match surfaces — Plan A matte charcoal + bone-white + sand-gold
+ * HUD blocks, scoreboard, buy menu, room menu, pause card. Zero see-through panels.
+ * Imported LAST in main.js so it wins over style.css / equipment.css / room-menu.css / portal-room.css.
+ * ============================================================================ */
+:root {
+  --ig-bg: #12151a;
+  --ig-bg-deep: #0e1115;
+  --ig-card: #181c22;
+  --ig-card-hover: #20252d;
+  --ig-btn: #1b2027;
+  --ig-btn-hover: #252b34;
+  --ig-line: rgba(255, 255, 255, 0.13);
+  --ig-line-subtle: rgba(255, 255, 255, 0.08);
+  --ig-ink: #eef0f2;
+  --ig-ink-2: #b6bcc5;
+  --ig-ink-3: #7d848e;
+  --ig-gold: #d4a857;
+  --ig-gold-soft: #e8cfa0;
+  --ig-ct: #b6bec8;
+}
+
+/* ---- Overlay backdrops ---------------------------------------------------- */
+body.portal-room #scoreboard,
+#scoreboard {
+  background: rgba(8, 10, 13, 0.62) !important;
+  backdrop-filter: blur(8px) !important;
+}
+body.portal-room #buy-menu,
+body.portal-room #buy-menu[data-team="T"],
+body.portal-room #room-menu,
+body.portal-room #pause-menu,
+#buy-menu,
+#buy-menu[data-team="T"],
+#room-menu,
+#pause-menu {
+  background: rgba(8, 10, 13, 0.82) !important;
+  backdrop-filter: blur(14px) !important;
+}
+
+/* ---- Pause card: 100% opaque Plan A matte charcoal ------------------------ */
+body.portal-room #pause-menu .pause-card,
+body.portal-room #pause-menu .pause-card[data-tabbed="1"],
+#pause-menu .pause-card,
+#pause-menu .pause-card[data-tabbed="1"] {
+  background: var(--ig-bg) !important;
+  backdrop-filter: none !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+}
+body.portal-room #pause-menu .pause-tabs,
+body.portal-room #pause-menu[data-entry="paused"] .pause-head,
+body.portal-room #pause-menu .pause-footer,
+#pause-menu .pause-tabs,
+#pause-menu[data-entry="paused"] .pause-head,
+#pause-menu .pause-footer {
+  background: var(--ig-bg-deep) !important;
+}
+body.portal-room #pause-menu .pause-body,
+body.portal-room #pause-menu .pause-scroll,
+#pause-menu .pause-body,
+#pause-menu .pause-scroll {
+  background: var(--ig-bg) !important;
+}
+
+/* ---- Scoreboard ----------------------------------------------------------- */
+#scoreboard .scoreboard-card,
+.scoreboard-card {
+  width: min(860px, 94vw) !important;
+  background: var(--ig-bg) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.72) !important;
+  color: var(--ig-ink) !important;
+}
+#scoreboard .scoreboard-card .board-heading {
+  border-bottom-color: var(--ig-line-subtle) !important;
+}
+#scoreboard .board-heading h2 { color: var(--ig-ink) !important; }
+#scoreboard .board-heading h2 small { color: var(--ig-ink-3) !important; }
+#scoreboard .board-heading > span { color: var(--ig-gold-soft) !important; }
+#scoreboard .scoreboard-card th { color: var(--ig-ink-3) !important; }
+#scoreboard .scoreboard-card td { border-bottom-color: var(--ig-line-subtle) !important; }
+#scoreboard .scoreboard-card tr.board-team {
+  background: rgba(182, 190, 200, 0.10) !important;
+  color: var(--ig-ct) !important;
+}
+#scoreboard .scoreboard-card tr.board-team[data-team="T"] {
+  background: rgba(212, 168, 87, 0.11) !important;
+  color: var(--ig-gold) !important;
+}
+#scoreboard .scoreboard-card tr.own,
+#scoreboard .scoreboard-card tr.self {
+  background: var(--ig-card-hover) !important;
+  box-shadow: inset 2px 0 0 var(--ig-gold) !important;
+  color: var(--ig-ink) !important;
+}
+#scoreboard .scoreboard-card tr.dead { opacity: 0.52; }
+#scoreboard .scoreboard-card .board-footer {
+  border-top-color: var(--ig-line-subtle) !important;
+  color: var(--ig-ink-3) !important;
+}
+#scoreboard .scoreboard-card > p { color: var(--ig-ink-2) !important; }
+
+/* ---- Buy menu (100% opaque Plan A matte charcoal, fits 800px cleanly) ----- */
+#buy-menu .equipment-card,
+#buy-menu[data-team="T"] .equipment-card,
+.overlay[data-team="T"] .equipment-card {
+  --team: var(--ig-ct) !important;
+  width: min(1200px, 95vw) !important;
+  max-height: calc(var(--app-height, 100dvh) - 24px) !important;
+  padding: 16px 22px !important;
+  background: var(--ig-bg) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.72) !important;
+  color: var(--ig-ink) !important;
+}
+#buy-menu[data-team="T"] .equipment-card,
+.overlay[data-team="T"] .equipment-card {
+  --team: var(--ig-gold) !important;
+}
+#buy-menu .equipment-card:before { display: none !important; }
+#buy-menu .equipment-card > header {
+  padding-bottom: 10px !important;
+  border-bottom: 1px solid var(--ig-line-subtle) !important;
+}
+#buy-menu .equipment-card h2 { font-size: 22px !important; font-weight: 700 !important; color: var(--ig-ink) !important; }
+#buy-menu .equipment-card .shop-status {
+  padding: 8px 0 !important;
+  color: var(--ig-ink-2) !important;
+  border-top: 0 !important;
+}
+#buy-menu .shop-team-help {
+  display: flex !important;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 12px;
+  margin-bottom: 10px;
+  background: var(--ig-bg-deep);
+  border: 1px solid var(--ig-line-subtle);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--ig-ink-2);
+}
+#buy-menu .shop-team-help > span {
+  font-weight: 700;
+  color: var(--ig-ink);
+  white-space: nowrap;
+}
+#buy-menu .shop-team-help #request-weapon {
+  width: 185px !important;
+  padding: 5px 10px !important;
+  background: var(--ig-card) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  color: var(--ig-ink) !important;
+  font-size: 12px;
+}
+#buy-menu .shop-team-help #request-weapon-button {
+  width: auto !important;
+  padding: 5px 13px !important;
+  background: var(--ig-btn) !important;
+  border: 1px solid rgba(212, 168, 87, 0.45) !important;
+  border-radius: 2px !important;
+  color: var(--ig-gold-soft) !important;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+#buy-menu .shop-team-help #request-weapon-button:hover:not(:disabled) {
+  background: var(--ig-gold) !important;
+  border-color: var(--ig-gold) !important;
+  color: #0b0d10 !important;
+}
+#buy-menu .shop-team-help > small {
+  margin-left: auto;
+  color: var(--ig-ink-3);
+  font-size: 11px;
+}
+#buy-menu .equipment-card .equipment-heading {
+  font-size: 14px !important;
+  padding: 4px 2px 7px !important;
+  color: var(--ig-ink) !important;
+}
+#buy-menu .equipment-card .equipment-item,
+#buy-menu[data-team="T"] .equipment-card .equipment-item,
+.overlay[data-team="T"] .equipment-item {
+  height: clamp(74px, calc((var(--app-height, 100dvh) - 275px) / 5), 102px) !important;
+  min-height: 0 !important;
+  padding: 6px 10px !important;
+  margin-bottom: 6px !important;
+  background: var(--ig-card) !important;
+  border: 1px solid var(--ig-line-subtle) !important;
+  border-bottom: 2px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+}
+#buy-menu .equipment-card .equipment-item:hover:not(:disabled),
+#buy-menu .equipment-item:focus-visible {
+  background: var(--ig-card-hover) !important;
+  border-color: var(--ig-line) !important;
+  border-bottom-color: var(--ig-gold) !important;
+  outline: 1px solid var(--ig-gold) !important;
+}
+#buy-menu .equipment-item.owned {
+  background: var(--ig-card-hover) !important;
+  border-bottom-color: var(--ig-gold) !important;
+}
+#buy-menu .equipment-item img {
+  height: clamp(26px, 4.6vh, 44px) !important;
+}
+#buy-menu .equipment-item.gear-item img {
+  height: clamp(24px, 4.2vh, 38px) !important;
+}
+#buy-menu .equipment-card #close-buy,
+#buy-menu .equipment-card .shop-requests button,
+#buy-menu .equipment-card .shop-refunds button {
+  background: var(--ig-btn) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  color: var(--ig-ink) !important;
+}
+#buy-menu .equipment-card #close-buy:hover,
+#buy-menu .equipment-card .shop-requests button:hover:not(:disabled),
+#buy-menu .equipment-card .shop-refunds button:hover:not(:disabled) {
+  background: var(--ig-btn-hover) !important;
+  border-color: var(--ig-gold) !important;
+}
+#buy-menu .equipment-card .equipment-price strong,
+#buy-menu .buy-wallet b {
+  color: var(--ig-gold) !important;
+}
+#buy-menu .shop-bottom {
+  padding-top: 8px !important;
+  margin-top: 2px !important;
+  border-top-color: var(--ig-line-subtle) !important;
+}
+#buy-menu .equipment-card footer,
+#buy-menu .equipment-card #shop-result {
+  color: var(--ig-ink-3) !important;
+}
+.utility-belt span {
+  background: var(--ig-bg-deep) !important;
+  border-color: var(--ig-line) !important;
+}
+
+/* ---- Room menu (100% opaque Plan A, zero overflow, zero blue tint) -------- */
+body.portal-room #room-menu .room-card,
+#room-menu .room-card {
+  width: min(960px, calc(100vw - 48px)) !important;
+  max-height: calc(var(--app-height, 100dvh) - 36px) !important;
+  padding: 22px 26px !important;
+  background: var(--ig-bg) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-top: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.72) !important;
+  color: var(--ig-ink) !important;
+}
+body.portal-room #room-menu .room-card .eyebrow,
+#room-menu .room-card .eyebrow { color: var(--ig-gold) !important; }
+body.portal-room #room-menu .room-card :is(.room-code, .room-status, .room-description, .seat-label small),
+#room-menu .room-card :is(.room-code, .room-status, .room-description, .seat-label small) {
+  color: var(--ig-ink-2) !important;
+}
+#room-menu .room-teams { margin: 14px 0 16px !important; gap: 18px !important; }
+#room-menu .room-team { --side: var(--ig-ct) !important; }
+#room-menu .room-team.t { --side: var(--ig-gold) !important; }
+#room-menu .room-team h3 {
+  padding-bottom: 9px !important;
+  font-size: 16px !important;
+}
+body.portal-room #room-menu .room-card .room-seat,
+#room-menu .room-card .room-seat {
+  min-height: 60px !important;
+  padding: 8px 10px !important;
+  background: var(--ig-card) !important;
+  border-bottom: 1px solid var(--ig-line-subtle) !important;
+}
+body.portal-room #room-menu .room-card .room-seat.is-self,
+#room-menu .room-card .room-seat.is-self {
+  background: var(--ig-card-hover) !important;
+  border: 1px solid rgba(212, 168, 87, 0.36) !important;
+  box-shadow: inset 2px 0 0 var(--ig-gold) !important;
+}
+#room-menu .room-seat button,
+body.portal-room #room-menu .room-invite,
+#room-menu .room-invite {
+  background: var(--ig-btn) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px !important;
+  color: var(--ig-ink) !important;
+}
+#room-menu .room-seat button:hover,
+#room-menu .room-invite:hover {
+  background: var(--ig-btn-hover) !important;
+  border-color: var(--ig-gold) !important;
+}
+#room-menu .room-card footer {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  gap: 12px !important;
+  padding-top: 14px !important;
+  border-top: 1px solid var(--ig-line-subtle) !important;
+  background: transparent !important;
+}
+#room-menu .room-card footer .room-status {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+#room-menu .room-card footer .primary-button,
+#room-menu .room-card footer .room-play {
+  width: auto !important;
+  min-width: 148px !important;
+  max-width: 220px !important;
+  flex: 0 0 auto !important;
+  margin: 0 !important;
+  padding: 10px 20px !important;
+  justify-content: center !important;
+}
+
+/* ---- Live HUD: keep clean floating CS2 HUD (NO opaque black backing boxes) - */
+body:not(.touch-device) #hud .room-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  margin-top: 6px;
+  white-space: nowrap;
+}
+body:not(.touch-device) #hud .room-label b {
+  white-space: nowrap;
+}
+#hud .room-label button,
+#hud .room-label .room-open {
+  white-space: nowrap !important;
+  flex: 0 0 auto;
+  margin: 0 !important;
+  padding: 2px 7px !important;
+  background: rgba(16, 24, 30, 0.45) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  border-radius: 2px !important;
+  color: #eef0f2 !important;
+  font-size: 10px !important;
+  line-height: 1.3;
+}
+#hud .room-label button:hover,
+#hud .room-label .room-open:hover {
+  background: rgba(16, 24, 30, 0.72) !important;
+  border-color: var(--ig-gold) !important;
+}
+/* Compact horizontal spacing so vitals/ammo never collide with loadout at 1024px */
+@media (min-width: 901px) and (min-height: 560px) {
+  body:not(.touch-device) #hud .bottom-left {
+    right: calc(50% + clamp(82px, 8.2vw, 140px)) !important;
+  }
+  body:not(.touch-device) #hud .cs2-vitals-emblem::before,
+  body:not(.touch-device) #hud .cs2-vitals-emblem::after {
+    width: 32px !important;
+  }
+  body:not(.touch-device) #hud .cs2-vitals-emblem::before {
+    right: calc(100% + 12px) !important;
+  }
+  body:not(.touch-device) #hud .cs2-vitals-emblem::after {
+    left: calc(100% + 12px) !important;
+  }
+  body:not(.touch-device) #hud .ammo-stat {
+    left: calc(50% + clamp(82px, 8.2vw, 140px)) !important;
+    width: max-content !important;
+    min-width: 120px !important;
+    white-space: nowrap;
+  }
+  body:not(.touch-device) #hud .ammo-stat > b {
+    font-size: 38px !important;
+    width: 58px !important;
+  }
+  body:not(.touch-device) #hud .ammo-stat > span {
+    font-size: 22px !important;
+    white-space: nowrap;
+  }
+  body:not(.touch-device) #hud .ammo-stat::after {
+    left: 0 !important;
+    width: 58px !important;
+  }
+  body:not(.touch-device) #hud #reload-label {
+    left: calc(50% + clamp(82px, 8.2vw, 140px)) !important;
+    max-width: 210px !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body:not(.touch-device) #hud .hud-loadout {
+    width: 204px !important;
+  }
+  body:not(.touch-device) #hud .hud-loadout-row > .cs2-icon {
+    width: 108px !important;
+  }
+  body:not(.touch-device) #hud .hud-loadout-row[data-slot="5"] {
+    grid-column: 1 / -1 !important;
+    grid-row: 5 !important;
+    justify-content: flex-end !important;
+  }
+  body:not(.touch-device) #hud .bottom-right {
+    min-width: 204px !important;
+  }
+}
+#match-presentation .side-swap-panel {
+  background: var(--ig-bg) !important;
+  border: 1px solid var(--ig-line) !important;
+  border-radius: 2px;
+}
+#hud #toast {
+  background: rgba(16, 22, 28, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 2px;
+  color: var(--ig-ink) !important;
+}

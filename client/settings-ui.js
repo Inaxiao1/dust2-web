@@ -97,10 +97,10 @@ export function mountSettings({
   modal.innerHTML = `<section class="config-card">
     <header>
       <div class="settings-title-block">
-        <span class="eyebrow">PERSONAL SETTINGS // SYSTEM CONFIG</span>
+        <span class="eyebrow">SETTINGS</span>
         <div class="settings-title-row">
           <h2>游戏设置</h2>
-          <span id="settings-context-badge" class="settings-badge badge-ready">大厅全局配置</span>
+          <span id="settings-context-badge" class="settings-badge badge-ready">全局配置</span>
         </div>
       </div>
       <button id="close-settings" type="button">完成 ×</button>
@@ -120,12 +120,19 @@ export function mountSettings({
         <div class="nav-section" data-nav-group="match" hidden>
           <span class="nav-section-title">对局与设备</span>
         </div>
+        <div class="nav-section" data-nav-group="about">
+          <button data-tab="notices" type="button"><i class="tab-icon" aria-hidden="true">©</i><span>版权与许可</span></button>
+        </div>
       </nav>
       <div class="config-scroll">
+        <section data-panel="notices" hidden>
+          <h3>版权与许可</h3>
+          <p>随时随地CS 基于 ETO-ze/dust2-web 开发，与 Valve 无隶属关系。MIT 许可适用于项目原创代码和文档。游戏素材及第三方组件的权利归各自权利人所有。</p>
+        </section>
         <section data-panel="video">
           <div class="settings-panel-head">
-            <div><h3>画面与画质</h3><p>区分实时视觉风格、对局外贴图源与显示性能配置，按需调校清晰度与观感。</p></div>
-            <button id="reset-video" class="btn-subtle" type="button">恢复默认画面</button>
+            <div><h3>画面与画质</h3></div>
+            <button id="reset-video" class="btn-subtle" type="button">恢复默认</button>
           </div>
 
           <div class="settings-group" data-video-group="device">
@@ -201,8 +208,8 @@ export function mountSettings({
 
         <section data-panel="mouse" hidden>
           <div class="settings-panel-head">
-            <div><h3>鼠标与瞄准手感</h3><p>沿用 CS 原生 0.022° 灵敏度标尺，支持实时拖动调节与换算参考。</p></div>
-            <button id="reset-mouse" class="btn-subtle" type="button">恢复默认鼠标</button>
+            <div><h3>鼠标灵敏度</h3></div>
+            <button id="reset-mouse" class="btn-subtle" type="button">恢复默认</button>
           </div>
           <div class="settings-group">
             <h4>基础灵敏度</h4>
@@ -310,8 +317,8 @@ export function mountSettings({
 
         <section data-panel="crosshair" hidden>
           <div class="settings-panel-head">
-            <div><h3>准星工坊</h3><p>支持实时拖动预览、背景对比测试及 CS2 准星分享代码导入。</p></div>
-            <button id="reset-crosshair" class="btn-subtle" type="button">恢复 donk 准星</button>
+            <div><h3>准星工坊</h3></div>
+            <button id="reset-crosshair" class="btn-subtle" type="button">恢复默认</button>
           </div>
           <div class="crosshair-preview" data-bg="sand">
             <div id="crosshair-preview-reticle"></div>
@@ -351,7 +358,25 @@ export function mountSettings({
   function activateTab(name) {
     modal.querySelectorAll('.config-tabs [data-tab]').forEach(b => b.classList.toggle('selected', b.dataset.tab === name));
     modal.querySelectorAll('.config-scroll [data-panel]').forEach(p => { p.hidden = p.dataset.panel !== name; });
-    if (name === 'crosshair') preview.refreshLayout();
+    if (name === 'notices') {
+      const panel = select('[data-panel="notices"]');
+      if (!panel.querySelector('details')) {
+        for (const [title, body] of __CS2_RELEASE_NOTICES__) {
+          const item = document.createElement('details');
+          const summary = document.createElement('summary');
+          const text = document.createElement('pre');
+          summary.textContent = title;
+          text.textContent = body;
+          item.append(summary, text);
+          panel.append(item);
+        }
+      }
+      select('.config-scroll').scrollTop = 0;
+    }
+    if (name === 'crosshair') {
+      preview.refreshLayout();
+      requestAnimationFrame(() => preview.refreshLayout());
+    }
     if (name === 'video') videoRefresh();
     if (name === 'mouse') syncMouse();
     tabHooks.get(name)?.();
@@ -378,7 +403,13 @@ export function mountSettings({
 
   function close() { modal.hidden = true; controls.clear(); returnFocus?.focus(); }
   select('#close-settings').onclick = close;
-  modal.addEventListener('keydown', e => { if (e.code === 'Escape' && !e.defaultPrevented) { close(); e.preventDefault(); } });
+  modal.addEventListener('keydown', e => {
+    if (e.code === 'Escape' && !controls.capture) {
+      close();
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
   modal.querySelectorAll('.config-tabs [data-tab]').forEach(button => {
     button.onclick = () => activateTab(button.dataset.tab);
   });
@@ -730,9 +761,14 @@ export function mountSettings({
       </div>
     </div>`;
 
+  const PRESET_RGB = [[255, 0, 0], [0, 255, 0], [255, 255, 0], [0, 0, 255], [0, 255, 255]];
+
   function syncCrosshairExtras(settings) {
+    const activeRgb = settings.color === 5
+      ? [settings.red, settings.green, settings.blue]
+      : (PRESET_RGB[settings.color] || [settings.red, settings.green, settings.blue]);
     const picker = select('#crosshair-color-picker');
-    if (picker) picker.value = rgbToHex(settings.red, settings.green, settings.blue);
+    if (picker) picker.value = rgbToHex(activeRgb[0], activeRgb[1], activeRgb[2]);
     for (const r of modal.querySelectorAll('[data-crosshair-range]')) {
       const v = settings[r.dataset.crosshairRange];
       r.value = String(clampNumber(Number(v), Number(r.min), Number(r.max)));
@@ -740,8 +776,12 @@ export function mountSettings({
     }
     modal.querySelectorAll('[data-swatch]').forEach(btn => {
       const [r, g, b] = btn.dataset.swatch.split(',').map(Number);
-      btn.classList.toggle('active', settings.red === r && settings.green === g && settings.blue === b);
+      btn.classList.toggle('active', activeRgb[0] === r && activeRgb[1] === g && activeRgb[2] === b);
     });
+    const caption = select('.preview-caption');
+    if (caption) {
+      caption.textContent = `实时预览 · 长度 ${settings.size} · 粗细 ${settings.thickness} · 间距 ${settings.gap}${settings.dot ? ' · 中心点' : ''}${settings.tStyle ? ' · T形' : ''}`;
+    }
   }
 
   function refresh(value) {
@@ -750,6 +790,9 @@ export function mountSettings({
     crosshair.configure(settings);
     preview.configure(settings);
     preview.update({ alive: true });
+    if (!modal.hidden && !select('[data-panel="crosshair"]')?.hidden) {
+      preview.refreshLayout();
+    }
     for (const el of modal.querySelectorAll('[data-crosshair]')) {
       const v = settings[el.dataset.crosshair];
       if (el.type === 'checkbox') el.checked = !!v;
@@ -758,10 +801,18 @@ export function mountSettings({
     syncCrosshairExtras(settings);
   }
 
+  function patchCrosshairField(key, value) {
+    const extra = {};
+    if (['red', 'green', 'blue'].includes(key)) extra.color = 5;
+    if (key === 'alpha') extra.useAlpha = true;
+    if (key === 'outlineThickness') extra.outline = Number(value) > 0;
+    refresh({ ...getSettings().crosshair, ...extra, [key]: value });
+  }
+
   for (const el of modal.querySelectorAll('[data-crosshair]')) {
     const updateField = () => {
       if (el.type === 'number' && !Number.isFinite(Number(el.value))) return;
-      refresh({ ...getSettings().crosshair, ...(['red', 'green', 'blue'].includes(el.dataset.crosshair) ? { color: 5 } : {}), [el.dataset.crosshair]: el.type === 'checkbox' ? el.checked : Number(el.value) });
+      patchCrosshairField(el.dataset.crosshair, el.type === 'checkbox' ? el.checked : Number(el.value));
     };
     el.oninput = updateField;
     el.onchange = updateField;
@@ -769,7 +820,7 @@ export function mountSettings({
   for (const r of modal.querySelectorAll('[data-crosshair-range]')) {
     const key = r.dataset.crosshairRange;
     r.addEventListener('input', () => {
-      refresh({ ...getSettings().crosshair, ...(['red', 'green', 'blue'].includes(key) ? { color: 5 } : {}), [key]: Number(r.value) });
+      patchCrosshairField(key, Number(r.value));
     });
   }
   modal.querySelectorAll('[data-swatch]').forEach(btn => {
@@ -815,6 +866,7 @@ export function mountSettings({
       controls.clear();
       modal.hidden = false;
       preview.refreshLayout();
+      requestAnimationFrame(() => preview.refreshLayout());
       select('#close-settings').focus();
     },
     close,

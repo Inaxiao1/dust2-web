@@ -3,9 +3,9 @@
  *
  * Design invariants:
  * - Minimum default ban duration is 7 days (escalates 7d -> 30d -> 90d on repeat offenses).
- * - Authenticated accounts (`toid_*`) ban UID only (protects shared campus/cafe NAT IPs).
- * - Anonymous / `GUEST-*` accounts ban BOTH UID and deterministic cluster IP hash so clearing
- *   localStorage cannot evade a ban across maps or nodes.
+ * - All bans (both authenticated `toid_*` and anonymous `GUEST-*`) ban BOTH UID and deterministic
+ *   cluster IP hash by default (unless `banIp: false` is explicitly passed) so switching accounts or
+ *   clearing localStorage cannot evade a ban across maps or nodes.
  * - Protected loopback / RFC1918 / cluster-relay IPs are NEVER hashable or bannable.
  * - CRDT-style `mergeSnapshot` with revocation tombstones lets all 6 gateways & workers stay
  *   convergent via existing 2.5s peer heartbeats with zero extra hot-path cost.
@@ -82,6 +82,9 @@ export function clusterIpHash(rawIp, salt = '') {
   }
   const ip = normalizeRawIp(rawIp);
   if (!ip || isProtectedIp(ip)) return '';
+  // Reject non-IP tokens (e.g. 12-char telemetry IP hashes) so protected relay/node IPs
+  // that hashed to '' at the gateway can never be re-hashed into a bannable IP key.
+  if (!ip.includes('.') && !ip.includes(':')) return '';
   return createHash('sha256').update(resolveClusterBanSalt(salt) + ':' + ip).digest('hex').slice(0, 20);
 }
 
@@ -258,7 +261,7 @@ export function createBanStore({
     const mergeMap = (srcObj, targetMap, prefix) => {
       if (!srcObj || typeof srcObj !== 'object') return;
       for (const [key, val] of Object.entries(srcObj)) {
-        const cleanKey = prefix === 'uid:' ? cleanUid(key) : (/^[a-f0-9]{12,24}$/.test(key) ? key : '');
+        const cleanKey = prefix === 'uid:' ? cleanUid(key) : (/^[a-f0-9]{20}$/.test(key) ? key : '');
         if (!cleanKey) continue;
         const rec = normalizeRecord(val, now);
         if (!rec) continue;
@@ -318,7 +321,7 @@ export function createBanStore({
         return { banned: true, by: 'uid', key: u, reason: rec.reason, offenses: rec.offenses, until: rec.until, remainingSec: Math.ceil((rec.until - now) / 1000) };
       }
     }
-    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{12,24}$/.test(ipHash.trim()))
+    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{20}$/.test(ipHash.trim()))
       ? ipHash.trim()
       : (rawIp ? hashIp(rawIp) : '');
     if (ih) {
@@ -345,11 +348,10 @@ export function createBanStore({
   } = {}) {
     prune(now);
     const u = cleanUid(uid);
-    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{12,24}$/.test(ipHash.trim()))
+    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{20}$/.test(ipHash.trim()))
       ? ipHash.trim()
       : (rawIp ? hashIp(rawIp) : '');
-    const guest = isGuestUid(u);
-    const shouldBanIp = banIp === true || (banIp !== false && guest);
+    const shouldBanIp = banIp !== false;
 
     if (!u && (!shouldBanIp || !ih)) {
       return { changed: false, version, uidRecord: null, ipRecord: null };
@@ -423,7 +425,7 @@ export function createBanStore({
       if (uids.delete(u)) removed = true;
       revocations.set('uid:' + u, now);
     }
-    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{12,24}$/.test(ipHash.trim()))
+    const ih = (typeof ipHash === 'string' && /^[a-f0-9]{20}$/.test(ipHash.trim()))
       ? ipHash.trim()
       : (rawIp ? hashIp(rawIp) : '');
     if (ih) {

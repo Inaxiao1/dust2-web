@@ -29,6 +29,7 @@ import {
   hasUnclaimedSocialGifts,
 } from '../shared/progression.js';
 import { createMailStore } from '../server/mail-store.js';
+import { ToyProgressStore } from '../client/toy-cloud-progress.js';
 import { startGameServer } from '../server/index.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../shared/online-build.js';
 
@@ -404,6 +405,91 @@ test('gateway serves /perf/mail.json, supports loopback live mail push, and excl
     hostWs?.terminate();
     child.kill('SIGTERM');
     await new Promise((r) => child.once('close', r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mailbox supports gifting weapon cases (full IDs & short aliases), combat points, and gloves via single claim & claimAllMails', () => {
+  // 1. Short aliases and full case IDs normalize to canonical case IDs and expose real case icons
+  const g1 = normalizeRewardGrant({ type: 'case', caseId: 'pioneer', quantity: 3 });
+  assert.deepEqual(g1, { type: 'case', caseId: 'case_pioneer_sport', quantity: 3 });
+  const g2 = normalizeRewardGrant({ type: 'case', caseId: 'case_legacy_master', amount: 2 });
+  assert.deepEqual(g2, { type: 'case', caseId: 'case_legacy_master', quantity: 2 });
+  assert.deepEqual(normalizeRewardGrant({ type: 'case', caseId: 'tactical', quantity: 1 }), { type: 'case', caseId: 'case_tactical_spec', quantity: 1 });
+  assert.deepEqual(normalizeRewardGrant({ type: 'case', caseId: 'cyber', quantity: 4 }), { type: 'case', caseId: 'case_cyber_neon', quantity: 4 });
+  assert.equal(normalizeRewardGrant({ type: 'case', caseId: 'nonexistent_case', quantity: 1 }), null);
+
+  const desc = describeRewardGrant(g1, { assetUrl: (p) => './' + p });
+  assert.equal(desc.title, '先驱运动武器箱');
+  assert.equal(desc.quantity, 3);
+  assert.equal(desc.previewImage, './assets/cases/case_pioneer_sport.webp');
+
+  // 2. Mail store persists and returns weapon case + points gift mails intact
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs2-mail-case-'));
+  const mailFile = path.join(tmpDir, 'mails.json');
+  const mailStore = createMailStore({ filePath: mailFile, pollMs: 0 });
+  try {
+    mailStore.upsert({
+      id: 'gift-cases-1',
+      title: '开箱狂欢补给',
+      body: '送你 3 个先驱箱 + 1 个王者箱 + 500 军需点！',
+      category: 'reward',
+      rewards: [
+        { type: 'case', caseId: 'pioneer', quantity: 3 },
+        { type: 'case', caseId: 'legacy', quantity: 1 },
+        { type: 'points', amount: 500 },
+      ],
+    });
+    mailStore.upsert({
+      id: 'gift-cases-2',
+      title: '周末加码补给',
+      body: '再送 2 个先驱箱！',
+      category: 'event',
+      rewards: [
+        { type: 'case', caseId: 'case_pioneer_sport', quantity: 2 },
+      ],
+    });
+    const liveMails = mailStore.listForUser('uid_player_1', Date.now());
+    assert.equal(liveMails.length, 2);
+    assert.equal(liveMails[0].rewards.length > 0, true);
+
+    // 3. claimAllMails aggregates cases (merging pioneer 3+2=5), points (500), and persists cleanly
+    const mem = new Map();
+    const fakeStorage = {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => { mem.set(k, String(v)); },
+      removeItem: (k) => { mem.delete(k); },
+      readJSON: (k, fb = null) => { try { return mem.has(k) ? JSON.parse(mem.get(k)) : fb; } catch { return fb; } },
+      writeJSON: (k, v) => { mem.set(k, JSON.stringify(v)); },
+    };
+    const fakeIdentity = {
+      state: { uid: 'uid_player_1', authenticated: false, inToy: false },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const progressStore = new ToyProgressStore({ identity: fakeIdentity, storage: fakeStorage });
+    const beforePioneer = progressStore.progress.economy.cases.case_pioneer_sport || 0;
+    const beforeLegacy = progressStore.progress.economy.cases.case_legacy_master || 0;
+    const beforePoints = progressStore.progress.economy.points || 0;
+    const res = progressStore.claimAllMails(liveMails);
+    assert.equal(res.ok, true);
+    assert.equal(res.count, 2);
+    assert.equal(res.summary.points, 500);
+    const pioneerSum = res.summary.cases.find((c) => c.caseId === 'case_pioneer_sport');
+    const legacySum = res.summary.cases.find((c) => c.caseId === 'case_legacy_master');
+    assert.equal(pioneerSum?.quantity, 5, 'claimAllMails merges same caseId quantities across multiple mails');
+    assert.equal(legacySum?.quantity, 1);
+    assert.equal(progressStore.progress.economy.cases.case_pioneer_sport, beforePioneer + 5);
+    assert.equal(progressStore.progress.economy.cases.case_legacy_master, beforeLegacy + 1);
+    assert.equal(progressStore.progress.economy.points, beforePoints + 500);
+
+    // Re-claiming is idempotent (does not duplicate cases)
+    const dup = progressStore.claimMail(liveMails[0]);
+    assert.equal(dup.ok, false);
+    assert.equal(dup.alreadyClaimed, true);
+    assert.equal(progressStore.progress.economy.cases.case_pioneer_sport, beforePioneer + 5);
+  } finally {
+    mailStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

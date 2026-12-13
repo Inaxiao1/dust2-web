@@ -29,6 +29,7 @@ export class RuntimeDiagnostics {
 }
 
 export function disconnectMessage(code, reason) {
+  if (reason === 'AFK') return '您因挂机超过 2 分钟已被移出房间，可随时重新加入对局。';
   if (reason === 'Client too slow') return '游戏连接因接收积压中断。可降低画质后重新加入；运行诊断已保存在本机。';
   if (reason === 'Rate limit') return '游戏连接因请求过于频繁中断。请重新加入，或导出运行诊断。';
   if (code === 1012 || code === 1013) return '服务器正在重启或繁忙，请稍后重新加入。';
