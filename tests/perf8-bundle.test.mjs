@@ -5,6 +5,8 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { parsePerf8Bundle } from '../client/perf8-map-bundle.js';
 import { installPerf8CellBatches } from '../client/map-repairs.js';
+import { installMapTrim } from '../client/map-trim.js';
+import { receiverShader } from '../client/light-receivers.js';
 import { ShadowBatch } from '../client/actor-shadows.js';
 import { batchStaticTiles } from '../client/static-map-batches.js';
 import { getStaticRuntime, resolveStaticMapFile } from '../shared/static-runtime.js';
@@ -132,6 +134,44 @@ test('static-runtime and privateConfig resolve bundledPerf8Maps seamlessly for u
     if (prev === undefined) delete globalThis.__CS2_STATIC_RUNTIME__;
     else globalThis.__CS2_STATIC_RUNTIME__ = prev;
   }
+});
+
+test('competitive and cinematic daylight share filtered receiver-plane shadow tests', () => {
+  const lit = receiverShader.match(/float atLit\b[\s\S]*?\n    \}/)?.[0];
+  assert.ok(lit);
+  // A separate lite lookup used to mistake an unobstructed wall for its own shadow.
+  assert.doesNotMatch(lit, /\batEnhanced\b/);
+  assert.match(lit, /dot\(normal\.xz,\s*atSlope\)/);
+  assert.equal(lit.match(/texelFetch\(atShadow,/g)?.length, 4);
+});
+
+test('Dust II sockets stay between the existing brackets and shades after rotation and style switches', () => {
+  const root = new THREE.Group();
+  root.rotation.y = Math.PI / 2;
+  const tile = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  tile.name = 'tile_review_base_0_-2';
+  root.add(tile);
+  root.updateMatrixWorld(true);
+  assert.equal(installMapTrim(root, 'de_dust2', 'unknown'), null);
+  const trim = installMapTrim(root, 'de_dust2', '7d2d041f4192f19c3939179faf941f7d0c5c54c917f2c752ee8ddcf6c20e3449');
+  assert.ok(trim);
+  assert.equal(trim.tile.material, tile.material);
+  for (const enhanced of [false, true, false]) {
+    trim.set(enhanced);
+    assert.equal(trim.tile.visible, true);
+  }
+  // Probe the space halfway up each measured gap, before a renderer can update matrices.
+  const gaps = [
+    [-14.22, 6.85, 17.10], [-4.07, 3.78, -28.07], [1.58, 3.70, -11.34],
+    [32.28, 3.90, -48.23], [19.25, 3.57, -39.60], [51.51, 3.19, -36.75], [50.01, 3.52, -24.41],
+  ];
+  for (const [x, y, z] of gaps) {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, y, z + .1), new THREE.Vector3(0, 0, -1), 0, .2);
+    assert.ok(ray.intersectObject(trim.tile).length, `missing lantern support at ${x},${y},${z}`);
+  }
+  trim.tile.geometry.dispose();
+  tile.geometry.dispose();
+  tile.material.dispose();
 });
 
 test('installPerf8CellBatches resolves tile_review_base_ material on parent of GLTFLoader-named child mesh', () => {

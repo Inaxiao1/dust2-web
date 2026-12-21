@@ -17,13 +17,8 @@ export const receiverShader=/* glsl */ `
       vec2 uv=(spot.xz-spot.y*atSlope)/atWidth+.5;
       float radius=max(abs(uv.x-.5),abs(uv.y-.5));
       if (radius>=.499) return .65;
-      if (atDaylight && !atEnhanced) {
-        ivec2 i=ivec2(floor(uv*vec2(textureSize(atShadow,0))));
-        float z=float(texelFetch(atShadow,i,0).r);
-        float gap=spot.y-(z-32768.)*.001;
-        float v=smoothstep(-.07,.015,gap);
-        return mix(v,.65,smoothstep(.45,.499,radius));
-      }
+      // Lite needs the same plane correction and filtering as daylight.
+      // A nearest depth comparison casts alternating bands across sunlit walls.
       vec2 pixel=uv*vec2(textureSize(atShadow,0))-.5;
       ivec2 i=ivec2(floor(pixel));
       vec4 z=vec4(texelFetch(atShadow,i,0).r,texelFetch(atShadow,i+ivec2(1,0),0).r,

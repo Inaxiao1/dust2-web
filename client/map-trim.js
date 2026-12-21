@@ -38,6 +38,25 @@ function detailBuilder() {
   return {vertices,faces,colours,quad,beam,panel,contacts};
 }
 
+// The two simplified Dust II lantern sizes have a gap between the bracket
+// and the shade. Fit a metal socket in world space, without changing collision.
+function lanternSockets({beam}) {
+  const iron=[29,28,27];
+  function socket(x,y,z,dx,dz,scale=1) {
+    const at=h=>[x,y+h*scale,z];
+    beam([x+dx,y,z+dz],at(0),.018*scale,.018*scale,iron,255,6);
+    beam(at(-.018),at(.085),.03*scale,.037*scale,iron,255,8);
+    beam(at(.085),at(.18),.037*scale,.158*scale,iron,255,8);
+  }
+  socket(-14.224,6.784,17.104,0,-.82);
+  socket(-4.074,3.711,-28.067,.82,0);
+  socket(1.575,3.633,-11.344,0,-.82);
+  socket(32.282,3.858,-48.234,-.57,0,.69);
+  socket(19.254,3.528,-39.597,0,.57,.69);
+  socket(51.512,3.145,-36.754,0,.57,.69);
+  socket(50.012,3.475,-24.410,0,-.57,.69);
+}
+
 function courtyard({beam,quad,panel,contacts}) {
   // Soil and wood bridge the gap between the two terracotta pots and the
   // existing foliage cards. The crowns sit at different heights.
@@ -220,7 +239,8 @@ function plantColour(root) {
 
 export function installMapTrim(root,id,layout) {
   if (!matchesLayout(id,layout)) return null;
-  if (id!=='de_inferno' && id!=='de_nuke' && id!=='de_train') return null;
+  const lanterns=id==='de_dust2';
+  if (!lanterns && id!=='de_inferno' && id!=='de_nuke' && id!=='de_train') return null;
   const garden=id==='de_inferno';
   const tileNode=root.getObjectByName(id==='de_nuke'?'tile_review_base_-1_-2':'tile_review_base_0_-2');
   const tile=tileNode?.isMesh?tileNode:tileNode?.children?.find(c=>c.isMesh);
@@ -232,10 +252,11 @@ export function installMapTrim(root,id,layout) {
     Object.keys(g.attributes).length===2 && tile.matrixWorld.determinant()>0;
   if (!tile?.material) return null;
   const shape=detailBuilder();
-  if (garden) courtyard(shape);
+  if (lanterns) lanternSockets(shape);
+  else if (garden) courtyard(shape);
   else if (id==='de_nuke') loadingBay(shape);
   else platform(shape);
-  if (!legacyInPlace) {
+  if (!legacyInPlace || lanterns) {
     const invRoot=root.matrixWorld.clone().invert(),v=new Vector3();
     const pos=new Float32Array(shape.vertices.length*3);
     for (let i=0;i<shape.vertices.length;i++) {
@@ -251,13 +272,15 @@ export function installMapTrim(root,id,layout) {
     mesh.name='Map trim';
     mesh.matrixAutoUpdate=false;
     root.add(mesh);
-    mesh.updateWorldMatrix(true,false);
+    // Bake the map rotation before the scene freezes matrixWorldAutoUpdate.
+    mesh.updateMatrixWorld(true);
     const colour=garden?plantColour(root):null;
     return {
       tile:mesh,contacts:shape.contacts,triangles:shape.faces.length/3,
       bytes:shape.vertices.length*16+shape.faces.length*2,
       set(enabled) {
-        mesh.visible=enabled;
+        // Structural supports must stay attached in competitive mode too.
+        mesh.visible=lanterns || enabled;
         colour?.(enabled);
       },
     };
