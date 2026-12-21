@@ -85,11 +85,12 @@ import {ScopeOverlay} from './scope-overlay.js';
 import {MovementPrediction} from './movement-prediction.js';
 import {movementState} from '../shared/movement-commands.js';
 import { HUD } from './hud.js';
-import { downloadAssets, releaseDownloads } from './loading.js';
+import { downloadAssets, releaseDownloads, cancelBackgroundDownloads, downloadMetrics } from './loading.js';
 import { connectionTarget } from './connection-target.js';
 import {knifeInterval} from '../shared/melee.js';
 import {privateCompatibilityError} from './private-game-config.js';
-import {parseMatchRoute,lobbyHref,fetchGameApi} from '../shared/static-runtime.js';
+import {roomLocalAssets} from './room-local-assets.js';
+import {getStaticRuntime,parseMatchRoute,lobbyHref,fetchGameApi} from '../shared/static-runtime.js';
 import {recordRecentMatchPlayers,cleanHttpOrigin} from '../scripts/maps/mode-ui/recent-players.js';
 
 import {expandGlassState} from '../shared/private-map-breakables.js';
@@ -995,6 +996,8 @@ async function start(joinExisting=false, directoryNavigation=false){
     const signal=downloadAbort.signal;
     const prepared={hands:new Set(),files:new Set()};
     lastCosmeticFallbacks=0;
+    const runtime=getStaticRuntime();
+    const local=runtime?roomLocalAssets(runtime):null;
     const COSMETIC_CDN_TIMEOUT_MS=8000;
     const onFiles=({done,total,cached,downloadBytes,failed=0})=>{
       $('load-label').textContent=failed>0
@@ -1053,7 +1056,7 @@ async function start(joinExisting=false, directoryNavigation=false){
         }
         setLoadStage('download',attempt?'装备已变更，补充房间外观':'准备房间探员与第一人称手套');
         $('load-percent').textContent='外观同步';
-        $('load-bytes').textContent='正在并发加载探员、手套与音效';
+        $('load-bytes').textContent=local?'准备内置外观，其他外观进入战局后按需加载':'正在并发加载探员、手套与音效';
         $('load-files').textContent='已跳过重复资源';$('load-rate').textContent='';
         const loadOptionalCosmetic=task=>task.catch(err=>{
           if(signal?.aborted||err?.name==='AbortError')throw err;
@@ -1061,14 +1064,14 @@ async function start(joinExisting=false, directoryNavigation=false){
           return null;
         });
         await Promise.all([
-          ...[...new Set([...ownAgents,...appearance.agentIds])].map(id=>loadOptionalCosmetic(loadAgent(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
-          ...[...new Set(ownAgents)].map(id=>loadOptionalCosmetic(loadAgentArms(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
-          loadOptionalCosmetic(loadGlove(equippedGloveId,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS})),
-          matchAudio.prepareRoom(appearance.musicKitIds||[],!currentJoinExisting&&Number($('bots').value)>0,signal),
+          ...[...new Set([...ownAgents,...appearance.agentIds])].filter(id=>!local||local.agent(id)).map(id=>loadOptionalCosmetic(loadAgent(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
+          ...[...new Set(ownAgents)].filter(id=>!local||local.arms(id)).map(id=>loadOptionalCosmetic(loadAgentArms(id,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}))),
+          (!local||local.glove(equippedGloveId))&&loadOptionalCosmetic(loadGlove(equippedGloveId,{signal,timeoutMs:COSMETIC_CDN_TIMEOUT_MS})),
+          !local&&matchAudio.prepareRoom(appearance.musicKitIds||[],!currentJoinExisting&&Number($('bots').value)>0,signal),
         ]);
         const visible=[...ownHands,...appearance.activeSkinIds,...ownReserves,...botWeapons];
-        const reserves=reserveWarmIds(appearance.carriedSkinIds,visible,mobileDevice());
-        const activeHands=[...new Set([...visible,...reserves])].filter(id=>!prepared.hands.has(id));
+        const hands=local?local.hands(visible):[...visible,...reserveWarmIds(appearance.carriedSkinIds,visible,mobileDevice())];
+        const activeHands=[...new Set(hands)].filter(id=>!prepared.hands.has(id));
         if(activeHands.length){
           const readyHashes=new Set(skinResources(prepared.files).map(item=>item.sha256));
           const pre=await preloadRoomSkins(activeHands,{signal,readyHashes,onProgress:onFiles,tolerateFailures:true,timeoutMs:COSMETIC_CDN_TIMEOUT_MS});
@@ -1082,8 +1085,8 @@ async function start(joinExisting=false, directoryNavigation=false){
             lastCosmeticFallbacks+=pre.failed;
           }
         }
-        const result=await prepareRoomWeapons({active:[...visible,...reserves],
-          carried:appearance.skinIds,prepared,signal,tolerateFailures:true,timeoutMs:COSMETIC_CDN_TIMEOUT_MS,
+        const result=await prepareRoomWeapons({active:hands,
+          carried:local?[]:appearance.skinIds,prepared,signal,tolerateFailures:true,timeoutMs:COSMETIC_CDN_TIMEOUT_MS,
           skipRemainingOnFallback:lastCosmeticFallbacks>0,
           warm:(id,sig)=>warmRoomSkin(id,sig,renderer,{fallbackToDefault:true,timeoutMs:COSMETIC_CDN_TIMEOUT_MS}),onFiles,
           onModel:(done,total)=>{
@@ -1897,6 +1900,7 @@ async function lockPointer(arg=null){
   }
 }
 function releaseMatchResources(){
+  cancelBackgroundDownloads();
   releaseRoomHands();
   clearPreloadedSkins();
   matchAudio.stop();audio.stopAll();
@@ -2388,7 +2392,7 @@ function monitorMobileMemory(){
  diagnostics.event('mobile-memory-pressure',{usedJSHeapSize:memory.usedJSHeapSize,jsHeapSizeLimit:memory.jsHeapSizeLimit,ratio:used,renderWidth:canvas.width,renderHeight:canvas.height});
 }
 memoryGuardTimer=window.setInterval(monitorMobileMemory,5000);
-function resourceMetrics(){return {clientBuild:CLIENT_BUILD,mouse:getMouseTelemetry(),motion:mobileAim.diagnostics(),graphics:{webgl:renderer.getContext().getParameter(renderer.getContext().VERSION),maxTextureSize:renderer.capabilities.maxTextureSize,maxTextures:renderer.capabilities.maxTextures},frameLimit,shooting:shotPrediction.status(),snapshotAgeMs:Math.round(performance.now()-lastSnapshotAt),renderWidth:canvas.width,renderHeight:canvas.height,pixelRatio:renderer.getPixelRatio(),antialias:renderer.getContext().getContextAttributes()?.antialias,clarity:mobileClarity,fps:Math.round(fps),ping,transport:socket?.transportMode||null,connected,contextLost,geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,programs:renderer.info.programs?.length||0,actors:actors.size,animatedAgents:[...actors.values()].filter(actor=>actor.nativeAgent&&actor.mixer).length,effects:effects.items.length,audioVoices:audio.voices.size,audioDecodedMiB:Math.round((audio.decodedBytes||0)/1048576),viewWeapons:viewWeapon?.cache.size||0,heapMiB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):null,timing:frameStats()};}
+function resourceMetrics(){return {clientBuild:CLIENT_BUILD,cdn:downloadMetrics(),mouse:getMouseTelemetry(),motion:mobileAim.diagnostics(),graphics:{webgl:renderer.getContext().getParameter(renderer.getContext().VERSION),maxTextureSize:renderer.capabilities.maxTextureSize,maxTextures:renderer.capabilities.maxTextures},frameLimit,shooting:shotPrediction.status(),snapshotAgeMs:Math.round(performance.now()-lastSnapshotAt),renderWidth:canvas.width,renderHeight:canvas.height,pixelRatio:renderer.getPixelRatio(),antialias:renderer.getContext().getContextAttributes()?.antialias,clarity:mobileClarity,fps:Math.round(fps),ping,transport:socket?.transportMode||null,connected,contextLost,geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,programs:renderer.info.programs?.length||0,actors:actors.size,animatedAgents:[...actors.values()].filter(actor=>actor.nativeAgent&&actor.mixer).length,effects:effects.items.length,audioVoices:audio.voices.size,audioDecodedMiB:Math.round((audio.decodedBytes||0)/1048576),viewWeapons:viewWeapon?.cache.size||0,heapMiB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):null,timing:frameStats()};}
 setInterval(()=>{if(loaded&&!contextLost)diagnostics.sample(resourceMetrics());},10000);
 window.addEventListener('error',event=>diagnostics.event('javascript-error',{message:String(event.message).slice(0,300)}));
 window.addEventListener('unhandledrejection',event=>diagnostics.event('unhandled-rejection',{message:String(event.reason?.message||event.reason).slice(0,300)}));

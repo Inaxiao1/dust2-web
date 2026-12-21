@@ -56,6 +56,10 @@ async function probeFile(url, expected, fetcher) {
     hash.update(chunk);
   }
   if (bytes !== expected.bytes || hash.digest('hex') !== expected.sha256) throw new Error('Unexpected probe content');
+  // Only use a load sample from a fully verified probe. Older mirrors omit it.
+  const match = /^(\d{1,3})\/([1-9]\d?)$/.exec(response.headers.get('x-cs2-cdn-load'));
+  if (match && +match[1] <= 256 && +match[2] <= 32) return {active:+match[1],slots:+match[2]};
+  return null;
 }
 
 export function createCdnRouter(configPath, {fetcher = globalThis.fetch, random = Math.random} = {}) {
@@ -91,9 +95,11 @@ export function createCdnRouter(configPath, {fetcher = globalThis.fetch, random 
     const current = pool;
     await Promise.all(current.nodes.filter(node => node.enabled).map(async node => {
       let reachable = true;
+      let load = null;
       try {
         for (const group of groups) {
-          await probeFile(new URL(`${group}/${current.probes[group].path}`, node.baseURL), current.probes[group], fetcher);
+          const sample = await probeFile(new URL(`${group}/${current.probes[group].path}`, node.baseURL), current.probes[group], fetcher);
+          if (sample) load = sample;
         }
       } catch {
         reachable = false;
@@ -102,7 +108,7 @@ export function createCdnRouter(configPath, {fetcher = globalThis.fetch, random 
       const previous = health.get(node.id);
       const streak = reachable ? Math.max(previous?.streak ?? 0, 0) + 1 : Math.min(previous?.streak ?? 0, 0) - 1;
       const healthy = previous?.healthy ? streak > -2 : (reachable && (!previous || streak >= 2));
-      health.set(node.id, {healthy, streak, lastCheckedAt: Date.now()});
+      health.set(node.id, {healthy, streak, lastCheckedAt: Date.now(), load:reachable ? load : previous?.load});
     }));
   }
 
@@ -115,15 +121,22 @@ export function createCdnRouter(configPath, {fetcher = globalThis.fetch, random 
     const healthy = pool?.nodes.filter(ready) ?? [];
     const priority = Math.min(...healthy.map(node => node.priority));
     const eligible = healthy.filter(node => node.priority === priority);
-    let roll = random() * eligible.reduce((sum, node) => sum + node.weight, 0);
-    return eligible.find(node => (roll -= node.weight) < 0);
+    // Do not mistake a mirror without telemetry for an idle one during rollout.
+    const comparable = eligible.every(node => health.get(node.id).load);
+    const weights = eligible.map(node => {
+      if (!comparable) return node.weight;
+      const {active,slots} = health.get(node.id).load;
+      return node.weight / Math.min(8, Math.max(1, active / slots));
+    });
+    let roll = random() * weights.reduce((sum, w) => sum + w, 0);
+    return eligible.find((node,i) => (roll -= weights[i]) < 0);
   }
 
   function status() {
     return {
       version: pool?.version ?? null,
       configError,
-      nodes: (pool?.nodes ?? []).map(node => ({...node, healthy: ready(node), lastCheckedAt: health.get(node.id)?.lastCheckedAt ?? null})),
+      nodes: (pool?.nodes ?? []).map(node => ({...node, healthy: ready(node), load:health.get(node.id)?.load ?? null, lastCheckedAt: health.get(node.id)?.lastCheckedAt ?? null})),
     };
   }
 

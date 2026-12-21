@@ -8,13 +8,13 @@ import { takePreloadedSkin } from './room-skin-preload.js';
 
 const models=new Map(),pending=new Map(),references=new Map(),pinned=new Set();
 const animations=new Map(),roomHands=new Set(),retries=new Map(),skinFallbacks=new Map();
-async function skinAnimations(asset,signal,timeoutMs=0){
+async function skinAnimations(asset,options){
   let task=animations.get(asset.sha256);
   if(!task){
     task=(async()=>{
-      const response=takePreloadedSkin(asset)||await fetchCachedAsset(new URL(asset.model,document.baseURI),{sha256:asset.sha256,bytes:asset.bytes,signal,timeoutMs});
+      const response=takePreloadedSkin(asset)||await fetchCachedAsset(new URL(asset.model,document.baseURI),{sha256:asset.sha256,bytes:asset.bytes,...options});
       if(!response.ok)throw new Error(`武器动作下载失败 (${response.status})`);
-      return (await gameGLTFLoader(undefined,{signal}).parseAsync(await response.arrayBuffer(),'')).animations;
+      return (await gameGLTFLoader(undefined,{signal:options.signal}).parseAsync(await response.arrayBuffer(),'')).animations;
     })();
     animations.set(asset.sha256,task);
     if(animations.size>6)animations.delete(animations.keys().next().value);
@@ -80,16 +80,16 @@ function trimSkins(protect){
     skeletons.forEach(s=>s.dispose());geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());textures.forEach(t=>{t.dispose();t.source?.data?.close?.();});
   }
 }
-export async function loadSkin(id,{onProgress,signal,timeoutMs=0}={}){id=getSkin(id)?.id??id;
+export async function loadSkin(id,{onProgress,signal,timeoutMs=0,priority=false,streaming=false}={}){id=getSkin(id)?.id??id;
   if(models.has(id))return models.get(id);
   if(pending.has(id))return pending.get(id);
   const skin=getSkin(id)||UTILITY_ASSETS[id];if(!skin)throw new Error('未找到这款皮肤。');
   const task=(async()=>{
-    const response=takePreloadedSkin(skin)||await fetchCachedAsset(new URL(skin.model,document.baseURI).href,{sha256:skin.sha256,bytes:skin.bytes,signal,onProgress,timeoutMs});
+    const response=takePreloadedSkin(skin)||await fetchCachedAsset(new URL(skin.model,document.baseURI).href,{sha256:skin.sha256,bytes:skin.bytes,signal,onProgress,timeoutMs,priority,streaming});
     if(!response.ok)throw new Error(`皮肤下载失败 (${response.status})`);
     const buffer=await response.arrayBuffer();
     signal?.throwIfAborted();
-    const clips=skin.animation?await skinAnimations(skin.animation,signal,timeoutMs):null;
+    const clips=skin.animation?await skinAnimations(skin.animation,{signal,timeoutMs,priority,streaming}):null;
     const model=renderAsset(await gameGLTFLoader(undefined,{signal}).parseAsync(buffer,new URL('.',new URL(skin.model,document.baseURI)).href));
     if(clips)model.animations=clips;
     models.set(id,model);retries.delete(id);skinFallbacks.delete(id);trimSkins(id);return model;
@@ -159,10 +159,10 @@ let backgroundLoad=false;
 export function requestSkin(id,{priority=false}={}){id=getSkin(id)?.id??id;
   if(!(getSkin(id)||UTILITY_ASSETS[id])||models.has(id)||pending.has(id)||(retries.get(id)||0)>performance.now())return;
   if(priority){
-    loadSkin(id,{timeoutMs:8000}).catch(()=>markSkinFailed(id,30000));
+    loadSkin(id,{timeoutMs:8000,priority,streaming:true}).catch(error=>{if(error.name!=='AbortError')markSkinFailed(id,30000);});
     return;
   }
   if(backgroundLoad)return;
   backgroundLoad=true;
-  loadSkin(id,{timeoutMs:8000}).catch(()=>markSkinFailed(id,30000)).finally(()=>{backgroundLoad=false;});
+  loadSkin(id,{timeoutMs:8000,priority,streaming:true}).catch(error=>{if(error.name!=='AbortError')markSkinFailed(id,30000);}).finally(()=>{backgroundLoad=false;});
 }

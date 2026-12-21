@@ -3,7 +3,8 @@ import {cutoutImagePaths,flatMatchManifest} from './flat-map-materials.js';
 import {assetManifestName} from './device-profile.js';
 import { DefaultLoadingManager } from 'three';
 import {clientAssetManifest} from './private-game-config.js';
-import {fetchAssetDownload,getDownloadOrigin,initDownloadOrigin} from './download-origin.js';
+import {createDownloadQueue} from './download-queue.js';
+import {assetDownloadURL,fetchAssetDownload,getDownloadOrigin,initDownloadOrigin} from './download-origin.js';
 import {publicPoolAssetCacheBase,toyAppRootPathname} from '../shared/public-map-paths.js';
 import {getStaticRuntime,getBundledAssetMeta} from '../shared/static-runtime.js';
 import {sha256Hex} from '../shared/sha256.js';
@@ -13,31 +14,13 @@ const MAPS_CACHE_NAME='dust2-maps-v1';
 const CACHE_SOFT_CAP_BYTES=260*1024*1024; // 260 MiB soft budget before proactive LRU trim
 const MAX_CONCURRENT_NET_DOWNLOADS=3;
 const CACHE_READ_WORKERS=8;
-let activeNetDownloads=0;
-const netWaitQueue=[];
-function acquireNetSlot(signal){
-  check(signal);
-  if(activeNetDownloads<MAX_CONCURRENT_NET_DOWNLOADS){activeNetDownloads++;return Promise.resolve();}
-  return new Promise((resolve,reject)=>{
-    const entry={resolve,reject,signal};
-    const onAbort=()=>{
-      const idx=netWaitQueue.indexOf(entry);
-      if(idx>=0)netWaitQueue.splice(idx,1);
-      reject(signal.reason||new DOMException('已取消','AbortError'));
-    };
-    entry.onAbort=onAbort;
-    signal?.addEventListener('abort',onAbort,{once:true});
-    netWaitQueue.push(entry);
-  });
-}
-function releaseNetSlot(){
-  while(netWaitQueue.length){
-    const next=netWaitQueue.shift();
-    if(next.onAbort)next.signal?.removeEventListener?.('abort',next.onAbort);
-    next.resolve();
-    return;
-  }
-  activeNetDownloads=Math.max(0,activeNetDownloads-1);
+const acquireNetSlot=createDownloadQueue(MAX_CONCURRENT_NET_DOWNLOADS);
+let background=new AbortController();
+const cdn={waiting:0,active:0,completed:0,failed:0,timedOut:0,canceled:0,maxWaitMs:0};
+export const downloadMetrics=()=>({...cdn});
+export function cancelBackgroundDownloads(){
+  background.abort();
+  background=new AbortController();
 }
 function requestPersistentStorage(){
   if(persistRequested)return;
@@ -229,7 +212,7 @@ function pendingResult(promise,signal){
   if(!signal)return promise;
   return new Promise((resolve,reject)=>{const abort=()=>reject(signal.reason||new DOMException('已取消','AbortError'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});
 }
-function createTimedSignal(parentSignal,timeoutMs){
+function createTimedSignal(parentSignal,timeoutMs,streaming=false){
   if(!(timeoutMs>0))return {signal:parentSignal,reset:()=>{},cleanup:()=>{},isTimedOut:()=>false};
   const controller=new AbortController();
   let timedOut=false,idleTimer=null,maxTimer=null;
@@ -258,7 +241,9 @@ function createTimedSignal(parentSignal,timeoutMs){
   else{
     parentSignal?.addEventListener('abort',onParentAbort,{once:true});
     reset();
-    maxTimer=setTimeout(onTimeout,Math.max(Math.round(timeoutMs*2.5),18000));
+    // A visible in-match weapon already has a playable fallback. Allow a slow
+    // transfer to finish while bytes keep arriving, with the same idle limit.
+    maxTimer=setTimeout(onTimeout,streaming?45000:Math.max(Math.round(timeoutMs*2.5),18000));
   }
   return {signal:controller.signal,reset,cleanup,isTimedOut:()=>timedOut};
 }
@@ -293,7 +278,8 @@ export async function fetchCachedAsset(value,options={}){
   const promise=readCachedAsset(value,settings);inflight.set(key,promise);
   try{return(await promise).clone();}finally{if(inflight.get(key)===promise)inflight.delete(key);}
 }
-async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,tier='optional'}={}){
+async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,tier='optional',priority=false,streaming=false}={}){
+  const sessionSignal=background.signal;
   check(signal);const url=absolute(value);url.hash='';
   if(sha256&&!/^[a-f\d]{64}$/i.test(sha256))throw new Error('无效的资源 SHA-256');
   sha256=sha256?.toLowerCase();if(sha256)url.searchParams.set('v',sha256.slice(0,12));
@@ -302,8 +288,19 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,t
   if(expected&&cache){const assetKey=hashKey(expected),hit=await cache.assets.match(assetKey),length=Number(hit?.headers.get('x-dust2-bytes'));
     if(hit&&(!Number.isFinite(bytes)||length===bytes)){recentAccess.set(assetKey,Date.now());check(signal);onProgress?.({loaded:length,total:length,fromCache:true,cached:true});return hit;}}
   await ensureDownloadOrigin(signal);
-  await acquireNetSlot(signal);
-  const timed=createTimedSignal(signal,timeoutMs);
+  const external=tier==='optional' && assetDownloadURL(url).origin!==url.origin;
+  if(external&&!signal)signal=sessionSignal;
+  const queuedAt=performance.now();
+  if(external)cdn.waiting++;
+  let release;
+  try{release=await acquireNetSlot(signal,external,priority);}
+  catch(error){if(external)cdn.canceled++;throw error;}
+  finally{if(external)cdn.waiting--;}
+  if(external){
+    cdn.active++;
+    cdn.maxWaitMs=Math.max(cdn.maxWaitMs,Math.round(performance.now()-queuedAt));
+  }
+  const timed=createTimedSignal(signal,timeoutMs || (external?8000:0),external&&streaming);
   const activeSignal=timed.signal;
   try{
     const response=await fetchAssetDownload(url,{pageURL:document.baseURI,signal:activeSignal,cache:sha256?'force-cache':'default',fetcher:(target,request)=>fetch(remoteAsset(target),request)});
@@ -350,8 +347,15 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,t
         if(received>=256*1024)void enforceCacheBudget(new Set([assetKey]));
       }
     }
-    check(signal);onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached});return result;
+    check(signal);onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached});
+    if(external)cdn.completed++;
+    return result;
   }catch(error){
+    if(external){
+      if(signal?.aborted)cdn.canceled++;
+      else if(timed.isTimedOut())cdn.timedOut++;
+      else cdn.failed++;
+    }
     check(signal);
     if(timed.isTimedOut()){
       const err=new Error(`资源下载超时：${url.pathname.split('/').pop()}`);
@@ -360,7 +364,7 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,t
       throw err;
     }
     throw error;
-  }finally{timed.cleanup();releaseNetSlot();}
+  }finally{if(external)cdn.active--;timed.cleanup();release();}
 }
 
 function indexRawManifest(manifest){

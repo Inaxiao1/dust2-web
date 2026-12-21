@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {clone} from 'three/addons/utils/SkeletonUtils.js';
-import {loadedSkin,loadSkin,resolveFallbackSkin,retainSkin,releaseSkin} from './skin-assets.js';
+import {loadedSkin,loadSkin,requestSkin,isSkinLocallyBundled,resolveFallbackSkin,retainSkin,releaseSkin} from './skin-assets.js';
 import {getWeapon} from '../shared/weapons.js';
 import {getSkin} from '../shared/skins.js';
 import {disposeInstanceSkeletons} from './resource-lifecycle.js';
@@ -13,17 +13,23 @@ export class DroppedWeapons{
   for(const [id,item]of this.items)if(!keep.has(id)){item.group.removeFromParent();disposeInstanceSkeletons(item.group);releaseSkin(item.skinId);this.items.delete(id);}
   let candidate=null;const eye=player?new THREE.Vector3(player.x,player.y+(player.crouch?.95:1.6),player.z):camera.position.clone(),cos=Math.cos(player?.pitch||0),facing=new THREE.Vector3(-Math.sin(player?.yaw||0)*cos,Math.sin(player?.pitch||0),-Math.cos(player?.yaw||0)*cos);
   for(const {d,distance}of nearby){
-   let item=this.items.get(d.id);if(!item&&getSkin(d.skinId)){
+   let item=this.items.get(d.id);
+   if(item&&item.skinId!==d.skinId&&loadedSkin(d.skinId)){
+    item.group.removeFromParent();disposeInstanceSkeletons(item.group);releaseSkin(item.skinId);
+    this.items.delete(d.id);item=null;
+   }
+   if((!item||item.skinId!==d.skinId)&&getSkin(d.skinId)){
     // Distant drops never download cosmetics; only the closest few are loaded.
     const fallbackId=resolveFallbackSkin(d.skinId,d.weaponId);
     const renderSkinId=loadedSkin(d.skinId)?d.skinId:(fallbackId&&loadedSkin(fallbackId)?fallbackId:null);
     const source=renderSkinId?loadedSkin(renderSkinId):null;
     if(!loadedSkin(d.skinId)&&distance<12&&this.pending.size<2&&!this.pending.has(d.skinId)&&(this.retry.get(d.skinId)||0)<=performance.now()){
       this.retry.set(d.skinId,performance.now()+30000);
-      const task=loadSkin(d.skinId,{timeoutMs:8000}).catch(()=>{if(fallbackId&&!loadedSkin(fallbackId))return loadSkin(fallbackId,{timeoutMs:8000}).catch(()=>{});}).finally(()=>this.pending.delete(d.skinId));
+      if(!item&&fallbackId&&!loadedSkin(fallbackId)&&isSkinLocallyBundled(fallbackId))requestSkin(fallbackId,{priority:true});
+      const task=loadSkin(d.skinId,{timeoutMs:8000}).catch(error=>{if(error.name!=='AbortError'&&fallbackId&&!loadedSkin(fallbackId))return loadSkin(fallbackId,{timeoutMs:8000}).catch(()=>{});}).finally(()=>this.pending.delete(d.skinId));
       this.pending.set(d.skinId,task);
     }
-    if(source&&this.items.size<12){
+    if(!item&&source&&this.items.size<12){
       const content=clone(source.scene),group=new THREE.Group();content.updateMatrixWorld(true);
       content.traverse(o=>{if(o.isSkinnedMesh){o.skeleton.update();o.computeBoundingBox();}});
       const box=new THREE.Box3().setFromObject(content);content.position.sub(box.getCenter(new THREE.Vector3()));

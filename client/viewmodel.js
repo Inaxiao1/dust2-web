@@ -150,12 +150,17 @@ export class ViewWeapon {
     const visibleAgent=loadedAgentArms(agentId)?agentId:fallback;
     const wantedGlove=normalizeGloveId(gloveId);requestGlove(wantedGlove);
     const visibleGlove=loadedGlove(wantedGlove)?wantedGlove:DEFAULT_GLOVE_ID;
-    requestSkin(skinId);
+    requestSkin(skinId,{priority:true});
     const fallbackSkin=resolveFallbackSkin(skinId,id);
     if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
     const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin+':'+visibleAgent+':'+visibleGlove;
     if(!loadedSkin(visibleSkin)||!loadedAgentArms(visibleAgent)){this.waiting=true;this.rig.visible=false;return;}this.waiting=false;this.rig.visible=true;
     if (id === this.id && this.skinId===visibleSkin && this.agentId===visibleAgent && this.gloveId===visibleGlove) return;
+    // A cosmetic finishing in the background must not cancel a reload, shot,
+    // inspect or grenade hold. Swap at rest without replaying weapon draw.
+    const sameWeapon = this.active && id === this.id;
+    const nextAction = sameWeapon ? this.active.actionName : 'draw';
+    if (sameWeapon && nextAction !== 'idle' && nextAction !== 'aimIdle') return;
     if (this.active) { this.rig.remove(this.active.root); this.active.flash.visible=false; this.active.light.intensity=0; }
     this.id=id;this.skinId=visibleSkin;this.agentId=visibleAgent;this.gloveId=visibleGlove;
     if (!this.cache.has(cacheKey)) this.cache.set(cacheKey,this.build(id,visibleSkin,visibleAgent,visibleGlove));
@@ -163,7 +168,7 @@ export class ViewWeapon {
     this.cache.delete(cacheKey);this.cache.set(cacheKey,this.active);
     while(this.cache.size>4){const key=this.cache.keys().next().value,item=this.cache.get(key);this.cache.delete(key);disposeInstanceAnimation(item.mixer,item.root);disposeInstanceSkeletons(item.root);item.disposeGlove?.();item.display?.dispose();item.flash.geometry.dispose();item.flash.material.dispose();item.root.removeFromParent();releaseSkin(item.skinId);releaseAgentArms(item.agentId);}
     this.active.mixer.stopAllAction();
-    this.playOn(this.active,'draw',0);
+    this.playOn(this.active,nextAction,0);
     this.active.mixer.update(0);
     this.flashTime=0; this.planting=false;this.reloadActive=false;this.utilityPrimed=false;this.utilityReleased=false;this.revolverPreparing=false;
     this.syncAttachment();

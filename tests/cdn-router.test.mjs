@@ -69,3 +69,32 @@ test('routes existing clients to the best healthy tier and reloads without resta
   await load();
   assert.equal((await fetch(origin + '/perf/download-config.json')).status, 503);
 });
+
+test('verified load steers new requests within the same tier only and handles legacy mirrors',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'cs2-cdn-load-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'pool.json');
+  const content='{}';
+  const sample={path:'ready.json',bytes:2,sha256:createHash('sha256').update(content).digest('hex')};
+  const nodes=['one','two','backup'].map((id,i)=>({id,baseURL:'https://'+id+'.test/',enabled:true,weight:i===0?2:1,priority:i===2?20:5}));
+  await writeFile(path,JSON.stringify({version:1,probes:{assets:sample,maps:sample},nodes}));
+  const loads={one:'24/4',two:'0/2',backup:'0/2'};
+  let roll=0.5;
+  const router=createCdnRouter(path,{random:()=>roll,fetcher:async url=>{
+    const headers={'Access-Control-Allow-Origin':'*'};
+    const val=loads[url.hostname.split('.')[0]];
+    if(val)headers['X-CS2-CDN-Load']=val;
+    return new Response(content,{headers});
+  }});
+  await router.reload();await router.probe();
+  assert.equal(router.select().id,'two');
+  assert.deepEqual(router.status().nodes[0].load,{active:24,slots:4});
+  roll=0.999;
+  assert.equal(router.select().id,'two');
+  roll=0.5;
+  for(const sample of [null,'999/2','0/0','invalid','0/2']){
+    loads.one=sample;
+    await router.probe();
+    assert.equal(router.select().id,'one');
+  }
+});
