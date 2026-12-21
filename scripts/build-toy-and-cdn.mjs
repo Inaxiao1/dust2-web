@@ -10,8 +10,11 @@
  *     --game-origin=https://ws.your-domain.com \
  *     --cdn-base=https://cdn.your-domain.com \
  *     [--toy-limit-mb=148] \
- *     [--max-skins] [--toy-maps=auto|none]
+ *     [--max-skins | --balanced] [--toy-maps=auto|none]
  */
+import balancedSkins from './toy-balanced-skins.json' with {type:'json'};
+import { compressModelTextures } from './toy-texture-pack.mjs';
+import { musicReleaseClips } from '../shared/packaged-music-assets.js';
 import { ZIP_TARGET, entryBytes, selectSkins, zipDirectory } from './toy-skin-zip.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -56,8 +59,9 @@ const MAPS_SRC = path.join(ROOT, 'artifacts', 'performance-maps', 'maps-v1');
 const MODE_UI = path.join(ROOT, 'scripts', 'maps', 'mode-ui');
 const MODE_PREVIEWS = path.join(ROOT, 'scripts', 'maps', 'mode-previews');
 
-const maxSkins = process.argv.includes('--max-skins');
-const TOY_OUT = path.join(ROOT, 'artifacts', 'deploy', maxSkins ? 'toy-skins' : 'toy-package');
+const balanced = process.argv.includes('--balanced');
+const maxSkins = balanced || process.argv.includes('--max-skins');
+const TOY_OUT = path.join(ROOT, 'artifacts', 'deploy', balanced ? 'toy-balanced' : maxSkins ? 'toy-skins' : 'toy-package');
 const CDN_OUT = path.join(ROOT, 'artifacts', 'deploy', 'cdn-bundle');
 const OPT_CACHE_DIR = path.join(ROOT, 'artifacts', 'toy-opt-cache', 'v1');
 fs.mkdirSync(OPT_CACHE_DIR, { recursive: true });
@@ -136,6 +140,7 @@ function resolveToolBin(cmd, fallbackNpxPkg = null) {
 const gltfpackBin = useMeshopt ? resolveToolBin('gltfpack', 'gltfpack') : null;
 if (maxSkins && (!useZstd || !gltfpackBin)) throw new Error('--max-skins requires Zstd and gltfpack');
 const afconvertBin = useAudioOpt ? resolveToolBin('afconvert') : null;
+if (balanced && !afconvertBin) throw Error('--balanced requires afconvert for music');
 console.error(`[toy-pack] limit=${toyLimitMB}MB zstd=${useZstd} gltfpack=${gltfpackBin ? 'yes' : 'no'} afconvert=${afconvertBin ? 'yes' : 'no'}`);
 
 if (!fs.existsSync(path.join(DIST, 'private.html'))) {
@@ -240,6 +245,28 @@ function compressContainer(buf) {
 const optMemoryCache = new Map();
 
 async function prepareOptimizedAsset(relPath, allowCompress = true) {
+  const base = await prepareOriginalAsset(relPath, allowCompress);
+  if (!balanced || !base?.useZstd || !/^assets\/(weapons|characters-cs2)\//.test(relPath)) return base;
+  const key = 'textures768:' + relPath;
+  if (optMemoryCache.has(key)) return optMemoryCache.get(key);
+  const file = path.join(OPT_CACHE_DIR, base.decodedSha256 + '.768q78.zst');
+  let wireBuf;
+  if (fs.existsSync(file)) wireBuf = fs.readFileSync(file);
+  else {
+    const original = zlib.zstdDecompressSync(base.wireBuf);
+    const compact = await compressModelTextures(original);
+    wireBuf = compact === original ? base.wireBuf : compressContainer(compact);
+    fs.writeFileSync(file + '.tmp', wireBuf);
+    fs.renameSync(file + '.tmp', file);
+  }
+  const decoded = zlib.zstdDecompressSync(wireBuf);
+  const result = wireBuf.length < base.wireBuf.length ? {...base, wireBuf, wireBytes:wireBuf.length,
+    modified:true, decodedBytes:decoded.length, decodedSha256:sha256Hex(decoded)} : base;
+  optMemoryCache.set(key, result);
+  return result;
+}
+
+async function prepareOriginalAsset(relPath, allowCompress = true) {
   const clean = relPath.replace(/^\/+/, '');
   const cacheMemKey = `${clean}|${allowCompress ? 1 : 0}`;
   if (optMemoryCache.has(cacheMemKey)) return optMemoryCache.get(cacheMemKey);
@@ -763,15 +790,28 @@ if (!maxSkins) for (const kit of ['neckdeep_01', 'valve_cs2_01']) {
     }
   }
 }
+if (balanced) {
+  const manifest = 'assets/audio/music/manifest.json';
+  if (!await addPublicAssetToToy(manifest)) throw Error('Missing music manifest');
+  const base = JSON.parse(fs.readFileSync(path.join(PUBLIC, manifest))).kits;
+  for (const {file} of musicReleaseClips(base)) {
+    const [kit, name] = file.split('/');
+    if (!/^(roundmvpanthem|startaction)/.test(name) &&
+        !(['neckdeep_01','valve_cs2_01'].includes(kit) && HOT_MUSIC_CUES.test(name))) continue;
+    if (!await addPublicAssetToToy('assets/audio/music/optional/' + file, {allowGz:false})) throw Error('Missing audio ' + file);
+    packedMusicFiles++;
+  }
+}
 breakdown.hotMusicMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
 // Layer 5b: pack each optional agent together with their first-person arms.
 layerStart = toyBytes;
 let packedHotAgents = 0;
-if (!maxSkins) for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
+if (!maxSkins || balanced) for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
   const body = AGENT_ASSETS[agentId]?.model;
   const arms = AGENT_ARM_ASSETS[agentId]?.model;
   if (body && arms && await tryPackBundle([body, arms])) packedHotAgents++;
+  else if (balanced) throw Error('Missing agent pair ' + agentId);
 }
 breakdown.hotAgentsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
@@ -886,7 +926,13 @@ if (maxSkins) {
   }
   const shellBytes = items => Object.entries(makeShell(withSkins(items)))
     .reduce((sum, [name, data]) => sum + entryBytes(name, data), 0);
-  const chosen = selectSkins(choices, budget, shellBytes);
+  const keep = new Set(balanced ? balancedSkins : []);
+  const reserved = choices.filter(({skin}) => keep.has(skin.id));
+  if (reserved.length !== keep.size) throw Error('Missing a required balanced skin or animation');
+  const free = budget - reserved.reduce((sum, item) => sum + item.cost, 0);
+  const extra = selectSkins(choices.filter(({skin}) => !keep.has(skin.id)), free,
+    items => shellBytes([...reserved, ...items]));
+  const chosen = [...reserved, ...extra];
   const start = toyBytes;
 
   for (const {skin} of chosen) {

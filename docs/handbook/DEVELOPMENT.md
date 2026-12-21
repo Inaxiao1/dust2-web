@@ -49,6 +49,10 @@ node scripts/build-toy-and-cdn.mjs \
 
 此模式用 `toyPackage.zipBytes` 检查 146,500,000 字节的 ZIP 预算。该值是依据预览上传记录选择的本地目标。解压后的 `sizeBytes` 单独记录。`--toy-limit-mb` 控制基础资源和地图的选材，推荐保留默认值。优先保留基础装备、手套和七张热门地图，可选角色与音乐由 CDN 提供。枪械皮肤按 ZIP 增量从小到大选取，每轮重新核算清单及 HTML 的压缩体积。在不减少数量的情况下优先选入野牛和原有优先队列里的皮肤。
 
+**角色与音乐均衡模式** 使用 `--balanced`，生成 `artifacts/deploy/toy-balanced.zip`。依赖标准打包工具、macOS 的 afconvert 和开发依赖 sharp。启用后，枪械和角色 GLB 内较大的 WebP 在打包时按最长边 768、质量 78 重新编码，仅采用更小的结果。几何和动画字节保留，原始素材与 CDN 镜像不使用该降采样。近距离检查枪身文字、袖口和角色面部时需留意细节变化。
+
+脚本保留 `scripts/toy-balanced-skins.json` 的 59 款皮肤，先加入所有角色和手臂、每套音乐盒的 MVP 和行动开始以及两套常用音乐盒的额外对局片段，再选择更多皮肤。按 146,500,000 字节的 ZIP 预算验收。发布前需要用真机检查音乐播放、切换角色和检视武器。
+
 ## 验收与记录
 
 完成一批改动就验证并提交，打包前核对 `git status --short --branch` 和 `git rev-parse HEAD`。切换提交后重新构建网页。Toy 打包输出的 `packagingCheckout` 记录**打包时**的提交号、是否有本地修改、领先本机跟踪分支的提交数；不会自动提交或推送，也不能证明已有的 `dist/` 对应该提交。同步后用 `git ls-remote origin refs/heads/main` 核对远端主线，并在提审记录中关联 Toy 版本号和提交号。
