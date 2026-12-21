@@ -32,6 +32,23 @@ import { buildOfflineMapManifests } from '../server/offline-map-manifests.js';
 const execFileAsync = promisify(execFile);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Record the checkout at packaging time, not a claim about a previously built dist/.
+function packagingCheckout() {
+  try {
+    const status = execFileSync('git', ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
+      { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const commit = status.match(/^# branch\.oid ([a-f0-9]+)$/m)?.[1] ?? null;
+    const dirty = /^[^#\r\n]/m.test(status);
+    const ahead = status.match(/^# branch\.ab \+(\d+) /m)?.[1];
+    if (dirty || !commit) console.warn('打包时有未提交文件或尚无提交，请在提审前核对 Git 进度。');
+    if (ahead === undefined || Number(ahead) > 0) console.warn('当前分支未设置跟踪分支或有待推送的提交，请核对远端同步状态。');
+    return { commit, dirty, ahead: ahead === undefined ? null : Number(ahead) };
+  } catch {
+    console.warn('无法读取 Git 状态，请手动记录打包所用的源码版本。');
+    return null;
+  }
+}
+const checkout = packagingCheckout();
 const DIST = path.join(ROOT, 'dist');
 const PUBLIC = path.join(ROOT, 'public');
 const MAPS_SRC = path.join(ROOT, 'artifacts', 'performance-maps', 'maps-v1');
@@ -956,6 +973,7 @@ const uploadGuide = `# 随时随地CS · 静态资源交付清单
 fs.writeFileSync(path.join(CDN_OUT, 'UPLOAD-GUIDE.md'), uploadGuide, 'utf8');
 
 console.log(JSON.stringify({
+  packagingCheckout: checkout,
   toyPackage: {
     dir: path.relative(ROOT, TOY_OUT),
     files: toyFiles,
