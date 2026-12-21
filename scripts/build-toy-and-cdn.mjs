@@ -10,8 +10,9 @@
  *     --game-origin=https://ws.your-domain.com \
  *     --cdn-base=https://cdn.your-domain.com \
  *     [--toy-limit-mb=148] \
- *     [--max-skins | --balanced] [--toy-maps=auto|none]
+ *     [--max-skins | --balanced | --growth] [--toy-maps=auto|none]
  */
+import { earlySkinIds, growthOrder } from './toy-growth.mjs';
 import balancedSkins from './toy-balanced-skins.json' with {type:'json'};
 import { compressModelTextures } from './toy-texture-pack.mjs';
 import { musicReleaseClips } from '../shared/packaged-music-assets.js';
@@ -59,9 +60,11 @@ const MAPS_SRC = path.join(ROOT, 'artifacts', 'performance-maps', 'maps-v1');
 const MODE_UI = path.join(ROOT, 'scripts', 'maps', 'mode-ui');
 const MODE_PREVIEWS = path.join(ROOT, 'scripts', 'maps', 'mode-previews');
 
-const balanced = process.argv.includes('--balanced');
+const growth = process.argv.includes('--growth');
+const balanced = growth || process.argv.includes('--balanced');
+const gunModels = new Set(SKINS.filter(s => s.weapon !== 'knife').map(s => s.model));
 const maxSkins = balanced || process.argv.includes('--max-skins');
-const TOY_OUT = path.join(ROOT, 'artifacts', 'deploy', balanced ? 'toy-balanced' : maxSkins ? 'toy-skins' : 'toy-package');
+const TOY_OUT = path.join(ROOT, 'artifacts', 'deploy', growth ? 'toy-growth' : balanced ? 'toy-balanced' : maxSkins ? 'toy-skins' : 'toy-package');
 const CDN_OUT = path.join(ROOT, 'artifacts', 'deploy', 'cdn-bundle');
 const OPT_CACHE_DIR = path.join(ROOT, 'artifacts', 'toy-opt-cache', 'v1');
 fs.mkdirSync(OPT_CACHE_DIR, { recursive: true });
@@ -247,14 +250,15 @@ const optMemoryCache = new Map();
 async function prepareOptimizedAsset(relPath, allowCompress = true) {
   const base = await prepareOriginalAsset(relPath, allowCompress);
   if (!balanced || !base?.useZstd || !/^assets\/(weapons|characters-cs2)\//.test(relPath)) return base;
-  const key = 'textures768:' + relPath;
+  const width = growth && gunModels.has(relPath) ? 576 : 768;
+  const key = 'textures' + width + ':' + relPath;
   if (optMemoryCache.has(key)) return optMemoryCache.get(key);
-  const file = path.join(OPT_CACHE_DIR, base.decodedSha256 + '.768q78.zst');
+  const file = path.join(OPT_CACHE_DIR, base.decodedSha256 + '.' + width + 'q78.zst');
   let wireBuf;
   if (fs.existsSync(file)) wireBuf = fs.readFileSync(file);
   else {
     const original = zlib.zstdDecompressSync(base.wireBuf);
-    const compact = await compressModelTextures(original);
+    const compact = await compressModelTextures(original, width);
     wireBuf = compact === original ? base.wireBuf : compressContainer(compact);
     fs.writeFileSync(file + '.tmp', wireBuf);
     fs.renameSync(file + '.tmp', file);
@@ -926,12 +930,14 @@ if (maxSkins) {
   }
   const shellBytes = items => Object.entries(makeShell(withSkins(items)))
     .reduce((sum, [name, data]) => sum + entryBytes(name, data), 0);
-  const keep = new Set(balanced ? balancedSkins : []);
+  const keep = new Set(growth ? earlySkinIds() : balanced ? balancedSkins : []);
   const reserved = choices.filter(({skin}) => keep.has(skin.id));
   if (reserved.length !== keep.size) throw Error('Missing a required balanced skin or animation');
   const free = budget - reserved.reduce((sum, item) => sum + item.cost, 0);
-  const extra = selectSkins(choices.filter(({skin}) => !keep.has(skin.id)), free,
-    items => shellBytes([...reserved, ...items]));
+  const optional = choices.filter(({skin}) => !keep.has(skin.id));
+  const extra = growth
+    ? growthOrder(optional, free, items => shellBytes([...reserved, ...items]))
+    : selectSkins(optional, free, items => shellBytes([...reserved, ...items]));
   const chosen = [...reserved, ...extra];
   const start = toyBytes;
 

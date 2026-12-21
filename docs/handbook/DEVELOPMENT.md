@@ -53,6 +53,8 @@ node scripts/build-toy-and-cdn.mjs \
 
 脚本保留 `scripts/toy-balanced-skins.json` 的 59 款皮肤，先加入所有角色和手臂、每套音乐盒的 MVP 和行动开始以及两套常用音乐盒的额外对局片段，再选择更多皮肤。按 146,500,000 字节的 ZIP 预算验收。发布前需要用真机检查音乐播放、切换角色和检视武器。
 
+**成长优先模式** 使用 `--growth`，生成 `artifacts/deploy/toy-growth.zip`。沿用均衡模式的地图、角色、音乐和 ZIP 预算，枪械内嵌大贴图最长边改为 576。按实际解锁表选择前两档武器成长、关注和三连的枪皮、前五级奖励箱的军规级枪皮和野牛全系列。剩余空间优先选择较早发放的箱子中的低稀有度皮肤，同档参考前五级累计开出概率。此估算只计升级赠箱，不包含商店、局后掉落与限时活动。原均衡包的 59 款锁定清单只适用于 `--balanced`。验证时运行 `node --test tests/toy-growth.test.mjs`，并在真机检视原厂枪和成长皮肤的纹理。
+
 ## 验收与记录
 
 完成一批改动就验证并提交，打包前核对 `git status --short --branch` 和 `git rev-parse HEAD`。切换提交后重新构建网页。Toy 打包输出的 `packagingCheckout` 记录**打包时**的提交号、是否有本地修改、领先本机跟踪分支的提交数；不会自动提交或推送，也不能证明已有的 `dist/` 对应该提交。同步后用 `git ls-remote origin refs/heads/main` 核对远端主线，并在提审记录中关联 Toy 版本号和提交号。
