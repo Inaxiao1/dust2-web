@@ -31,7 +31,7 @@ npm run build
 node scripts/build-toy-and-cdn.mjs \
   --game-origin=https://game.example.com \
   --cdn-base=https://cdn.example.com \
-  --toy-limit-mb=137
+  --toy-limit-mb=148
 ```
 
 | 输出目录 | 内容与检查方法 |
@@ -43,7 +43,7 @@ node scripts/build-toy-and-cdn.mjs \
 
 `--game-origins` 可指定按优先级排列的多个入口，使用逗号分隔。地址和资源映射在打包时写入带哈希的配置文件，修改参数后重新构建。
 
-**包体按字节核对。** 脚本默认用 137 MB（137,000,000 字节）选择可选素材，最终体积看 `toyPackage.sizeMB`。`sizeMiB` 采用二进制单位。脚本另有 140 MiB（146,800,640 字节）的停止条件，不能用它判断平台是否接受上传。发布时按实际可用额度检查完整产物。
+**成品包上限为 148,000,000 字节。** 以打包报告的 `toyPackage.sizeBytes` 为准。可以通过 `--toy-limit-mb` 降低预算。脚本先打包成长系统的全部原厂枪、双方默认刀、配套动画、装备和默认角色，再选择地图及可选外观。缺少必需文件或最终清单超出预算时构建失败。更新武器后运行 `node --test tests/toy-required.test.mjs`，并在禁用外部下载的环境中验证模型加载。
 
 ## 验收与记录
 

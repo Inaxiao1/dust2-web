@@ -1,7 +1,7 @@
 /**
  * Builds two decoupled zero-server-egress static deployment bundles:
  *   1. artifacts/deploy/toy-package/  — Static frontend, core assets and selected maps,
- *                                       with a default selection budget of 137 decimal MB.
+ *                                       with a default selection budget of 148 decimal MB.
  *   2. artifacts/deploy/cdn-bundle/   — Complete static CDN mirror (optional skins, extra agents,
  *                                       music kits, CS2 original textures, all 9 maps, radars & previews).
  *
@@ -9,7 +9,7 @@
  *   node scripts/build-toy-and-cdn.mjs \
  *     --game-origin=https://ws.your-domain.com \
  *     --cdn-base=https://cdn.your-domain.com \
- *     [--toy-limit-mb=137] \
+ *     [--toy-limit-mb=148] \
  *     [--toy-maps=auto|none]
  */
 import fs from 'node:fs';
@@ -20,9 +20,9 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { MAX_TOY_BYTES, starterIds, requiredToyAssets, checkToyPackage } from './toy-required.mjs';
 import { SKINS } from '../shared/skins.js';
 import { TOY_FOLLOW_SKIN_IDS, TOY_TRIPLE_SKIN_IDS } from '../shared/progression.js';
-import { UTILITY_ASSETS } from '../shared/utility-assets.js';
 import { AGENT_ASSETS } from '../shared/agent-assets.js';
 import { AGENT_ARM_ASSETS } from '../shared/agent-arm-assets.js';
 import { listGloveBundleAssets } from '../shared/gloves.js';
@@ -104,7 +104,7 @@ if (!allowExampleOrigins) {
     );
   }
 }
-const toyLimitMB = Math.max(20, Math.min(155, Number(getArg('toy-limit-mb', '148')) || 148));
+const toyLimitMB = Math.max(20, Math.min(MAX_TOY_BYTES / 1e6, Number(getArg('toy-limit-mb', '148')) || 148));
 const toyLimitBytes = Math.floor(toyLimitMB * 1_000_000); // Optional asset selection uses decimal MB.
 const toyMapsMode = getArg('toy-maps', 'auto'); // 'auto' | 'none'
 const useMeshopt = getArg('meshopt', '1') !== '0';
@@ -516,13 +516,14 @@ bundledAssets.push(hashedAssetManifest, hashedAssetManifestMobile);
 breakdown.shellMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
 // Helper to add a public/assets/... file to Toy (auto-Meshopt + Zstd for GLBs, AAC for audio!)
+const finalReserve = 200_000; // final manifests, runtime configuration and HTML
 const addedPublicAssets = new Set(['assets/asset-manifest.json', 'assets/asset-manifest-mobile.json']);
 async function addPublicAssetToToy(relPath, { allowGz = true, checkBudget = false } = {}) {
   const clean = relPath.replace(/^\/+/, '');
   if (addedPublicAssets.has(clean)) return true;
   const prep = await prepareOptimizedAsset(clean, allowGz);
   if (!prep) return false;
-  if (checkBudget && toyBytes + prep.wireBuf.length > toyLimitBytes) return false;
+  if (checkBudget && toyBytes + prep.wireBuf.length + finalReserve > toyLimitBytes) return false;
   addedPublicAssets.add(clean);
   if (prep.modified) {
     bundledAssetMeta[clean] = [prep.decodedBytes, prep.decodedSha256];
@@ -550,12 +551,6 @@ const ALL_OPTIONAL_AGENT_IDS = [
   't-miami', 'ct-ava', 'ct-ricksaw', 't-enforcer',
   'ct-operator', 't-number-k', 'ct-syfers', 't-silent-darryl',
 ];
-const CORE_BOT_AND_MATCH_VANILLAS = [
-  'default-ct-vanilla', 'default-t-vanilla',
-  'ak47-vanilla', 'm4a1-vanilla', 'm4a4-vanilla', 'awp-vanilla',
-  'usp-vanilla', 'pistol-vanilla', 'deagle-vanilla', 'fiveseven-vanilla',
-  'galilar-vanilla', 'mp9-vanilla', 'mac10-vanilla', 'p250-vanilla', 'tec9-vanilla',
-];
 const BIG7_WEAPONS = ['ak47', 'm4a1', 'm4a4', 'awp', 'deagle', 'usp', 'pistol'];
 const PRIORITY_WEAPONS = [
   'knife', 'pistol', 'usp', 'ak47', 'm4a1', 'm4a4', 'awp', 'deagle',
@@ -565,11 +560,9 @@ const PRIORITY_WEAPONS = [
   'mp7', 'bizon', 'revolver', 'g3sg1', 'scar20', 'negev', 'm249',
 ];
 const candidateSkins = [];
-const addedSkinIds = new Set();
+const addedSkinIds = new Set(starterIds);
 const skinById = new Map(SKINS.map((s) => [s.id, s]));
 const pushSkin = (s) => { if (s && !addedSkinIds.has(s.id)) { addedSkinIds.add(s.id); candidateSkins.push(s); } };
-// Priority 1: Core bot/match vanillas
-for (const id of CORE_BOT_AND_MATCH_VANILLAS) pushSkin(skinById.get(id));
 // Priority 2: All 20 Bilibili Toy Triple & Follow reward skins & knives
 for (const id of [...TOY_TRIPLE_SKIN_IDS, ...TOY_FOLLOW_SKIN_IDS]) pushSkin(skinById.get(id));
 // Priority 2.5: Iconic flagship hot skins across AWP / AK / M4 / Pistols / Knives
@@ -608,11 +601,6 @@ const FLAGSHIP_KNIFE_ORDER = [
 ];
 for (const id of FLAGSHIP_KNIFE_ORDER) pushSkin(skinById.get(id));
 for (const s of SKINS.filter((x) => x.weapon === 'knife')) pushSkin(s);
-// Priority 5: All remaining stock vanilla weapons (all 35/35 weapons instant!)
-for (const w of PRIORITY_WEAPONS) {
-  if (w === 'knife') continue;
-  pushSkin(SKINS.find((s) => s.weapon === w && s.condition === 'Vanilla'));
-}
 // Priority 6: Weapon Case skins sorted by rarity (Covert -> Classified -> Restricted -> Mil-Spec)
 const RARITY_RANK = { exceedingly_rare: 0, covert: 1, classified: 2, restricted: 3, milspec: 4 };
 const caseSkinEntries = [];
@@ -640,7 +628,7 @@ const enqueuePrewarm = (rel, allowCompress = true) => {
   if (!prewarmSeen.has(k)) { prewarmSeen.add(k); prewarmQueue.push({ rel: clean, allowCompress }); }
 };
 for (const f of baseManifestFiles) enqueuePrewarm(f.path, true);
-for (const u of Object.values(UTILITY_ASSETS)) if (u.model) enqueuePrewarm(u.model, true);
+for (const rel of requiredToyAssets()) enqueuePrewarm(rel, true);
 for (const m of gloveAssets.models) enqueuePrewarm(m, true);
 for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
   if (AGENT_ASSETS[agentId]?.model) enqueuePrewarm(AGENT_ASSETS[agentId].model, true);
@@ -673,11 +661,14 @@ for (const f of baseManifestFiles) {
 }
 breakdown.baseStartupMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 3: All 8 utility models + ALL 8/8 3D Gloves (models + textures + previews) + ALL agent & skin WebP thumbnails + case icons
+// Layer 3: mandatory starter models, animations, utilities and default characters.
 layerStart = toyBytes;
-for (const u of Object.values(UTILITY_ASSETS)) {
-  if (u.model) await addPublicAssetToToy(u.model, { allowGz: true });
+for (const file of requiredToyAssets()) {
+  if (!await addPublicAssetToToy(file)) throw new Error('Missing required Toy file: ' + file);
 }
+if (toyBytes + finalReserve > toyLimitBytes) throw new Error('Toy budget cannot fit base models');
+breakdown.starterWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
+layerStart = toyBytes;
 for (const a of Object.values(AGENT_ASSETS)) {
   if (a.preview?.file) await addPublicAssetToToy(a.preview.file, { allowGz: false });
 }
@@ -688,7 +679,7 @@ for (const p of gloveAssets.previews) await addPublicAssetToToy(p, { allowGz: fa
 for (const m of gloveAssets.models) await addPublicAssetToToy(m, { allowGz: true });
 for (const t of gloveAssets.textures) await addPublicAssetToToy(t, { allowGz: false });
 for (const cIcon of listCaseIconAssets()) await addPublicAssetToToy(cIcon, { allowGz: false });
-breakdown.utilitiesAndPreviewsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
+breakdown.glovesAndPreviewsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
 // Layer 4: Pack the 7 hottest full-precision maps (Zstd .zst.glb) first (>98% of live matches);
 // defer cold overflow maps (de_cache, de_train) until after high-ROI hot agents/music/weapons!
@@ -771,58 +762,35 @@ for (const kit of ['neckdeep_01', 'valve_cs2_01']) {
 }
 breakdown.hotMusicMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
-// Layer 5b: Pack ALL optional agents & their first-person arms (10/10 agents instant!)
+// Layer 5b: pack each optional agent together with their first-person arms.
 layerStart = toyBytes;
 let packedHotAgents = 0;
 for (const agentId of ALL_OPTIONAL_AGENT_IDS) {
   const body = AGENT_ASSETS[agentId]?.model;
   const arms = AGENT_ARM_ASSETS[agentId]?.model;
-  if (typeof body === 'string' && await addPublicAssetToToy(body, { allowGz: true, checkBudget: true })) packedHotAgents++;
-  if (typeof arms === 'string') await addPublicAssetToToy(arms, { allowGz: true, checkBudget: true });
+  if (body && arms && await tryPackBundle([body, arms])) packedHotAgents++;
 }
 breakdown.hotAgentsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
 // Layer 5c: Fill remaining headroom (< toyLimitBytes - 200 KB for runtime-config.js) with highest-ROI skins & knives!
 layerStart = toyBytes;
-const skinBudgetReserve = 200_000;
-let packedStarterWeapons = 0;
-const packedSkinIds = [];
-async function tryPackSkinBundle(skin) {
-  if (!skin?.model) return false;
-  const rels = [skin.model, skin.animation?.model].filter((r) => typeof r === 'string' && !addedPublicAssets.has(r.replace(/^\/+/, '')));
+const packedSkinIds = [...starterIds];
+async function tryPackBundle(paths) {
+  const rels = [...new Set(paths.filter(Boolean).map(r => r.replace(/^\/+/, '')))].filter(r => !addedPublicAssets.has(r));
   if (!rels.length) return true;
-  // Atomic budget check so a knife model is never packed without its companion animation
-  const staged = [];
+  // Reserve the whole pair before writing either model.
   let sum = 0;
-  for (const relPath of rels) {
-    const clean = relPath.replace(/^\/+/, '');
-    const prep = await prepareOptimizedAsset(clean, true);
+  for (const rel of rels) {
+    const prep = await prepareOptimizedAsset(rel, true);
     if (!prep) return false;
-    staged.push(prep);
     sum += prep.wireBuf.length;
   }
-  if (toyBytes + sum + skinBudgetReserve > toyLimitBytes) return false;
-  for (const prep of staged) {
-    addedPublicAssets.add(prep.clean);
-    if (prep.modified) {
-      bundledAssetMeta[prep.clean] = [prep.decodedBytes, prep.decodedSha256];
-    }
-    if (prep.compressed && prep.useZstd) {
-      writeToyBuffer(prep.clean + '.zst.glb', prep.wireBuf);
-      bundledZstAssets.push(prep.clean);
-    } else if (prep.compressed) {
-      writeToyBuffer(prep.clean + '.gz', prep.wireBuf);
-      bundledGzAssets.push(prep.clean);
-    } else {
-      writeToyBuffer(prep.clean, prep.wireBuf);
-      bundledAssets.push(prep.clean);
-    }
-  }
+  if (toyBytes + sum + finalReserve > toyLimitBytes) return false;
+  for (const rel of rels) await addPublicAssetToToy(rel);
   return true;
 }
 for (const skin of candidateSkins) {
-  if (await tryPackSkinBundle(skin)) {
-    packedStarterWeapons++;
+  if (skin.model && await tryPackBundle([skin.model, skin.animation?.model])) {
     packedSkinIds.push(skin.id);
   }
 }
@@ -830,12 +798,12 @@ for (const skin of candidateSkins) {
 let packedOptionalViewmodels = 0;
 for (const rel of HOT_OPTIONAL_VIEWMODELS) {
   const prep = await prepareOptimizedAsset(rel, true);
-  if (!prep) continue;
-  if (toyBytes + prep.wireBuf.length + skinBudgetReserve <= toyLimitBytes) {
+  if (!prep || addedPublicAssets.has(rel)) continue;
+  if (toyBytes + prep.wireBuf.length + finalReserve <= toyLimitBytes) {
     if (await addPublicAssetToToy(rel, { allowGz: true, checkBudget: true })) packedOptionalViewmodels++;
   }
 }
-breakdown.starterWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
+breakdown.optionalWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 
 // Layer 6: Pack cold overflow maps if any budget remains under toyLimitBytes (otherwise seamlessly streamed from CDN).
 if (toyMapsMode !== 'none') {
@@ -896,9 +864,7 @@ playHtml = playHtml.replaceAll('__RUNTIME_CONFIG_SRC__', './' + hashedRuntimeCon
 writeToyBuffer('index.html', Buffer.from(lobbyHtml, 'utf8'));
 writeToyBuffer('play.html', Buffer.from(playHtml, 'utf8'));
 
-if (toyBytes > 157_286_400) {
-  throw new Error(`Toy package exceeded 150 MiB elevated cap: ${(toyBytes / (1024 * 1024)).toFixed(2)} MiB`);
-}
+checkToyPackage(runtimeConfig, toyBytes, toyLimitBytes);
 
 // =========================================================================
 // PART 2: BUILD COMPLETE CDN BUNDLE (FOR R2 / TENCENT COS / ALIYUN OSS)
@@ -953,7 +919,8 @@ const uploadGuide = `# 随时随地CS · 静态资源交付清单
 | 实际大小 | ${toyBytes} 字节（${(toyBytes / 1e6).toFixed(2)} MB，${(toyBytes / (1024 * 1024)).toFixed(2)} MiB） |
 | 可选资源预算 | ${toyLimitMB} MB（十进制） |
 | 内置地图 | ${bundledMaps.length} 张，${bundledMaps.join(', ') || '全部从 CDN 加载'} |
-| 内置核心模型 | ${packedStarterWeapons} 个 |
+| 基础枪械与刀具 | ${starterIds.length} 个 |
+| 额外武器皮肤 | ${packedSkinIds.length - starterIds.length} 个 |
 | 运行配置 | \`${hashedRuntimeConfig}\` |
 
 上传前核对作品可用额度和本次实际大小。游戏入口由 \`--game-origin\` 和可选的 \`--game-origins\` 指定，静态资源地址由 \`--cdn-base\` 指定。若配置仍指向示例域名，请替换构建参数后重新打包。手动更改带哈希的文件会使文件名与内容不一致。
@@ -979,10 +946,12 @@ console.log(JSON.stringify({
     files: toyFiles,
     sizeMB: +(toyBytes / 1e6).toFixed(2),
     sizeMiB: +(toyBytes / (1024 * 1024)).toFixed(2),
-    limitMiB: toyLimitMB,
+    sizeBytes: toyBytes,
+    limitMB: toyLimitMB,
+    limitMiB: toyLimitBytes / 2 ** 20,
     bundledMapsCount: bundledMaps.length,
     bundledMaps,
-    packedStarterWeapons,
+    packedStarterWeapons: starterIds.length,
     packedOptionalViewmodels,
     packedSkinIds,
     bundledAssetsCount: bundledAssets.length,

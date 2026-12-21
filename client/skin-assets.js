@@ -50,6 +50,9 @@ export function resolveFallbackSkin(id,weaponId=null){
   const normalized=getSkin(id)?.id??id;
   const mapped=skinFallbacks.get(normalized);
   if(mapped&&models.has(mapped))return mapped;
+  // A packaged starter needs no second network request while its GLB decodes.
+  const weapon=weaponId||getSkin(normalized)?.weapon;
+  if(STARTER_SKINS[weapon]===normalized&&isSkinLocallyBundled(normalized))return normalized;
   const candidates=fallbackSkinCandidates(normalized,weaponId);
   const ready=candidates.find(c=>models.has(c));
   if(ready)return ready;
