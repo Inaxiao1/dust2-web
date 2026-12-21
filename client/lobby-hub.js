@@ -38,7 +38,7 @@ import { getStoredVisualStyle, setStoredVisualStyle } from './arena-look-presets
 
 let hubPromise = null;
 
-function createHub() {
+function createHub(toyContainer) {
   if (hubPromise) return hubPromise;
   hubPromise = (async () => {
     if (!document.getElementById('lobbyHubInlineStyles')) {
@@ -129,6 +129,7 @@ function createHub() {
     });
 
     const settingsUI = mountSettings({
+      toyContainer,
       controls,
       crosshair,
       videoDefaults,
@@ -220,6 +221,7 @@ function createHub() {
 
     upgradeAllSelects(settingsUI.element, {
       'cs-device-type': { variant: 'pills' },
+      'cs-orientation': { variant: 'pills' },
       'cs-aspect': { variant: 'pills' },
       'cs-display': { variant: 'pills' },
       'cs-radar-direction': { variant: 'pills' },
@@ -363,18 +365,18 @@ function createHub() {
   return hubPromise;
 }
 
-export async function openHubPanel(panel, bvid) {
-  const hub = await createHub();
+export async function openHubPanel(panel, bvid, toyContainer) {
+  const hub = await createHub(toyContainer);
   hub.open(panel, bvid);
 }
 
-export async function initHubProgression() {
-  const hub = await createHub();
+export async function initHubProgression(toyContainer) {
+  const hub = await createHub(toyContainer);
   return hub.progressStore;
 }
 
-export async function refreshHubMail() {
-  const hub = await createHub();
+export async function refreshHubMail(toyContainer) {
+  const hub = await createHub(toyContainer);
   return hub.mailbox.refresh();
 }
 

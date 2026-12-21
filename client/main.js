@@ -499,7 +499,8 @@ function applyVolume(value){
   if($('vol-value'))$('vol-value').textContent=`${Math.round(volume*100)}%`;
   preferences.setItem('dust2.volume',volume);
 }
-const settingsUI=mountSettings({controls,crosshair,videoDefaults,isInMatch:()=>Boolean(connected||loaded||isPortalPerfMap),getMouseTelemetry,getSettings:()=>({sensitivity,zoomSensitivity,invertY,pitchScale,holdToZoom,rawInput:rawInputEnabled,lowLatencyMouse,spikeFilter:spikeFilterEnabled,crosshair:crosshairSettings,quality,visualStyle,brightness,mobileClarity,flatRenderScale,radarRotate,botDifficulty:preferredBotDifficulty,...video}),onSettings:values=>{
+const toyContainer=mountToyContainer({autoLandscapeImmersive:true,onViewportRefresh:()=>onViewportResize()});
+const settingsUI=mountSettings({toyContainer,controls,crosshair,videoDefaults,isInMatch:()=>Boolean(connected||loaded||isPortalPerfMap),getMouseTelemetry,getSettings:()=>({sensitivity,zoomSensitivity,invertY,pitchScale,holdToZoom,rawInput:rawInputEnabled,lowLatencyMouse,spikeFilter:spikeFilterEnabled,crosshair:crosshairSettings,quality,visualStyle,brightness,mobileClarity,flatRenderScale,radarRotate,botDifficulty:preferredBotDifficulty,...video}),onSettings:values=>{
   if(values.aspect!==undefined||values.display!==undefined){video=normalizeVideo({...video,...values});resizeViewport();}
   if(values.radarRotate!==undefined)radarRotate=values.radarRotate;
   if(values.flatRenderScale!==undefined){flatRenderScale=normalizeFlatScale(values.flatRenderScale);resizeViewport();}
@@ -593,7 +594,6 @@ if(privateMap){
 }
 touchControls=new TouchControls({controls,storage:preferences,getFov:zoomFov,onLook:d=>{if(!gameSurfaceActive()||!self?.alive)return;mobileAim.manualLook(d);lookYaw+=d.yaw;lookPitch=THREE.MathUtils.clamp(lookPitch+d.pitch,-1.48,1.48);},onCancel:()=>{clearGameInput();mouseFire=false;shotPrediction.triggered=false;pendingFirePress=false;pendingAltFirePress=false;if(connected)sendInput({...currentInput(),cancelGrenade:true});},onMode:enabled=>{touchPlaying=false;exitDragFallback();clearGameInput();if(connected)$('pause-menu').hidden=false;if(enabled)releasePointerLockSafely();resizeViewport();syncShortcutGuardUI();},onRoom:()=>{$('pause-menu').hidden=true;roomMenu.update(snapshot,connectionId);roomMenu.open();},onFullscreen:()=>mobileShell?.enter(true)});
 mountTouchSettings(settingsUI,touchControls);mountMobileAimSettings(settingsUI,mobileAim);
-const toyContainer=mountToyContainer({autoLandscapeImmersive:true,onViewportRefresh:()=>onViewportResize()});
 mobileShell=mountMobileShell({settingsUI,storage:preferences,onStatus:text=>hud.toast(text),toyContainer});
 syncShortcutGuardUI();
 $('desktop-auto-fullscreen')?.addEventListener('change',e=>{shortcutGuard.setAutoFullscreen(e.target.checked);});
@@ -625,6 +625,7 @@ if($('pause-visual-style'))upgradeSelect($('pause-visual-style'),{variant:'pills
 upgradeSelect($('host-bots'),{variant:'stepper',compact:true});
 upgradeAllSelects(settingsUI.element,{
   'cs-device-type':{variant:'pills'},
+  'cs-orientation':{variant:'pills'},
   'cs-aspect':{variant:'pills'},
   'cs-display':{variant:'pills'},
   'cs-radar-direction':{variant:'pills'},

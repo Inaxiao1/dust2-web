@@ -83,6 +83,7 @@ function readStoredDpi() {
 
 export function mountSettings({
   controls,
+  toyContainer = null,
   crosshair,
   getSettings,
   onSettings,
@@ -140,6 +141,14 @@ export function mountSettings({
               <h4>设备类型与操作模式</h4>
               <span id="cs-device-type-badge" class="settings-badge badge-live">自动识别</span>
             </div>
+            <label class="config-row" id="cs-orientation-row" hidden>
+              <span><strong>屏幕方向</strong><small id="cs-orientation-hint" role="status">大厅和对局共用，保持沉浸模式。</small></span>
+              <select id="cs-orientation" aria-label="屏幕方向">
+                <option value="landscape">横屏</option>
+                <option value="portrait">竖屏</option>
+                <option value="auto">跟随系统</option>
+              </select>
+            </label>
             <label class="config-row" id="cs-device-type-row">
               <span><strong>设备类型</strong><small>触屏笔记本、平板接键鼠或自动识别不准时，可直接手动锁定设备类型</small></span>
               <select id="cs-device-type" aria-label="设备类型">
@@ -610,6 +619,26 @@ export function mountSettings({
     deviceTypeSelect.oninput = applyDeviceType;
   }
   subscribeDeviceType(() => { videoRefresh(); });
+  const orientation = select('#cs-orientation');
+  const directionHint = select('#cs-orientation-hint');
+  orientation.onchange = async () => {
+    if (orientation.disabled || !toyContainer?.setOrientation) return;
+    orientation.disabled = true;
+    orientation._tacticalControl?.sync?.();
+    directionHint.textContent = '正在切换屏幕方向…';
+    try {
+      const result = await toyContainer.setOrientation(orientation.value);
+      directionHint.textContent = !result.ok
+        ? (result.reason === 'unsupported' ? '此环境不支持切换，请在新版哔哩哔哩 App 中使用。' : '切换失败，已保留原设置。')
+        : result.saved === false ? '已切换，本机无法保存偏好。' : '已保存到本机，大厅和对局共用。';
+    } catch {
+      directionHint.textContent = '切换失败，已保留原设置。';
+    } finally {
+      orientation.disabled = false;
+      orientation.value = toyContainer.getOrientation();
+      orientation._tacticalControl?.sync?.();
+    }
+  };
   select('#cs-radar-direction').onchange = e => onSettings({ radarRotate: e.target.value === 'view' });
   select('#cs-flat-render-scale').onchange = e => { onSettings({ flatRenderScale: Number(e.target.value) }); videoRefresh(); };
   select('#cs-mobile-clarity').onchange = e => { onSettings({ mobileClarity: e.target.value }); videoRefresh(); };
@@ -659,6 +688,11 @@ export function mountSettings({
       devBadge.className = 'settings-badge ' + (devInfo.mode === 'auto' ? 'badge-ready' : 'badge-live');
     }
     const isMobNow = devInfo.effective === 'mobile';
+    const device = toyContainer?.getState?.()?.deviceType;
+    const showDirection = toyContainer?.isToy && device !== 'desktop' &&
+      (device === 'phone' || device === 'tablet' || mobileDevice() || navigator.maxTouchPoints > 0);
+    select('#cs-orientation-row').hidden = !showDirection;
+    if (showDirection && !orientation.disabled) orientation.value = toyContainer.getOrientation();
     if (select('#cs-aspect-row')) select('#cs-aspect-row').hidden = isMobNow;
     if (select('#cs-display-row')) select('#cs-display-row').hidden = isMobNow;
     if (select('#cs-mobile-aspect-hint')) select('#cs-mobile-aspect-hint').hidden = !isMobNow;

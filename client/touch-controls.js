@@ -42,7 +42,7 @@ export class TouchControls {
      <button type="button" data-action="drop" data-layout-id="drop">丢枪</button>
    </div>
    <div class="touch-throw" hidden><span>按住准备 · 松手投出</span><button type="button" data-throw="full">远投</button><button type="button" data-throw="lob">中投</button><button type="button" data-throw="drop">近投</button><button type="button" data-touch-command="cancel">取消</button></div>
-   <div class="touch-portrait-note">建议横屏游玩 · 右侧滑屏瞄准 · 左上可点射</div>`;
+   <div class="touch-portrait-note">右侧滑屏瞄准 · 左上可点射</div>`;
   document.body.append(this.element);
   this.buttons=[...this.element.querySelectorAll('[data-action]')];
   this.stick=this.element.querySelector('.touch-joystick');

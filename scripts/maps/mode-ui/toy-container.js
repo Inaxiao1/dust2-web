@@ -4,7 +4,7 @@
  *
  * Official live SDK contract (`toy-sdk.js`, Bilibili App >= 9.9.0):
  * - `toy.isSupport('setContainerMode' | 'getContainerState' | 'onContainerChange')`
- * - `toy.setContainerMode({ orientation: 'landscape', immersive: true })`
+ * - `toy.setContainerMode({ orientation: 'landscape' | 'portrait' | 'auto', immersive: true })`
  *   (strict plain object: ONLY `orientation` and `immersive`; combine in one call to avoid flicker)
  * - `toy.getContainerState()` -> `{ deviceType, viewport, orientation, immersive, safeArea, changedFields }`
  * - `toy.onContainerChange(fn)` -> unsubscribe fn (throws synchronously on Web desktop!)
@@ -14,6 +14,17 @@ import { isToyEnvironment, loadToySDK } from './toy-identity.js';
 const BILI_APP_RE = /\b(?:BiliApp|BiliHarmony)\b/i;
 const DEVICE_TYPES = new Set(['phone', 'tablet', 'desktop', 'unknown']);
 const ORIENTATIONS = new Set(['portrait', 'landscape']);
+// 'auto' is a requested mode. The actual viewport is still portrait or landscape.
+const ORIENTATION_KEY = 'dust2.toy.orientation.v1';
+const validMode = value => value === 'auto' || ORIENTATIONS.has(value);
+
+export function readToyOrientation(win = globalThis.window, fallback = 'landscape') {
+  try {
+    const value = win?.localStorage?.getItem(ORIENTATION_KEY);
+    if (validMode(value)) return value;
+  } catch {}
+  return fallback;
+}
 const CHANGED_FIELDS = new Set(['deviceType', 'viewport', 'orientation', 'immersive', 'safeArea']);
 const DEFAULT_RETRY_DELAYS_MS = [120, 350, 750];
 const SETTLE_STATE_DELAY_MS = 200;
@@ -109,7 +120,8 @@ async function checkSupport(sdk, ability) {
   }
 }
 
-export async function requestToyLandscapeImmersive({
+export async function requestToyImmersive({
+  orientation = 'landscape',
   sdk = null,
   win = globalThis.window,
   doc = globalThis.document,
@@ -129,8 +141,8 @@ export async function requestToyLandscapeImmersive({
   }
   try {
     // Pass both keys together in one plain object to avoid flicker and satisfy SDK strict validation.
-    await resolvedSdk.setContainerMode({ orientation: 'landscape', immersive: true });
-    return { ok: true, supported: true, applied: true, orientation: 'landscape', immersive: true };
+    await resolvedSdk.setContainerMode({ orientation, immersive: true });
+    return { ok: true, supported: true, applied: true, orientation, immersive: true };
   } catch (err) {
     return {
       ok: false,
@@ -139,6 +151,8 @@ export async function requestToyLandscapeImmersive({
     };
   }
 }
+
+export const requestToyLandscapeImmersive = requestToyImmersive;
 
 export function mountToyContainer({
   win = globalThis.window,
@@ -162,6 +176,8 @@ export function mountToyContainer({
   let modeSupported = null;
   let stateSupported = false;
   let pendingModeRequest = null;
+  let orientation = readToyOrientation(win);
+  let sessionOnly = false;
   let settleTimer = 0;
   let retryTimers = [];
 
@@ -231,17 +247,18 @@ export function mountToyContainer({
     }
   };
 
-  const needsLandscapeImmersive = (state) => {
+  const needsImmersive = (state) => {
     if (state?.deviceType === 'desktop') return false;
-    return !state || state.orientation !== 'landscape' || !state.immersive;
+    return !state || state.orientation !== orientation || !state.immersive;
   };
 
-  const requestLandscapeImmersive = () => {
+  const requestImmersive = (requested = orientation) => {
     if (!isToy || disposed) {
       return Promise.resolve({ ok: false, supported: false, reason: isToy ? 'disposed' : 'outside_toy' });
     }
     if (pendingModeRequest) return pendingModeRequest;
-    pendingModeRequest = requestToyLandscapeImmersive({
+    pendingModeRequest = requestToyImmersive({
+      orientation: requested,
       sdk: attachedSdk || win?.toy || null,
       win,
       doc,
@@ -251,6 +268,14 @@ export function mountToyContainer({
       if (!disposed) {
         modeSupported = Boolean(result.supported);
         if (result.ok) {
+          if (requested !== orientation) {
+            orientation = requested;
+            try {
+              win.localStorage.setItem(ORIENTATION_KEY, orientation);
+              result.saved = true;
+            } catch { result.saved = false; }
+            sessionOnly = !result.saved;
+          }
           scheduleViewportRefresh(latestState);
           clearSettleTimer();
           settleTimer = globalThis.setTimeout(() => {
@@ -267,6 +292,14 @@ export function mountToyContainer({
     return pendingModeRequest;
   };
 
+  // A user's choice must not be swallowed by an in-flight startup or resume request.
+  const setOrientation = async (value) => {
+    if (!validMode(value)) return { ok: false, reason: 'invalid' };
+    while (pendingModeRequest) await pendingModeRequest;
+    if (latestState?.deviceType === 'desktop') return { ok: false, reason: 'unsupported' };
+    return requestImmersive(value);
+  };
+
   const subscribeState = (sdk) => {
     if (!sdk || typeof sdk.onContainerChange !== 'function' || unsubscribe || disposed) return;
     try {
@@ -277,8 +310,8 @@ export function mountToyContainer({
 
   const maybeAutoApply = (state) => {
     if (!autoLandscapeImmersive || disposed) return;
-    if (needsLandscapeImmersive(state)) {
-      void requestLandscapeImmersive();
+    if (needsImmersive(state)) {
+      void requestImmersive();
     }
   };
 
@@ -321,6 +354,8 @@ export function mountToyContainer({
   const handleResume = () => {
     if (disposed) return;
     if (doc?.hidden || doc?.visibilityState === 'hidden') return;
+    // A cached lobby can resume after the player changes direction in a match.
+    if (!sessionOnly && !pendingModeRequest) orientation = readToyOrientation(win, orientation);
     const sdk = attachedSdk || win?.toy || null;
     if (!sdk) {
       if (typeof loadSdk === 'function') {
@@ -347,7 +382,8 @@ export function mountToyContainer({
     return {
       isToy: false,
       dispose: () => { disposed = true; },
-      requestLandscapeImmersive,
+      requestLandscapeImmersive: requestImmersive,
+      requestImmersive,
       getState: () => latestState,
       isSupported: () => false,
     };
@@ -378,7 +414,10 @@ export function mountToyContainer({
   return {
     isToy: true,
     dispose,
-    requestLandscapeImmersive,
+    requestLandscapeImmersive: requestImmersive,
+    requestImmersive,
+    getOrientation: () => orientation,
+    setOrientation,
     getState: () => latestState,
     isSupported: () => modeSupported,
   };

@@ -36,3 +36,29 @@ test('Bilibili Toy app uses setContainerMode landscape immersive and falls back 
  assert.equal(fallbackRes.fullscreen,true);
  assert.equal(webFallback,true);
 });
+
+test('Toy fullscreen respects portrait via controller and direct SDK entry', async () => {
+  const calls = [];
+  const options = {
+    nav: { userAgent: 'BiliApp/9.9.0' }, doc: {}, screenObject: {}, orientation: 'portrait',
+    win: { toy: { setContainerMode: async mode => calls.push(mode) } },
+  };
+  const controller = await requestGameFullscreen({
+    ...options, requestToyImmersive: async () => ({ ok: true, orientation: 'portrait' }),
+  });
+  assert.equal(controller.orientation, 'portrait');
+  assert.equal((await requestGameFullscreen(options)).orientation, 'portrait');
+  assert.deepEqual(calls, [{ orientation: 'portrait', immersive: true }]);
+});
+
+test('browser fullscreen fallback locks portrait or releases the lock for auto', async () => {
+  const calls = [];
+  const screenObject = { orientation: { lock: mode => calls.push(mode), unlock: () => calls.push('unlock') } };
+  for (const orientation of ['portrait', 'auto']) {
+    const result = await requestGameFullscreen({
+      nav: {}, doc: { fullscreenElement: {} }, screenObject, orientation,
+    });
+    assert.equal(result.fullscreen, true);
+  }
+  assert.deepEqual(calls, ['portrait', 'unlock']);
+});

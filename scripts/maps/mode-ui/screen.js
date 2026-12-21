@@ -170,7 +170,7 @@ window.addEventListener('orientationchange', () => {
   setTimeout(syncLobbyViewport, 180);
 });
 globalThis.visualViewport?.addEventListener?.('resize', syncLobbyViewport);
-mountToyContainer({ autoLandscapeImmersive: true, onViewportRefresh: syncLobbyViewport });
+const toyContainer = mountToyContainer({ autoLandscapeImmersive: true, onViewportRefresh: syncLobbyViewport });
 let lobbyProgressSummary = '';
 
 function readLocalProgressRecord(uid) {
@@ -415,7 +415,7 @@ async function syncLobbyCloudProgression() {
       const mod = await hubLoader;
       const initProg = mod?.initHubProgression || globalThis.__CS2_LOBBY_HUB__?.initHubProgression;
       if (typeof initProg === 'function') {
-        const store = await initProg();
+        const store = await initProg(toyContainer);
         const updateMeta = () => {
           const c = store.career;
           const p = store.progress;
@@ -1082,7 +1082,7 @@ async function openHub(panel, triggerBtn) {
     const mod = await hubLoader;
     const opener = mod?.openHubPanel || globalThis.__CS2_LOBBY_HUB__?.openHubPanel;
     if (typeof opener !== 'function') throw new Error('lobby-hub entrypoint unavailable');
-    await opener(panel, triggerBtn?.dataset.bvid);
+    await opener(panel, triggerBtn?.dataset.bvid, toyContainer);
   } catch (err) {
     console.error('Failed to open hub panel:', err);
     hubLoader = null;

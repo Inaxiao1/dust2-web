@@ -353,3 +353,94 @@ test('mobile CSS safe-area rules combine Toy SDK --toy-safe-* with env(safe-area
   assert.match(ingameCss, /\.touch-device\s+#pause-menu\[data-entry="paused"\]\s+\.pause-card\[data-tabbed="1"\]/);
   assert.match(ingameCss, /\.touch-device\s+#buy-menu\s+\.equipment-card\s*\{\s*padding:\s*0\s+14px\s+12px\s*!important;/);
 });
+
+function orientationFixture() {
+  const calls = [];
+  const values = new Map();
+  const win = createMockWin({
+    localStorage: {
+      getItem: key => values.get(key),
+      setItem: (key, value) => values.set(key, value),
+    },
+    toy: {
+      isSupport: async () => true,
+      getContainerState: async () => ({ deviceType: 'phone', orientation: 'landscape', immersive: true }),
+      setContainerMode: async mode => { calls.push(mode); },
+    },
+  });
+  const mount = () => mountToyContainer({ win, doc: createMockDoc(), retryDelaysMs: [] });
+  return { calls, win, mount };
+}
+
+test('Toy orientation follows lobby, match, fullscreen and cached page restores', async t => {
+  const { calls, win, mount } = orientationFixture();
+  const lobby = mount();
+  t.after(() => lobby.dispose());
+  await flush();
+  assert.equal(lobby.getOrientation(), 'landscape');
+  assert.equal((await lobby.setOrientation('portrait')).saved, true);
+  const match = mount();
+  t.after(() => match.dispose());
+  await flush();
+  await match.requestImmersive();
+  assert.deepEqual(calls, Array(3).fill({ orientation: 'portrait', immersive: true }));
+  await match.setOrientation('auto');
+  match.dispose();
+  win.dispatch('pageshow');
+  await flush();
+  assert.equal(lobby.getOrientation(), 'auto');
+  assert.deepEqual(calls.slice(-2), Array(2).fill({ orientation: 'auto', immersive: true }));
+  await lobby.setOrientation('landscape');
+  assert.deepEqual(calls.at(-1), { orientation: 'landscape', immersive: true });
+});
+
+test('invalid or rejected Toy changes preserve the last successful preference', async t => {
+  const { calls, win, mount } = orientationFixture();
+  const container = mount();
+  t.after(() => container.dispose());
+  await flush();
+  await container.setOrientation('portrait');
+  assert.equal((await container.setOrientation('invalid')).reason, 'invalid');
+  assert.equal(calls.length, 1);
+  win.toy.setContainerMode = async () => { throw Error('denied'); };
+  assert.equal((await container.setOrientation('landscape')).ok, false);
+  win.toy.isSupport = async () => false;
+  assert.equal((await container.setOrientation('auto')).reason, 'unsupported');
+  assert.equal(container.getOrientation(), 'portrait');
+  const next = mount();
+  t.after(() => next.dispose());
+  assert.equal(next.getOrientation(), 'portrait');
+});
+
+test('read-only storage keeps a successful Toy change for this session on resume', async t => {
+  const { calls, win, mount } = orientationFixture();
+  win.localStorage.getItem = () => 'landscape';
+  win.localStorage.setItem = () => { throw Error('read only'); };
+  const controller = mount();
+  t.after(() => controller.dispose());
+  await flush();
+  assert.equal((await controller.setOrientation('portrait')).saved, false);
+  win.dispatch('pageshow');
+  await flush();
+  assert.equal(controller.getOrientation(), 'portrait');
+  assert.deepEqual(calls, Array(2).fill({ orientation: 'portrait', immersive: true }));
+});
+
+test('a user selection takes effect after an in-flight startup request', async t => {
+  const { calls, win, mount } = orientationFixture();
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  win.toy.getContainerState = async () => ({ deviceType: 'tablet', immersive: false });
+  win.toy.setContainerMode = async mode => {
+    calls.push(mode.orientation);
+    started.resolve();
+    await gate.promise;
+  };
+  const controller = mount();
+  t.after(() => controller.dispose());
+  await started.promise;
+  const choice = controller.setOrientation('portrait');
+  gate.resolve();
+  assert.equal((await choice).ok, true);
+  assert.deepEqual(calls, ['landscape', 'portrait']);
+});

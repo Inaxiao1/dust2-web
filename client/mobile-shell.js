@@ -14,7 +14,7 @@ export function mountMobileShell({settingsUI,storage,onStatus=()=>{},toyContaine
   const androidLink=install.querySelector('[data-mobile-android]');
   const installBtn=install.querySelector('[data-mobile-install]');
   if(inToy){
-    fullscreenBtn.textContent='横屏沉浸';
+    fullscreenBtn.textContent='沉浸模式';
     androidLink.hidden=true;
     installBtn.hidden=true;
   }
@@ -37,12 +37,13 @@ export function mountMobileShell({settingsUI,storage,onStatus=()=>{},toyContaine
     if(pending)return pending;
     if(!explicit&&(!automatic||!coarseMedia.matches))return Promise.resolve({fullscreen:false,reason:'disabled'});
     pending=requestGameFullscreen({
-      requestToyImmersive:toyContainer?()=>toyContainer.requestLandscapeImmersive():null,
+      orientation:toyContainer?.getOrientation?.(),
+      requestToyImmersive:inToy?()=>toyContainer.requestImmersive():null,
     }).then(result=>{
-      if(explicit&&result.toyImmersive)status('已开启 B站 Toy 横屏沉浸模式');
+      if(explicit&&result.toyImmersive)status('已开启 B站 Toy 沉浸模式');
       else if(explicit&&!result.fullscreen){
         status(isBiliToyApp()
-          ?'当前 B站 App 暂不支持横屏沉浸，建议升级至 B站 App 9.9.0+ 并开启横屏旋转。'
+          ?'当前无法开启沉浸模式，请检查哔哩哔哩 App 版本。'
           :'浏览器未允许全屏。可下载安卓客户端，或在浏览器菜单中安装到主屏幕。');
       }
       return result;

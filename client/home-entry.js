@@ -10,6 +10,7 @@ import {mountLobby} from './lobby.js';
 import {connectionTarget} from './connection-target.js';
 import {PUBLIC_MAPS,publicMapForPage,publicMapPage} from '../shared/public-map-pool.js';
 import {requestGameFullscreen} from '../shared/mobile-fullscreen.js';
+import {readToyOrientation} from '../scripts/maps/mode-ui/toy-container.js';
 import {initOffline} from './offline.js';
 import {initHomeImages,hydrateHomeImages,prepareHomeMapImages} from './image-asset-url.js';
 
@@ -84,7 +85,7 @@ if(installed){
   if(action==='join'&&!$('room-code').value.trim()){$('menu-status').textContent='请输入房间码，或在联机大厅选择可加入的房间。';return;}
   if(action==='start'||action==='join'){
    unlockAudio();
-   if(matchMedia('(pointer: coarse)').matches&&preferences.readJSON('dust2.fullscreen.v1').automatic!==false)requestGameFullscreen().catch(()=>{});
+   if(matchMedia('(pointer: coarse)').matches&&preferences.readJSON('dust2.fullscreen.v1').automatic!==false)requestGameFullscreen({orientation:readToyOrientation()}).catch(()=>{});
   }
   try{const game=await prepare();if(action==='start'||action==='join'){prepareHomeMapImages(selected.id);game.startFromHome(action==='join');}else game.openHomePanel(action);}catch{}
  }
