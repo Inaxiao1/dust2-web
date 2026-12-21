@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { startGameServer } from '../server/index.js';
-import { queryRoomAppearance,queryRoomSkins,preloadRoomSkins,prepareRoomWeapons,readRoomAppearance,reserveWarmIds } from '../client/room-skin-preload.js';
+import { queryRoomAppearance,queryRoomSkins,preloadRoomSkins,prepareRoomWeapons,readRoomAppearance,reserveWarmIds,clearPreloadedSkins,takePreloadedSkin } from '../client/room-skin-preload.js';
 import { getSkin, SKINS } from '../shared/skins.js';
 
 test('real preflight lists active and dropped finishes without joining, then real client uses the cached manifest', async t => {
@@ -67,6 +67,16 @@ test('real preflight lists active and dropped finishes without joining, then rea
   joiner.send(JSON.stringify({...join,appearanceRevision:changed.revision}));
   assert.equal(JSON.parse((await next)[0]).type,'welcome');
   assert.equal(room.humanCount,2);
+});
+
+test('leaving a room releases in-memory preloads even on browsers without Cache Storage',async()=>{
+  const skin=SKINS.find(s=>s.bytes<1024*1024);
+  const options={pageURL:'https://example.test/',saved:async()=>false,fetchAsset:async()=>new Response('fixture')};
+  await preloadRoomSkins([skin.id],options);
+  assert.equal(await takePreloadedSkin(skin).text(),'fixture');
+  await preloadRoomSkins([skin.id],options);
+  clearPreloadedSkins();
+  assert.equal(takePreloadedSkin(skin),null);
 });
 
 test('reserve decoding has separate phone and desktop budgets and excludes visible weapons',()=>{

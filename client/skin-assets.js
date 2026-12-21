@@ -1,5 +1,5 @@
 import { UTILITY_ASSETS } from '../shared/utility-assets.js';
-import {gameGLTFLoader} from './gltf-loader.js';
+import {gameGLTFLoader, renderAsset} from './gltf-loader.js';
 import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
 import { getStaticRuntime } from '../shared/static-runtime.js';
@@ -87,7 +87,7 @@ export async function loadSkin(id,{onProgress,signal,timeoutMs=0}={}){id=getSkin
     const buffer=await response.arrayBuffer();
     signal?.throwIfAborted();
     const clips=skin.animation?await skinAnimations(skin.animation,signal,timeoutMs):null;
-    const model=await gameGLTFLoader(undefined,{signal}).parseAsync(buffer,new URL('.',new URL(skin.model,document.baseURI)).href);
+    const model=renderAsset(await gameGLTFLoader(undefined,{signal}).parseAsync(buffer,new URL('.',new URL(skin.model,document.baseURI)).href));
     if(clips)model.animations=clips;
     models.set(id,model);retries.delete(id);skinFallbacks.delete(id);trimSkins(id);return model;
   })();

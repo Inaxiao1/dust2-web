@@ -212,6 +212,17 @@ test('real multi-primitive character, AWP and arm clones release every independe
   }
 });
 
+test('room teardown stops looped fire and releases references to its audio graph',()=>{
+  const audio=new GameAudio();
+  const loop={source:{stop(){}},nodes:[]};
+  audio.fireVoices=new Map([['fire',loop]]);
+  audio.voices.add(loop);
+  audio.stopAll();
+  assert.equal(audio.fireVoices.size,0);
+  assert.equal(audio.voices.size,0);
+  assert.ok(loop.released);
+});
+
 test('cancelled lazy audio cannot restart when its decode completes', async () => {
   for(const cancel of ['cancelReload','cancelDraw','stopAll']){
     const audio=new GameAudio();audio.ready=true;audio.sampleManifest={banks:{fixture:['fixture']}};

@@ -3,6 +3,12 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {mobileDevice} from './device-profile.js';
 
+// Keep only render data in long-lived model caches. The GLTF parser also
+// holds the encoded file, buffer views and its dependency promises.
+export function renderAsset({scene,animations}){
+  return {scene,animations};
+}
+
 // Share one decode budget across the map, arms, agents and optional weapons.
 const pending=[];let active=0;
 function schedule(work){return new Promise((resolve,reject)=>{pending.push({work,resolve,reject});pump();});}
@@ -59,7 +65,16 @@ export function gameGLTFLoader(manager,{signal,preserveTextureResolution=false,f
             }
             const texture=new Texture(bitmap);texture.needsUpdate=true;return texture;
           }catch(error){bitmap?.close();failure=error;throw error;}finally{clearTimeout(timeout);signal?.removeEventListener('abort',cancel);}
-        }).then(onLoad,error=>{manager.itemError(url);onError?.(error);}).finally(()=>manager.itemEnd(url));
+        }).then(onLoad,error=>{
+          // GLTFLoader revokes its embedded bufferView URLs only on success.
+          // A URL supplied in the document (or by a manager) has another owner.
+          if(url.startsWith('blob:')&&!parser.json.images?.some(image=>image.uri===url)){
+            URL.revokeObjectURL(url);
+          }
+          failure ||= error;
+          manager.itemError(url);
+          onError?.(error);
+        }).finally(()=>manager.itemEnd(url));
       }
     };
     return {name:'DUSTII_DECODE_BUDGET',afterRoot(result){if(!failure)return;const textures=new Set(),materials=new Set(),geometries=new Set();result.scene.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of [].concat(o.material||[])){materials.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t);}});textures.forEach(t=>{t.dispose();t.image?.close?.();});materials.forEach(m=>m.dispose());geometries.forEach(g=>g.dispose());throw failure;}};

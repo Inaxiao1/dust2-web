@@ -24,6 +24,25 @@ test('one shared texture decode budget covers concurrent models and failed parse
  const result=await parse();assert.ok(result.scene.children.length);assert.equal(active,0);
 });
 
+test('failed embedded textures release object URLs without revoking caller-owned URLs',async t=>{
+ const saved={createImageBitmap:globalThis.createImageBitmap,self:globalThis.self,ProgressEvent:globalThis.ProgressEvent};
+ t.after(()=>Object.assign(globalThis,saved));
+ globalThis.self=globalThis;
+ globalThis.ProgressEvent=class {constructor(type,properties){Object.assign(this,{type,...properties});}};
+ globalThis.createImageBitmap=async()=>{throw Error('decode failed')};
+ const external=URL.createObjectURL(new Blob(['user asset']));
+ t.after(()=>URL.revokeObjectURL(external));
+ const revoke=t.mock.method(URL,'revokeObjectURL');
+ const created=t.mock.method(URL,'createObjectURL');
+ const fixture=model();
+ fixture.images=fixture.images.map((_,i)=>i===0?{uri:external}:{bufferView:0,mimeType:'image/png'});
+ await assert.rejects(gameGLTFLoader().parseAsync(JSON.stringify(fixture),''),/decode failed/);
+ const owned=created.mock.calls.map(call=>call.result);
+ assert.ok(owned.length>0);
+ assert.deepEqual(revoke.mock.calls.map(call=>call.arguments[0]).sort(),owned.sort());
+ assert.equal(await (await fetch(external)).text(),'user asset');
+});
+
 test('phone weapon textures retain 1024 detail and release oversized decoded originals',async t=>{
  const saved={fetch:globalThis.fetch,createImageBitmap:globalThis.createImageBitmap,self:globalThis.self,ProgressEvent:globalThis.ProgressEvent,matchMedia:globalThis.matchMedia};
  t.after(()=>Object.assign(globalThis,saved));globalThis.self=globalThis;globalThis.matchMedia=()=>({matches:true});

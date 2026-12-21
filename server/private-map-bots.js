@@ -28,7 +28,8 @@ export class PrivateMapBots {
  constructor(room,{graph,plans,world}){
   Object.assign(this,{room,graph,plans,world});this.states=new Map();this.roundKey=null;this.reviewAt=0;this.utilityOwners=new Map();this.probeAt=null;
   this.perception=new MapPerception({clock:room.clock,clearSight:world.clearSight,smokeBlocked:(a,b)=>room.grenades.blocksSight(a,b)});
-  this.director=new MapSquadDirector(graph,{clock:room.clock,perception:this.perception});
+  // Only the offline replay exporter needs a history of AI decisions.
+  this.director=new MapSquadDirector(graph,{clock:room.clock,perception:this.perception,recordEvents:false});
   this.flashes=new PrivateFlashCooperation(room.clock,world);
   this.stats={shots:0,hits:0,kills:0,plants:0,defuses:0,throws:0,routeFailures:0,utilityRejected:0,alternateRoutes:0,jumpLinksStarted:0,jumpLinksCompleted:0};
  }

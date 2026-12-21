@@ -1,3 +1,4 @@
+import {objectiveSound,countdownCue} from './objective-sound.js';
 import monstercat from '../shared/monstercat-music.json' with {type:'json'};
 import legacyOptional from '../shared/legacy-optional-music.json' with {type:'json'};
 import actionCues from '../shared/music-action-cues.json' with {type:'json'};
@@ -19,7 +20,7 @@ export class MatchAudio {
     this.audio=audio;this.kit=preferences.getItem('dust2.music-kit')||'neckdeep_01';
     if(!isMusicKit(this.kit))this.kit='neckdeep_01';
     this.volume=Math.max(0,Math.min(1,Number(preferences.getItem('dust2.music-volume')??.22)));
-    this.voices=new MusicVoices(audio);this.generation=0;this.cache=new Map();this.nextBeep=0;this.played=[];
+    this.voices=new MusicVoices(audio);this.generation=0;this.cache=new Map();this.nextBeep=0;this.played=[];this.observedBombAction=false;
   }
   async manifest(){return this.metadata||=fetchCachedAsset(new URL('assets/audio/music/manifest.json',document.baseURI)).then(r=>{if(!r.ok)throw Error('音乐盒清单加载失败');return r.json();}).catch(e=>{this.metadata=null;throw e;});}
   async kitInfo(id){
@@ -48,7 +49,7 @@ export class MatchAudio {
   invalidateResult(){if(this.result)clearTimeout(this.result.timer);this.result=null;this.deferred=null;}
   stop(){
     this.invalidateResult();this.generation++;this.abort?.abort();this.abort=null;
-    this.voices.stop();this.cue=null;this.phase=null;this.announcedRound=null;this.warningRound=null;this.warningBomb=null;
+    this.voices.stop();this.cue=null;this.phase=null;this.announcedRound=null;this.warningRound=null;this.warningBomb=null;this.actionPosition=null;this.observedBombAction=false;
   }
   async play(cue,kit=this.kit,ended=null){
     this.abort?.abort();const generation=++this.generation;
@@ -92,8 +93,14 @@ export class MatchAudio {
       else if(anthem&&!result.anthem)result.timer=setTimeout(playAnthem,950);
     });
   }
-  event(e,self,snapshot){
+  event(e,self,snapshot,listener=self,yaw=0){
     const a=this.audio;
+    if(e.type==='round_start'||e.type==='round_end'||e.type==='bomb_exploded'||e.type==='bomb_defused'||e.type==='bomb_planted'){
+      a.cancelChannel('objective-tick');
+      a.cancelChannel('objective-action');
+      this.actionPosition=null;
+      this.observedBombAction=false;
+    }
     if(e.type==='round_start'){
       this.warningRound=null;this.warningBomb=null;this.nextBeep=0;
       this.phase='freeze';this.playPhase('roundStart');
@@ -108,23 +115,51 @@ export class MatchAudio {
       this.playPhase('matchEnd');
     }
     if(e.type==='kill'&&e.victimId===self?.id&&!this.result&&!['ended','matchEnded'].includes(snapshot?.round?.phase))this.play('death');
-    if(e.type==='bomb_action')a.play(e.action==='plant'?'bombPlant':'bombDefuseStart',{level:.5});
+    if(e.type==='bomb_action'){
+      this.actionPosition={x:e.x,y:e.y,z:e.z,actorId:e.playerId};
+      this.observedBombAction=false;
+      a.cancelChannel('objective-action');
+      a.play(e.action==='plant'?'bombPlant':'bombDefuseStart',{
+        ...objectiveSound(e,listener,yaw,.5),channel:'objective-action'});
+    }
     if(e.type==='bomb_planted'){a.play('announcePlant',{level:.65});this.invalidateResult();this.play('bombPlanted');this.nextBeep=0;}
-    if(e.type==='bomb_defused'){a.play('bombDefuseFinish',{level:.6});a.play('announceDefuse',{level:.7,delay:.25});}
+    if(e.type==='bomb_defused'){a.play('bombDefuseFinish',objectiveSound(snapshot?.bomb,listener,yaw,.6));a.play('announceDefuse',{level:.7,delay:.25});}
     if(e.type==='bomb_exploded'){a.play('bombExplosion',{level:.85});a.play('bombDebris',{level:.55,delay:.12});}
     if((e.type==='join'||e.type==='music_equipped')&&isMusicKit(e.musicKit)&&e.musicKit!=='none'&&this.kit!=='none'&&this.volume){
       this.kitInfo(e.musicKit).then(async info=>{const clip=info.cues.mvp;if(!await isAssetSaved(clip.sha256,clip.bytes,'assets/audio/music/optional/'+clip.file))await fetchClip(clip);}).catch(()=>{});
     }
   }
-  update(snapshot,listener,now){
+  update(snapshot,listener,now,yaw=0){
     if(!snapshot?.round)return;
     const phase=snapshot.round.phase,previous=this.phase;this.phase=phase;
     if(phase==='live'&&previous==='freeze')this.playPhase('startAction');
     const b=snapshot.bomb;if(!b||phase!=='live')return;
     const key=b.actorId+':'+b.action;if(key!==this.actionKey){this.actionKey=key;this.keyStep=-1;}
-    if(b.action==='plant'){const step=Math.min(6,Math.floor(b.progress*7));if(step>this.keyStep){this.keyStep=step;this.audio.play('bombKey',{level:.38});}}
+    if(b.action){
+      this.observedBombAction=true;
+    }else if(this.observedBombAction){
+      this.observedBombAction=false;
+      this.audio.cancelChannel('objective-action');
+      this.actionPosition=null;
+    }
+    if(b.action==='plant'){
+      const step=Math.min(6,Math.floor(b.progress*7));
+      if(step>this.keyStep){
+        this.keyStep=step;
+        const source=this.actionPosition?.actorId===b.actorId
+          ?this.actionPosition:snapshot.players?.find(p=>p.id===b.actorId);
+        if(source)this.audio.play('bombKey',{
+          ...objectiveSound(source,listener,yaw,.38),channel:'objective-action'});
+      }
+    }
     if(b.state==='planted'){
-      if(now>=this.nextBeep){const distance=listener?Math.hypot(listener.x-b.x,listener.y-b.y,listener.z-b.z):0;this.audio.play(b.remaining<=10?'bombBeepFast':'bombBeep',{level:.65/(1+distance*.08),distance});this.nextBeep=now+Math.max(130,Math.min(1050,b.remaining*25));}
+      if(now>=this.nextBeep){
+        const cue=countdownCue(b.remaining);
+        if(cue){
+          this.audio.play(cue.bank,{...objectiveSound(b,listener,yaw,.65),rate:cue.rate,channel:'objective-tick'});
+          this.nextBeep=now+cue.interval;
+        }
+      }
       if(b.remaining>0&&b.remaining<=10&&this.warningBomb!==b.plantedAt){this.warningBomb=b.plantedAt;this.invalidateResult();this.play('bombWarning');}
     }else if(snapshot.mode==='defuse'&&snapshot.round.timeLeft>0&&snapshot.round.timeLeft<=10&&this.warningRound!==snapshot.round.number){this.warningRound=snapshot.round.number;this.invalidateResult();this.play('roundWarning');}
   }

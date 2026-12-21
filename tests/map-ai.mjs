@@ -30,6 +30,23 @@ test('heard or stale target reports never grant a firing solution',()=>{
  observer.pitch=Math.atan2(1.2-1.62,10);assert(visibleFireSolution(observer,enemy,senses));blocked=true;senses.gunshot(enemy,[observer]);assert.equal(visibleFireSolution(observer,enemy,senses),null);
  blocked=false;observer.yaw=.3;assert.equal(visibleFireSolution(observer,enemy,senses),null);const frozen=senses.snapshot('CT').find(r=>r.kind==='visual').point.z;enemy.z=-15;assert.equal(senses.snapshot('CT').find(r=>r.kind==='visual').point.z,frozen);
 });
+test('live bot takeovers leave no decision history; replay still records releases',()=>{
+ const perception=new MapPerception({clock:()=>0});
+ const live=new MapSquadDirector(graph(),{perception,recordEvents:false});
+ const replay=new MapSquadDirector(graph(),{perception});
+ for(const director of [live,replay]){
+  for(let i=0;i<100;i++){
+   const bot=p('bot'+i,'CT');
+   director.begin([bot]);
+   bot.controllerId='human';
+   director.update([bot]);
+   assert.equal(director.orders.size,0);
+  }
+ }
+ assert.equal(live.events.length,0);
+ assert.equal(replay.events.length,100);
+});
+
 test('squad roles ignore humans and takeovers, while noise leaves the other anchor',()=>{
  let now=0;const senses=new MapPerception({clock:()=>now,clearSight:()=>true}),director=new MapSquadDirector(graph(),{clock:()=>now,perception:senses});
  const players=[...Array.from({length:5},(_,i)=>p('ct'+i,'CT',0,10)),...Array.from({length:5},(_,i)=>p('t'+i,'T')),{...p('human','CT',20),bot:false},{...p('taken','CT'),controllerId:'human'}];

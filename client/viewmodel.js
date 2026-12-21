@@ -28,7 +28,8 @@ export async function loadViewModels(library) {
   const loadAnim = async () => {
     const resp = await fetchCachedAsset(animUrl);
     if (!resp.ok) throw new Error(`视图动作加载失败 (${resp.status})`);
-    return loader.parseAsync(await resp.arrayBuffer(), new URL('.', animUrl).href);
+    const {animations} = await loader.parseAsync(await resp.arrayBuffer(), new URL('.', animUrl).href);
+    return {animations};
   };
   const results=await Promise.all([loadAnim(),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
   animationSource=results[0];

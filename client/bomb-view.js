@@ -2,7 +2,8 @@ import {C4_ASSET} from '../shared/c4-asset.js';
 import {c4Display} from './c4-display.js';
 import * as THREE from 'three';
 import {clone} from 'three/addons/utils/SkeletonUtils.js';
-import {loadedSkin,requestSkin,retainSkin} from './skin-assets.js';
+import {loadedSkin,requestSkin,retainSkin,releaseSkin} from './skin-assets.js';
+import {disposeInstanceSkeletons} from './resource-lifecycle.js';
 
 export class BombView {
   constructor(scene){this.scene=scene;this.group=new THREE.Group();this.group.visible=false;scene.add(this.group);}
@@ -14,5 +15,15 @@ export class BombView {
     this.display?.update(bomb.state==='planted'?Math.max(0,bomb.remaining||0).toFixed(1).padStart(4,'0'):'');
     this.group.position.set(bomb.x,bomb.y+C4_ASSET.sizeMetres[1]/2,bomb.z);this.light.visible=bomb.state==='planted'&&now%650<160;
   }
-  clear(){this.group.visible=false;}
+  clear(){
+    this.group.visible=false;
+    if(!this.model)return;
+    disposeInstanceSkeletons(this.model);
+    this.display?.dispose();
+    this.light.geometry.dispose();
+    this.light.material.dispose();
+    this.group.clear();
+    this.display=this.light=this.model=null;
+    releaseSkin('c4');
+  }
 }

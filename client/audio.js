@@ -1,6 +1,45 @@
 import { fetchCachedAsset } from './loading.js';
 // Valve's original CS2 samples. Source paths and conversion hashes live in the asset manifest.
 const clamp = (value, low, high) => Math.max(low, Math.min(high, Number(value) || 0));
+let cachedSilentWavUrl = null;
+export function getSilentKeepaliveWavUrl() {
+  if (cachedSilentWavUrl) return cachedSilentWavUrl;
+  const sampleRate = 8000;
+  const dataSize = sampleRate; // 1.0s of 8-bit unsigned mono PCM silence (0x80)
+  const buf = new Uint8Array(44 + dataSize);
+  const view = new DataView(buf.buffer);
+  const writeStr = (offset, str) => { for (let i = 0; i < str.length; i++) buf[offset + i] = str.charCodeAt(i); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+  buf.fill(0x80, 44);
+  let binary = '';
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    binary += String.fromCharCode(...buf.subarray(i, Math.min(buf.length, i + 0x8000)));
+  }
+  const b64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(buf).toString('base64');
+  cachedSilentWavUrl = `data:audio/wav;base64,${b64}`;
+  return cachedSilentWavUrl;
+}
+
+function isIOSDevice() {
+  const nav = globalThis.navigator;
+  const ua = String(nav?.userAgent || '');
+  const platform = String(nav?.platform || '');
+  return /iPhone|iPad|iPod/i.test(ua)
+    || /iPhone|iPad|iPod/i.test(platform)
+    || (/Macintosh/i.test(ua) && (nav?.maxTouchPoints || 0) > 1);
+}
 import {reloadProfile} from '../shared/reload-profiles.js';
 import {getWeapon} from '../shared/weapons.js';
 import {UTILITY_AUDIO,utilitySound} from './utility-audio.js';
@@ -11,6 +50,118 @@ export class GameAudio {
     this.banks = new Map(); this.voices = new Set(); this.loading = null;
     this.burstVoices=new Map();this.channelEpochs=new Map();this.playEpoch=0;
     this.lastWeapon = 'ak47'; this.lastTeam = 'T'; this.lastHitAt = -Infinity; this.lastKillAt = -Infinity;
+    this._resumePending = null; this._recoveryInstalled = false; this._ctxRecoveryFor = null; this._keepaliveAudio = null;
+  }
+
+  ensurePlaybackAudioSession() {
+    try {
+      const session = globalThis.navigator?.audioSession;
+      if (session && session.type !== 'playback') session.type = 'playback';
+    } catch {}
+  }
+
+  // On iOS 17/18 WKWebView (e.g. BiliApp), navigator.audioSession exists but is ignored by the
+  // host app's AVAudioSession: Web Audio stays bound to the hardware Silent Switch unless a real
+  // unmuted HTMLAudioElement plays a silent PCM loop to engage AVAudioSessionCategoryPlayback.
+  nudgeLegacyKeepalive() {
+    if (!isIOSDevice() || typeof Audio !== 'function' || globalThis.document?.hidden) return;
+    try {
+      if (!this._keepaliveAudio) {
+        const el = new Audio(getSilentKeepaliveWavUrl());
+        el.loop = true;
+        el.playsInline = true;
+        el.setAttribute?.('playsinline', '');
+        el.setAttribute?.('webkit-playsinline', '');
+        el.setAttribute?.('x-webkit-airplay', 'deny');
+        el.preload = 'auto';
+        el.muted = false;
+        el.volume = 1;
+        try { el.disableRemotePlayback = true; } catch {}
+        this._keepaliveAudio = el;
+      }
+      if (this._keepaliveAudio.paused || this._keepaliveAudio.ended) {
+        const p = this._keepaliveAudio.play?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    } catch {}
+  }
+
+  kickSilentWebAudioBuffer() {
+    const c = this.ctx;
+    if (!c || c.state === 'running' || c.state === 'closed') return;
+    if (typeof c.createBuffer !== 'function' || typeof c.createBufferSource !== 'function' || !c.destination) return;
+    try {
+      const buf = c.createBuffer(1, 1, 22050);
+      const src = c.createBufferSource();
+      src.buffer = buf;
+      src.connect(c.destination);
+      src.start(0);
+    } catch {}
+  }
+
+  pauseLegacyKeepalive() {
+    try {
+      if (this._keepaliveAudio && !this._keepaliveAudio.paused) this._keepaliveAudio.pause();
+    } catch {}
+  }
+
+  ensureRunning() {
+    this.ensurePlaybackAudioSession();
+    this.nudgeLegacyKeepalive();
+    const c = this.ctx;
+    if (!c) return Promise.resolve();
+    if (c.state === 'running' || c.state === 'closed' || typeof c.resume !== 'function') return Promise.resolve();
+    this.kickSilentWebAudioBuffer();
+    if (this._resumePending) return this._resumePending;
+    try {
+      const res = Promise.resolve(c.resume()).catch(() => {});
+      this._resumePending = res.finally(() => { this._resumePending = null; });
+      return this._resumePending;
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  installRecoveryListeners() {
+    const c = this.ctx;
+    if (c && this._ctxRecoveryFor !== c && typeof c.addEventListener === 'function') {
+      this._ctxRecoveryFor = c;
+      c.addEventListener('statechange', () => {
+        if (this.ctx === c && c.state !== 'running' && c.state !== 'closed' && !globalThis.document?.hidden) {
+          void this.ensureRunning();
+        }
+      });
+    }
+    if (this._recoveryInstalled) return;
+    this._recoveryInstalled = true;
+    const onGesture = () => {
+      this.ensurePlaybackAudioSession();
+      if (isIOSDevice() && (!this._keepaliveAudio || this._keepaliveAudio.paused || this._keepaliveAudio.ended)) {
+        this.nudgeLegacyKeepalive();
+      }
+      if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+        void this.ensureRunning();
+      }
+    };
+    const onVisibility = () => {
+      if (globalThis.document?.hidden) {
+        this.pauseLegacyKeepalive();
+      } else {
+        this.ensurePlaybackAudioSession();
+        this.nudgeLegacyKeepalive();
+        if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+          void this.ensureRunning();
+        }
+      }
+    };
+    globalThis.window?.addEventListener?.('pointerdown', onGesture, { capture: true, passive: true });
+    globalThis.window?.addEventListener?.('touchstart', onGesture, { capture: true, passive: true });
+    globalThis.window?.addEventListener?.('touchend', onGesture, { capture: true, passive: true });
+    globalThis.window?.addEventListener?.('click', onGesture, { capture: true, passive: true });
+    globalThis.window?.addEventListener?.('keydown', onGesture, { capture: true, passive: true });
+    globalThis.window?.addEventListener?.('pageshow', onVisibility);
+    globalThis.window?.addEventListener?.('focus', onVisibility);
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
   }
 
   // Unlock the native context in the click without starting independent asset
@@ -21,6 +172,7 @@ export class GameAudio {
       if (!AudioContext) throw new Error('浏览器不支持游戏音频');
       this.ctx = new AudioContext({ latencyHint: 'interactive' });
     }
+    this.ensurePlaybackAudioSession();
     if (!this.mix || !this.master) {
       const c = this.ctx;
       this.mix = c.createDynamicsCompressor();
@@ -33,10 +185,14 @@ export class GameAudio {
       limiter.curve = curve; limiter.oversample = '2x';
       this.mix.connect(this.master); this.master.connect(limiter); limiter.connect(c.destination);
     }
+    this.installRecoveryListeners();
   }
 
   async resume() {
     this.setupContext();
+    this.ensurePlaybackAudioSession();
+    this.nudgeLegacyKeepalive();
+    this.kickSilentWebAudioBuffer();
     await this.ctx.resume();
   }
 
@@ -60,7 +216,7 @@ export class GameAudio {
     this.sampleManifest=manifest;this.sampleBase=base;this.decoded=new Map();this.decodePending=new Map();this.bankFiles=new Map();this.decodeJobs=[];this.activeDecoders=0;
     const utilityCore=new Set(Object.values(UTILITY_AUDIO).flatMap(c=>[c.detonate,c.far]));
     const core=Object.keys(manifest.banks).filter(bank=>/^(ak47|glock|usp|knife|bomb|announce|hit|kill|headshot)/i.test(bank)||utilityCore.has(bank));
-    await Promise.all(core.map(bank=>this.loadBank(bank)));
+    await Promise.allSettled(core.map(bank=>this.loadBank(bank)));
     // Preserve the existing CC0 footstep samples and RMS-normalize so all 5 variants
     // share consistent loudness (~10 dB below AK-47 gunfire, never silent or ear-splitting);
     // synthesize RMS-matched concrete footsteps on browsers that cannot decode Ogg Vorbis (Safari / iOS).
@@ -189,6 +345,7 @@ export class GameAudio {
 
   play(bank, { level = 0.5, pan = 0, distance = 0, delay = 0, rate = 1, channel = 'effect', loop=false, lowpassHz = 0 } = {}) {
     if (!this.ready) return null;
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') void this.ensureRunning();
     const samples = this.banks.get(bank);
     if (!samples?.length){
       if(this.sampleManifest?.banks[bank]){const requested=performance.now(),epoch=this.playEpoch,channelEpoch=this.channelEpochs.get(channel)||0;this.loadBank(bank).then(ok=>{const elapsed=(performance.now()-requested)/1000;if(ok&&!loop&&epoch===this.playEpoch&&channelEpoch===(this.channelEpochs.get(channel)||0)&&elapsed<Math.max(.35,delay+.2))this.play(bank,{level,pan,distance,delay:Math.max(0,delay-elapsed),rate,channel,loop,lowpassHz});}).catch(()=>{});}
@@ -302,7 +459,14 @@ export class GameAudio {
     this.releaseVoice(voice);
   }
   cancelReload() {this.cancelChannel('reload');this.cancelChannel('bolt');}
-  stopAll() {this.burstVoices.clear();this.playEpoch++;for (const voice of [...this.voices]) this.stopVoice(voice); this.lastHitAt = this.lastKillAt = -Infinity; }
+  stopAll() {
+    this.pauseLegacyKeepalive();
+    this.burstVoices.clear();
+    this.fireVoices?.clear();
+    this.playEpoch++;
+    for (const voice of [...this.voices]) this.stopVoice(voice);
+    this.lastHitAt = this.lastKillAt = -Infinity;
+  }
 
   footstep({ distance = 0, pan = 0, kind = 'footstep', isSelf = true, isEnemy = false, occluded = false } = {}) {
     if (!this.ready) return;

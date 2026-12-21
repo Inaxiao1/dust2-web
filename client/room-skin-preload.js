@@ -73,6 +73,10 @@ export async function queryRoomSkins(url,room,options) {
 // during the next GLTF parse. Limit the fallback to a small amount of RAM.
 const ephemeral = new Map();
 let ephemeralBytes = 0;
+export function clearPreloadedSkins() {
+  ephemeral.clear();
+  ephemeralBytes = 0;
+}
 function remember(item,response) {
   const limit = 48*1024*1024;
   if (item.bytes > limit || ephemeral.has(item.sha256)) return;
@@ -112,6 +116,7 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
             onProgress:p => {persistent=p.cached; fromCache=p.fromCache;},
           });
           if (!response.ok) throw new Error('房间外观资源下载失败');
+          controller.signal.throwIfAborted();
           if (!persistent) remember(item,response);
           if (fromCache) stats.cached++; else stats.downloadBytes += item.bytes;
         }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {gameGLTFLoader} from './gltf-loader.js';
+import {gameGLTFLoader, renderAsset} from './gltf-loader.js';
 import {AGENT_ASSETS} from '../shared/agent-assets.js';
 import {fetchCachedAsset} from './loading.js';
 export {loadAgentArms,requestAgentArms,loadedAgentArms,agentArmsCacheStatus} from './agent-arms.js';
@@ -24,13 +24,20 @@ export function loadedPlayerAsset(id){return agents.get(id);}
 export async function loadAgent(id,{onProgress,signal,timeoutMs=0}={}){
  if(agents.has(id))return agents.get(id);if(pending.has(id))return pending.get(id);
  const asset=AGENT_ASSETS[id];if(!asset)throw Error('探员资源尚不可用');
- const task=(async()=>{const response=await fetchCachedAsset(new URL(asset.model,document.baseURI).href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal,timeoutMs});if(!response.ok)throw Error('探员下载失败');const source=await gameGLTFLoader().parseAsync(await response.arrayBuffer(),new URL('.',new URL(asset.model,document.baseURI)).href);prepare(source);agents.set(id,source);return source;})();pending.set(id,task);try{return await task;}finally{pending.delete(id);}
+ const task=(async()=>{
+  const url=new URL(asset.model,document.baseURI);
+  const response=await fetchCachedAsset(url.href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal,timeoutMs});
+  if(!response.ok)throw Error('探员下载失败');
+  const source=renderAsset(await gameGLTFLoader(undefined,{signal}).parseAsync(await response.arrayBuffer(),new URL('.',url).href));
+  prepare(source);agents.set(id,source);return source;
+ })();
+ pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
 export function requestAgent(id){if(!id||agents.has(id)||pending.has(id)||(retry.get(id)||0)>performance.now())return;retry.set(id,performance.now()+30000);loadAgent(id,{timeoutMs:8000}).catch(()=>{});}
 export async function loadPlayerAssets(loader){
  const animUrl=new URL('assets/characters-cs2/animations.glb',document.baseURI).href;
  const animResp=await fetchCachedAsset(animUrl);
- animationSource=await loader.parseAsync(await animResp.arrayBuffer(),new URL('.',animUrl).href);
+ animationSource={animations:(await loader.parseAsync(await animResp.arrayBuffer(),new URL('.',animUrl).href)).animations};
  const [CT,T]=await Promise.all([loadAgent('ct-sas'),loadAgent('t-phoenix')]);
  for(const source of agents.values())prepare(source);
  return {CT,T};

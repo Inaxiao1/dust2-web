@@ -59,7 +59,7 @@ export class MapPerception {
 /** Role ownership excludes real players and taken-over bots. Weak noise rotates
  * one available support player, while the far site's anchor remains assigned. */
 export class MapSquadDirector {
- constructor(graph,{clock=()=>0,perception}={}){Object.assign(this,{graph,clock,perception});this.orders=new Map();this.nextReview=0;this.events=[];}
+ constructor(graph,{clock=()=>0,perception,recordEvents=true}={}){Object.assign(this,{graph,clock,perception,recordEvents});this.orders=new Map();this.nextReview=0;this.events=[];}
  begin(players,{round=1,site=round%2?'A':'B',room=null}={}){
   this.orders.clear();this.site=site;this.round=round;this.room=room;
   const strategy=room?attackPlan(room):null;
@@ -92,7 +92,7 @@ export class MapSquadDirector {
   }return this.orders;
  }
  update(players){
-  for(const [id,o]of this.orders){const p=players.find(p=>p.id===id);if(!p||!automated(p)){this.orders.delete(id);this.events.push({kind:'control-released',playerId:id,t:this.clock()});}}
+  for(const [id,o]of this.orders){const p=players.find(p=>p.id===id);if(!p||!automated(p)){this.orders.delete(id);if(this.recordEvents)this.events.push({kind:'control-released',playerId:id,t:this.clock()});}}
   if(this.clock()<this.nextReview)return;this.nextReview=this.clock()+900;
   for(const o of this.orders.values())if(o.stageUntil&&this.clock()>=o.stageUntil){
    if(this.strategy?.tempo==='default'&&!this.strategy.committedSite){
@@ -122,7 +122,7 @@ export class MapSquadDirector {
   const budget=Math.max(0,(strong?4:3)-near);
   const candidates=living.filter(automated).map(p=>({p,o:this.orders.get(p.id)})).filter(v=>v.o&&v.o.site!==threat.site&&v.o.role==='rotator'&&!(v.o.commitUntil>this.clock()));
   candidates.sort((a,b)=>distance(a.p,this.graph.map.sites[threat.site])-distance(b.p,this.graph.map.sites[threat.site]));
-  for(const {p,o}of candidates.slice(0,Math.min(strong?2:1,budget))){const route=this.graph.route(p,this.graph.map.sites[threat.site]);if(!route)continue;Object.assign(o,{site:threat.site,goal:pos(this.graph.map.sites[threat.site]),route,revision:o.revision+1,state:'rotate',commitUntil:this.clock()+7000});this.events.push({kind:'rotation',playerId:p.id,site:threat.site,evidence:soundOnly?'heard-gunfire':'team-contact',t:this.clock()});}
+  for(const {p,o}of candidates.slice(0,Math.min(strong?2:1,budget))){const route=this.graph.route(p,this.graph.map.sites[threat.site]);if(!route)continue;Object.assign(o,{site:threat.site,goal:pos(this.graph.map.sites[threat.site]),route,revision:o.revision+1,state:'rotate',commitUntil:this.clock()+7000});if(this.recordEvents)this.events.push({kind:'rotation',playerId:p.id,site:threat.site,evidence:soundOnly?'heard-gunfire':'team-contact',t:this.clock()});}
  }
 }
 

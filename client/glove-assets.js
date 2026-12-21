@@ -55,6 +55,90 @@ async function loadTextureAsset(relPath, { bytes = 0, sha256 = '', srgb = false,
   }
 }
 
+// The Specialist cuff is narrower than the agent wrist and follows the palm
+// even at its opening. Fit it in hand-local metres, tapering to the original
+// shape and skinning before the knuckles. Left and right hand axes are mirrored.
+function fitSpecialistCuffs({ geometry, skeleton }) {
+  const { position, skinIndex, skinWeight } = geometry.attributes;
+  const point = new THREE.Vector3();
+  for (const side of ['L', 'R']) {
+    const hand = skeleton.bones.findIndex(bone => bone.name === 'hand_' + side);
+    const twist = skeleton.bones.findIndex(bone => bone.name === 'arm_lower_' + side + '_TWIST');
+    if (hand < 0 || twist < 0) continue;
+    const local = skeleton.boneInverses[hand], world = local.clone().invert();
+    const sign = side === 'L' ? 1 : -1;
+    for (let i = 0; i < position.count; i++) {
+      let palmSlot = -1, armSlot = -1;
+      for (let slot = 0; slot < 4; slot++) {
+        const bone = skinIndex.getComponent(i, slot);
+        if (bone === hand) palmSlot = slot;
+        if (bone === twist) armSlot = slot;
+      }
+      if (palmSlot < 0 || armSlot < 0) continue;
+      point.fromBufferAttribute(position, i).applyMatrix4(local);
+      const distance = point.x * sign;
+      const cuff = 1 - THREE.MathUtils.smoothstep(distance, -0.004, 0.041);
+      if (!cuff) continue;
+      point.y += cuff * (sign * 0.007 + point.y * 0.17);
+      point.z *= 1 + cuff * 0.17;
+      point.applyMatrix4(world);
+      position.setXYZ(i, point.x, point.y, point.z);
+
+      const palm = skinWeight.getComponent(i, palmSlot);
+      const transfer = palm * 0.8 * (1 - THREE.MathUtils.smoothstep(distance, -0.030, 0.018));
+      skinWeight.setComponent(i, palmSlot, palm - transfer);
+      skinWeight.setComponent(i, armSlot, skinWeight.getComponent(i, armSlot) + transfer);
+    }
+  }
+  position.needsUpdate = true;
+  skinWeight.needsUpdate = true;
+}
+
+// The standalone glove exports have normals unrelated to their triangle faces.
+// Both hands (and the exposed fingers on wraps) share one vertex buffer. Rebuild
+// its lighting basis once over all indices: doing this per mesh clears the other
+// hand's normals, and mirrored UVs need their own tangent handedness.
+export function prepareGloveGeometry(scene, modelType) {
+  const groups = new Map();
+  scene.traverse(mesh => {
+    if (!mesh.isSkinnedMesh || !mesh.geometry.index) return;
+    const { geometry } = mesh;
+    const { position } = geometry.attributes;
+    if (!groups.has(position)) {
+      if (modelType === 'specialist') fitSpecialistCuffs(mesh);
+      groups.set(position, []);
+    }
+    if (modelType === 'specialist') {
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+    }
+    groups.get(position).push(geometry);
+  });
+  for (const [position, parts] of groups) {
+    const indices = new Uint32Array(parts.reduce((n, g) => n + g.index.count, 0));
+    let offset = 0;
+    for (const part of parts) {
+      indices.set(part.index.array, offset);
+      offset += part.index.count;
+    }
+    const surface = new THREE.BufferGeometry();
+    surface.setIndex(new THREE.BufferAttribute(indices, 1));
+    surface.setAttribute('position', position);
+    const uv = parts[0]?.attributes?.uv;
+    const sharedUv = Boolean(uv && parts.every((p) => p.attributes.uv === uv));
+    surface.computeVertexNormals();
+    if (sharedUv) {
+      surface.setAttribute('uv', uv);
+      surface.computeTangents();
+    }
+    for (const part of parts) {
+      if (surface.attributes.normal) part.setAttribute('normal', surface.attributes.normal);
+      if (surface.attributes.tangent) part.setAttribute('tangent', surface.attributes.tangent);
+      else part.deleteAttribute('tangent');
+    }
+  }
+}
+
 async function loadGloveModel(modelType, { signal, timeoutMs = 12000 } = {}) {
   const def = GLOVE_MODELS[modelType];
   if (!def || def.builtin) return null;
@@ -64,7 +148,9 @@ async function loadGloveModel(modelType, { signal, timeoutMs = 12000 } = {}) {
     const url = new URL(def.model, document.baseURI);
     const response = await fetchCachedAsset(url.href, { bytes: def.bytes, sha256: def.sha256, signal, timeoutMs });
     if (!response.ok) throw new Error(`手套模型加载失败 (${response.status})`);
-    const parsed = await gameGLTFLoader(undefined, { signal }).parseAsync(await response.arrayBuffer(), new URL('.', url).href);
+    const {scene} = await gameGLTFLoader(undefined, { signal }).parseAsync(await response.arrayBuffer(), new URL('.', url).href);
+    prepareGloveGeometry(scene, modelType);
+    const parsed = {scene};
     loadedModels.set(modelType, parsed);
     return parsed;
   })();
@@ -179,6 +265,7 @@ export function applyGloveToArms(armsScene, gloveId) {
   // onto the active agent's exact weapon_arms skeleton bones.
   const boneByName = new Map();
   const boneByLower = new Map();
+  const builtinMeshes = [];
   armsScene.traverse((obj) => {
     if (obj.name) {
       if (!boneByName.has(obj.name)) boneByName.set(obj.name, obj);
@@ -188,7 +275,7 @@ export function applyGloveToArms(armsScene, gloveId) {
     if (obj.isMesh && obj.material) {
       const firstMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
       if (firstMat && BUILTIN_GLOVE_MAT_RE.test(firstMat.name || '')) {
-        obj.visible = false;
+        builtinMeshes.push(obj);
       }
     }
   });
@@ -234,7 +321,15 @@ export function applyGloveToArms(armsScene, gloveId) {
     armsScene.add(mesh);
   });
 
+  if (!addedMeshes.length) {
+    for (const sk of ownedSkeletons) sk.dispose();
+    for (const m of ownedMaterials) m.dispose();
+    return () => {};
+  }
+  for (const obj of builtinMeshes) obj.visible = false;
+
   return () => {
+    for (const obj of builtinMeshes) obj.visible = true;
     for (const mesh of addedMeshes) mesh.removeFromParent();
     for (const sk of ownedSkeletons) sk.dispose();
     for (const m of ownedMaterials) m.dispose();
