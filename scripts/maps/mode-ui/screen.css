@@ -1659,6 +1659,16 @@ html.arena-theme {
   #onlineRooms .directory-heading { padding-bottom:5px; }
   #onlineRooms .directory-status { margin:5px 0; }
 }
+/* Measure the space left after both safe insets. Older WebViews keep the
+   compact row when they cannot query the header's content width. */
+@media (orientation:landscape) and (min-width:801px) and (max-height:540px) {
+  .lobby-topbar { container: lobby-bar / inline-size; }
+  .lobby-tab { padding-inline:8px; }
+  .lobby-player-meta { display:none; }
+  @container lobby-bar (min-width:850px) {
+    .lobby-player-meta { display:grid; max-width:100px; }
+  }
+}
 @media (max-width:800px) and (max-height:500px), (min-width:601px) and (max-width:800px) and (max-height:700px) {
   .portal-wordmark, .lobby-player-meta { display:none; }
   .lobby-tab { padding-inline: 8px; }
@@ -1678,6 +1688,7 @@ html.arena-theme {
   .stage-live-row { margin-bottom:4px; }
 }
 @media (max-height:345px) {
+  #onlineRooms:has(.directory-list:empty) .directory-status { padding-block:10px; }
   .stage-live-row { display:none; }
   .stage-map-en { font-size: 32px; }
   .lobby-stage { padding-block:5px; }
