@@ -296,12 +296,13 @@ export class HUD {
     }
     this.deathScreen.event(event, snapshot, myId);
     const players = snapshot?.players || [];
+    const rawMe = players.find(player => player.id === myId);
+    const me = rawMe || this.lastSelf;
     if (event.type === 'kill') {
-      const rawMe = players.find(player => player.id === myId);
-      const me = (this.lastSelf && this.lastSelf.id === myId)
+      const cardMe = (this.lastSelf && this.lastSelf.id === myId)
         ? (rawMe && (Number(rawMe.roundKills) > Number(this.lastSelf.roundKills || 0) || Number(rawMe.lifeKills) > Number(this.lastSelf.lifeKills || 0)) ? rawMe : this.lastSelf)
-        : (rawMe || this.lastSelf);
-      this.killCards.update(snapshot, me);
+        : me;
+      this.killCards.update(snapshot, cardMe);
     }
     const find = id => players.find(player => player.id === id);
     if (event.type === 'shot') {

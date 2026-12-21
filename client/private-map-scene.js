@@ -208,7 +208,7 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
   let usePerf8Mesh = Boolean(!useTexturedHigh && config.flatOnly && config.perf8Render?.url);
   let useCompactMesh = Boolean(!useTexturedHigh && !usePerf8Mesh && config.flatOnly && config.compactRender?.url);
   const useCompactPhysics = Boolean(config.compactPhysics?.url);
-  let json = null, gltfBytes = null, gltfFile = null, files = null, root = null, duplicateImages = 0, inactiveLayoutMeshes = 0;
+  let json = null, gltfBytes = null, gltfFile = null, files = null, root = null, qualityHash = null, duplicateImages = 0, inactiveLayoutMeshes = 0;
   let visualDefinitions = config.breakables || [];
   let initialHidden = config.initialHiddenNodeIndices || [];
 
@@ -259,7 +259,7 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
     const gltfProgress=(loaded,total)=>progress.bytes('map.gltf',loaded,total);
     gltfBytes=transport?.file('raw/map.gltf')?await transport.read('raw/map.gltf',{onBytes:gltfProgress}):await readPrivateResource(gltfURL,{signal,bytes:gltfFile.bytes,onBytes:gltfProgress,fetcher});
     progress.done('map.gltf');const text=new TextDecoder().decode(gltfBytes);json=JSON.parse(text);
-    const qualityHash=config.flatOnly?null:await hashBytes(gltfBytes);
+    qualityHash=config.flatOnly?null:await hashBytes(gltfBytes);
     if(qualityHash&&qualityHash!==gltfFile.sha256)throw Error('原图模型与渲染清单版本不一致');
     inactiveLayoutMeshes=qualityHash?omitInactiveQualityMeshes(json,config.id,qualityHash):0;
     privateRenderDependencies(json,files);
