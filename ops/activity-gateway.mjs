@@ -16,7 +16,8 @@ createServer((req,res) => {
   if (!['GET','HEAD'].includes(req.method)) return res.writeHead(405).end();
   const now = Date.now();
   try {
-    const activities = readVideoActivities(file,now,new URLSearchParams(query).get('history')==='1');
+    const params = new URLSearchParams(query);
+    const activities = readVideoActivities(file, now, params.get('history') === '1', params.get('self') === '1');
     res.end(JSON.stringify({ok:true,now,activities}));
   } catch {
     res.writeHead(503).end(JSON.stringify({ok:false,error:'ACTIVITIES_UNAVAILABLE'}));

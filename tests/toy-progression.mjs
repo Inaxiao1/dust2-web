@@ -426,4 +426,183 @@ test('video activities strictly match BV, reject partial or retired tasks and pe
   item.bvid = second.bvid;
   await next.claimVideoActivity(second, async () => [second]);
   assert.equal(next.progress.bonusXp,200);
+
+  const self = {...task, bvid:'BV1QvCyzuEfz', verification:'self'};
+  const catalog = async () => [self];
+  const confirmed = {selfConfirmed:true};
+  next.identity.checkAuthorTriple = async () => assert.fail('self confirmation must not invoke the SDK');
+  assert.match(await next.claimVideoActivity(self, catalog), /自行确认/);
+  assert.match(await next.claimVideoActivity(self, async () => [{...self,verification:'toy'}], confirmed), /刷新/);
+  assert.equal(next.progress.bonusXp,200);
+  assert.equal(await next.claimVideoActivity(self, catalog, confirmed), '活动奖励已领取');
+  assert.equal(next.progress.social.tripled,false);
+  assert.equal(await next.claimVideoActivity(self, catalog, confirmed), '已领取');
+  const another = await device();
+  assert.equal(await another.claimVideoActivity(self, catalog, confirmed), '已领取');
+  assert.equal(another.progress.bonusXp,300);
+});
+
+function videoFixture() {
+  const task = {bvid:'BV1QvCyzuEfz', verification:'self', rewards:[
+    {type:'case',caseId:'case_pioneer_sport',quantity:3},
+    {type:'case',caseId:'case_tactical_spec',quantity:3},
+    {type:'xp',amount:500},
+  ]};
+  const cloud = {};
+  const sdk = {
+    async getUserProfile(){return {toyOpenId:'tester',nickname:'test'};},
+    async getCloudStorage(){return {...cloud};},
+    async setCloudStorage(data){Object.assign(cloud,data);},
+  };
+  async function device(raw=memoryStorage()) {
+    const identity = new ToyIdentity({sdk, storage:raw, document:{},window:{location:{href:'https://www.bilibilitoy.com/toy/test/'}}});
+    const store = new ToyProgressStore({identity, storage:createPreferenceStore(raw)});
+    await store.init();
+    return store;
+  }
+  const claim = store => store.claimVideoActivity(task, async()=>[task], {selfConfirmed:true});
+  return {sdk,cloud,task,device,claim};
+}
+
+test('third party: double clicks, stale device saves and cross-device retries keep one grant',async()=>{
+  const {claim,device,task}=videoFixture();
+  const a=await device(), b=await device();
+  const before=a.totalCases;
+  const results=await Promise.all(Array.from({length:10},()=>claim(a)));
+  assert.equal(results.filter(r=>r==='活动奖励已领取').length,1);
+  b.recordKill({weapon:'ak47'});
+  assert.equal((await b.flushCloud({force:true})).status,'synced');
+  const c=await device();
+  assert.equal(await claim(c),'已领取');
+  assert.equal(c.progress.kills,1);
+  assert.equal(c.progress.bonusXp,500);
+  assert.deepEqual(c.progress.claimedVideoIds,[task.bvid]);
+  assert.equal(c.totalCases,a.totalCases);
+  assert.ok(c.totalCases>=before+6);
+});
+
+test('third party: cloud read errors, invalid owner and incomplete receipts never permit writes',async()=>{
+  const {sdk,claim,device,cloud}=videoFixture();
+  const a=await device();
+  await claim(a);
+  let writes=0;
+  sdk.setCloudStorage=async()=>{writes++};
+  const {cs2_vid_0,...missing}=cloud;
+  for(const bad of [null,missing,{...cloud,cs2_core:'{'},{...cloud,cs2_vid_0:'not-json'},
+    {...cloud,cs2_core:JSON.stringify({u:'someone-else'})},new Error('offline')]){
+    sdk.getCloudStorage=async()=>{if(bad instanceof Error)throw bad;return bad};
+    const b=await device();
+    assert.match(await claim(b),/读取失败/);
+    assert.equal(b.progress.bonusXp,0);
+    assert.equal((await b.flushCloud({force:true})).status,'error');
+  }
+  assert.equal(writes,0);
+});
+
+test('third party: failed write survives local restart and a manual retry without double grant',async()=>{
+  const {sdk,claim,device}=videoFixture();
+  const raw=memoryStorage();
+  const a=await device(raw);
+  const write=sdk.setCloudStorage;
+  sdk.setCloudStorage=async()=>{throw Error('offline')};
+  assert.match(await claim(a),/本机/);
+  const b=await device(raw);
+  assert.equal(await claim(b),'已领取');
+  sdk.setCloudStorage=write;
+  assert.equal((await b.flushCloud({force:true})).status,'synced');
+  const c=await device();
+  assert.equal(await claim(c),'已领取');
+  assert.equal(c.progress.bonusXp,500);
+  assert.equal(c.totalCases,a.totalCases);
+});
+
+test('account switch during a delayed cloud read discards old account progress',async()=>{
+  const {sdk,device,cloud,claim}=videoFixture();
+  const a=await device();
+  await claim(a);
+  const wait=Promise.withResolvers();
+  sdk.getCloudStorage=()=>wait.promise;
+  const pending=a.loadFromCloud();
+  await Promise.resolve();
+  a.identity._update({uid:'other',authenticated:false});
+  wait.resolve({...cloud});
+  assert.equal((await pending).status,'account-changed');
+  assert.equal(a.progress.bonusXp,0);
+  assert.deepEqual(a.progress.claimedVideoIds,[]);
+  assert.equal((await a.flushCloud({force:true})).status,'unauthorized');
+});
+
+test('500 video claims survive eight shards, reject overflow and preserve unknown keys', async()=>{
+  const {sdk,cloud,device,claim,task}=videoFixture();
+  const a=await device();
+  cloud.cs2_future_data='opaque';
+  sdk.removeCloudStorage=async keys=>{for(const k of keys)delete cloud[k]};
+  const ids=Array.from({length:499},(_,i)=>'BV1'+String(i).padStart(9,'0'));
+  a._applyProgressMutation(p=>{p.claimedVideoIds=ids});
+  assert.equal(await claim(a),'活动奖励已领取');
+  assert.equal(Object.keys(cloud).filter(k=>k.startsWith('cs2_vid_')).length,8);
+  assert.equal(cloud.cs2_future_data,'opaque');
+  const b=await device();
+  assert.deepEqual(b.progress.claimedVideoIds,[...ids,task.bvid]);
+  assert.equal(await claim(b),'已领取');
+  task.bvid='BV17zyPzMEiy';
+  assert.match(await claim(b),/记录已满/);
+  assert.equal(b.progress.bonusXp,500);
+});
+
+test('two simultaneous devices submitting the same activity converge to a single saved grant',async()=>{
+  const {claim,device,task}=videoFixture();
+  const a=await device(), b=await device();
+  await Promise.all([claim(a),claim(b)]);
+  const c=await device();
+  assert.equal(c.progress.bonusXp,500);
+  assert.deepEqual(c.progress.claimedVideoIds,[task.bvid]);
+  assert.equal(c.totalCases,a.totalCases);
+  assert.equal(await claim(c),'已领取');
+});
+
+test('monotonic loadout/settings timestamps survive clock-skewed flushCloud pre-read and fresh load bypasses stale in-flight read', async () => {
+  const { sdk, cloud, device } = videoFixture();
+  const raw = memoryStorage();
+  const a = await device(raw);
+  // Seed remote loadout + settings at t=10000 while local clock is skewed behind at t=8000.
+  let now = 10_000;
+  a._now = () => now;
+  raw.setItem('cs2.skins.v1', JSON.stringify({ ak47: 'ak47-vanilla' }));
+  a.noteLoadoutChanged();
+  a.noteSettingsChanged();
+  assert.equal((await a.flushCloud({ force: true })).status, 'synced');
+  assert.equal(a._loadoutUpdatedAt, 10_000);
+  assert.equal(a._settingsUpdatedAt, 10_000);
+
+  // Clock jumps backward to 8000; user updates loadout locally, then flushCloud does a pre-read merge.
+  now = 8_000;
+  raw.setItem('cs2.skins.v1', JSON.stringify({ ak47: 'ak47-slate' }));
+  a.noteLoadoutChanged();
+  a.noteSettingsChanged();
+  assert.equal(a._loadoutUpdatedAt, 10_001);
+  assert.equal(a._settingsUpdatedAt, 10_001);
+  // Force pre-read inside flushCloud by clearing _lastCloudSnapshot.
+  a._lastCloudSnapshot = null;
+  assert.equal((await a.flushCloud({ force: true })).status, 'synced');
+  assert.equal(JSON.parse(raw.getItem('cs2.skins.v1')).ak47, 'ak47-slate');
+  assert.equal(JSON.parse(cloud[CLOUD_KEY_LOADOUT_META]).at, 10_001);
+
+  // loadFromCloud({ fresh: true }) must NOT resolve with an older in-flight promise.
+  const firstRead = Promise.withResolvers();
+  let calls = 0;
+  const origGet = sdk.getCloudStorage;
+  sdk.getCloudStorage = () => {
+    calls++;
+    if (calls === 1) return firstRead.promise;
+    return origGet();
+  };
+  const stale = a.loadFromCloud();
+  const fresh = a.loadFromCloud({ fresh: true });
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  firstRead.resolve({ ...cloud });
+  await stale;
+  await fresh;
+  assert.equal(calls, 2);
 });

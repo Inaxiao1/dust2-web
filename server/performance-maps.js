@@ -23,6 +23,7 @@ import {readVideoActivities} from './video-activities.js';
 import {createMailStore} from './mail-store.js';
 import {createBanStore, formatBanRemaining} from './ban-store.js';
 import {createReportStore} from './report-store.js';
+import {createModerationEvidence} from './moderation-evidence.js';
 import {createToyIdentityVerifier, normalizeIdentityMode} from './toy-identity-verifier.js';
 import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
 import {rankQuickJoinCandidates, parseExcludeRooms} from '../shared/quick-join-rank.js';
@@ -41,6 +42,7 @@ const controlPlaneUrl=(process.env.PERF_CONTROL_PLANE_URL||'').trim().replace(/\
 const controlPlaneWorkerAuth=(process.env.PERF_WORKER_AUTH_TOKEN||process.env.DUST2_WORKER_AUTH_TOKEN||'').trim();
 const workerMaxRooms=String(Math.max(1,Math.min(24,Number(process.env.DUST2_PRIVATE_MAX_ROOMS)||6)));
 const telemetryStore=createTelemetryStore({dir:process.env.PERF_TELEMETRY_DIR||''});
+const moderationEvidence=createModerationEvidence({dir:telemetryStore.dir});
 const telemetryToken=crypto.randomBytes(24).toString('hex');
 const mailConfigPath=(process.env.PERF_MAIL_CONFIG||'').trim()
   ? path.resolve(process.env.PERF_MAIL_CONFIG.trim())
@@ -60,6 +62,14 @@ function isLoopbackReq(req){
   if(req.headers['x-forwarded-for']||req.headers['x-real-ip'])return false;
   const addr=req.socket?.remoteAddress||'';
   return addr==='127.0.0.1'||addr==='::1'||addr==='::ffff:127.0.0.1';
+}
+function isInternalLoopbackReq(req){
+  if(!isLoopbackReq(req))return false;
+  if(req.headers.origin||req.headers['sec-fetch-site'])return false;
+  return true;
+}
+function isJsonContentType(req){
+  return String(req.headers['content-type']||'').toLowerCase().split(';')[0].trim()==='application/json';
 }
 const envDeliveryConfig=validateDownloadConfig({
   schemaVersion:1,
@@ -787,6 +797,9 @@ function readWorkerInternal(worker) {
         return response.json();
       })
       .then(info => {
+        // A late response must not repopulate the global room index after
+        // worker exit, or overwrite a newer read following a disconnect.
+        if(worker.internalRead!==read || !isLiveWorker(worker))return info;
         const nextCodes = new Set(Array.isArray(info.rooms) ? info.rooms : []);
         for (const oldCode of worker.knownRooms) {
           if (!nextCodes.has(oldCode) && roomToWorker.get(worker.id + ':' + oldCode) === worker) {
@@ -1227,6 +1240,7 @@ function mapConfig(id,originOrWorker,quality,{requestedNodeId='',requestedRoomCo
     const compactMeta=compact?{
       compactRender:compact.mesh?{url:'/perf/maps/'+id+'/'+compact.mesh.path+'?v='+compact.mesh.sha256,bytes:compact.mesh.bytes,sha256:compact.mesh.sha256}:null,
       compactPhysics:compact.physics?{url:'/perf/maps/'+id+'/physics.vidx?v='+compact.physics.sha256,bytes:compact.physics.bytes,sha256:compact.physics.sha256}:null,
+      ...(compact.perf8?{perf8Render:{url:'/perf/maps/'+id+'/'+compact.perf8.path+'?v='+compact.perf8.sha256,bytes:compact.perf8.bytes,sha256:compact.perf8.sha256}}:{}),
     }:{};
     const hasLocalDust2=!disableLocalAssets&&fs.existsSync(path.join(publicDir,'assets/map-cs2/dust2-web.gltf'))&&fs.existsSync(path.join(publicDir,'assets/map-cs2/dust2-6016e2c1497d.bin'));
     const hasDesktopDust2=id==='de_dust2'&&(hasLocalDust2||Boolean(deliveryConfig.assetBaseURL));
@@ -1255,13 +1269,16 @@ function safePath(base,tail){
 }
 const server=http.createServer(async(req,res)=>{
  try{
-  applyCors(req,res);
-  if(allowedOrigins&&req.method==='OPTIONS'){res.writeHead(204).end();return;}
   const url=new URL(req.url,'http://localhost');
   let p=url.pathname;
+  const isInternalRoute=p.startsWith('/perf/internal/')||p.startsWith('/internal/');
+  if(!isInternalRoute){
+    applyCors(req,res);
+    if(allowedOrigins&&req.method==='OPTIONS'){res.writeHead(204).end();return;}
+  }
   if(req.method==='POST'){
     if(p==='/internal/telemetry'){
-      if(!isLoopbackReq(req)||req.headers.authorization!=='Bearer '+telemetryToken){json(res,403,{ok:false});return;}
+      if(!isInternalLoopbackReq(req)||req.headers.authorization!=='Bearer '+telemetryToken){json(res,403,{ok:false});return;}
       const body=await readJsonBody(req);
       const events=Array.isArray(body?.events)?body.events:(body&&typeof body==='object'&&body.k?[body]:[]);
       for(const ev of events.slice(0,256)){
@@ -1271,7 +1288,7 @@ const server=http.createServer(async(req,res)=>{
       json(res,200,{ok:true,accepted:Math.min(256,events.length)});return;
     }
     if(p==='/internal/ac-ban'){
-      if(!isLoopbackReq(req)||req.headers.authorization!=='Bearer '+telemetryToken){json(res,403,{ok:false});return;}
+      if(!isInternalLoopbackReq(req)||req.headers.authorization!=='Bearer '+telemetryToken){json(res,403,{ok:false});return;}
       const body=await readJsonBody(req);
       const saved=banStore.recordBan({
         uid:body?.uid||null,
@@ -1285,8 +1302,17 @@ const server=http.createServer(async(req,res)=>{
       json(res,200,{ok:true,changed:saved.changed,meta:banStore.meta()});return;
     }
     if(p==='/perf/internal/bans'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isJsonContentType(req)){json(res,415,{ok:false,error:'JSON_REQUIRED'});return;}
       const body=await readJsonBody(req);
+      if(body?.expectedIssuedAt!==undefined){
+        const state=banStore.inspect();
+        const uid=typeof body.uid==='string'?body.uid:'';
+        const current=Object.hasOwn(state.uids,uid)?state.uids[uid]:null;
+        if(!uid||!Number.isSafeInteger(body.expectedIssuedAt)||(current?.issuedAt||0)!==body.expectedIssuedAt){
+          json(res,409,{ok:false,error:'BAN_CHANGED'});return;
+        }
+      }
       const saved=banStore.recordBan({
         uid:body?.uid||null,
         ipHash:body?.ipHash||null,
@@ -1301,8 +1327,21 @@ const server=http.createServer(async(req,res)=>{
       json(res,saved.changed?200:400,{ok:saved.changed,uidRecord:saved.uidRecord,ipRecord:saved.ipRecord,meta:banStore.meta()});return;
     }
     if(p==='/perf/internal/unban'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isJsonContentType(req)){json(res,415,{ok:false,error:'JSON_REQUIRED'});return;}
       const body=await readJsonBody(req);
+      if(body?.expectedIssuedAt!==undefined){
+        const state=banStore.inspect();
+        const uid=typeof body.uid==='string'?body.uid:'';
+        const current=Object.hasOwn(state.uids,uid)?state.uids[uid]:null;
+        if(!uid||!Number.isSafeInteger(body.expectedIssuedAt)||(current?.issuedAt||0)!==body.expectedIssuedAt){
+          json(res,409,{ok:false,error:'BAN_CHANGED'});return;
+        }
+        if(!current||(body.ipHash&&(!Object.hasOwn(state.ips,body.ipHash)||state.ips[body.ipHash].uid!==uid
+          ||state.ips[body.ipHash].issuedAt!==current.issuedAt||state.ips[body.ipHash].reason!==current.reason))){
+          json(res,409,{ok:false,error:'BAN_CHANGED'});return;
+        }
+      }
       const resUnban=banStore.revoke({
         uid:body?.uid||null,
         ipHash:body?.ipHash||null,
@@ -1312,19 +1351,20 @@ const server=http.createServer(async(req,res)=>{
       json(res,200,{ok:true,removed:resUnban.removed,meta:banStore.meta()});return;
     }
     if(p==='/perf/internal/reload-config'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
       const reloaded=loadClusterConfig(true);
       if(clusterPeers.length)await pollClusterPeers();
       json(res,200,{ok:true,reloaded,config:clusterConfigMeta,node:localNodeSnapshot(),cdn:deliveryConfig,peers:clusterPeers.map(peerNodeSnapshot)});return;
     }
     if(p==='/perf/internal/reload-mail'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
       const reloaded=mailStore.load(true);
       mailGlobalCache=null;
       json(res,200,{ok:true,reloaded,meta:mailStore.meta()});return;
     }
     if(p==='/perf/internal/mail'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isJsonContentType(req)){json(res,415,{ok:false,error:'JSON_REQUIRED'});return;}
       try{
         const body=await readJsonBody(req);
         if(Array.isArray(body?.mails)){
@@ -1340,7 +1380,8 @@ const server=http.createServer(async(req,res)=>{
       }
     }
     if(p==='/perf/internal/reports/resolve'){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isJsonContentType(req)){json(res,415,{ok:false,error:'JSON_REQUIRED'});return;}
       let body={};
       try{body=await readJsonBody(req);}catch{json(res,400,{ok:false,error:'BAD_JSON'});return;}
       const result=reportStore.resolveReports({
@@ -1461,7 +1502,7 @@ const server=http.createServer(async(req,res)=>{
   if(req.method==='DELETE'){
     const mailDel=/^\/perf\/internal\/mail\/([a-zA-Z0-9_.:-]{1,64})$/.exec(p);
     if(mailDel){
-      if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+      if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
       const removed=mailStore.remove(mailDel[1]);
       json(res,removed?200:404,{ok:removed,id:mailDel[1],meta:mailStore.meta()});return;
     }
@@ -1489,7 +1530,7 @@ const server=http.createServer(async(req,res)=>{
     if(isPublicApiRateLimited(req)){json(res,429,{ok:false});return;}
     const now=Date.now();
     try {
-      const activities=readVideoActivities(process.env.PERF_ACTIVITY_CONFIG,now,url.searchParams.get('history')==='1');
+      const activities=readVideoActivities(process.env.PERF_ACTIVITY_CONFIG,now,url.searchParams.get('history')==='1',url.searchParams.get('self')==='1');
       json(res,200,{ok:true,now,activities});
     } catch {
       json(res,503,{ok:false,error:'ACTIVITIES_UNAVAILABLE'});
@@ -1510,11 +1551,20 @@ const server=http.createServer(async(req,res)=>{
     json(res,200,{ok:true,version:meta.version,mails:mailStore.listForUser(uid)});return;
   }
   if(p==='/perf/internal/bans'){
-    if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+    if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
     json(res,200,{ok:true,...banStore.inspect()});return;
   }
+  if(p==='/perf/internal/moderation'){
+    if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+    if(url.searchParams.get('probe')==='1'){
+      json(res,200,{ok:true,nodeId,probe:true});return;
+    }
+    const evidence=await moderationEvidence.get();
+    const {uids}=banStore.inspect();
+    json(res,200,{ok:true,nodeId,evidence,reports:reportStore.forModeration(),bans:uids});return;
+  }
   if(p==='/perf/internal/reports'){
-    if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+    if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
     json(res,200,{
       ok:true,
       ...reportStore.inspect({
@@ -1594,7 +1644,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/ready'){json(res,draining?503:200,{ok:true,ready:!draining,draining,maps:maps.size,maxWorkers,workerMaxRooms:Number(workerMaxRooms),controlPlane:!!controlPlaneUrl,disableLocalAssets,logicGatewayOnly});return;}
   if(p==='/perf/internal/telemetry.json'){
-    if(!isLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
+    if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
     const [network,store]=await Promise.all([refreshLiveNetwork(true),telemetryStore.summary()]);
     json(res,200,{ok:true,network,rtc:rtcGateway?rtcGateway.status():{enabled:false},...store});return;
   }
@@ -1692,18 +1742,21 @@ const server=http.createServer(async(req,res)=>{
     const w=await ensureWorker(play[1]);
     json(res,200,play[2]==='private-map.json'?await mapConfig(play[1],w,quality,routeHint):await fetch('http://127.0.0.1:'+w.port+'/health').then(r=>r.json()));return;
   }
-  const resource=/^\/perf\/(?:play\/(de_[a-z0-9]+)\/)?maps\/(de_[a-z0-9]+)\/(map\.json|nav\.json|physics\.f32|physics\.vidx|physics-mask\.u8|physics-groups\.json|entity-collision-policy\.json|render-manifest\.json|render\/map\.(?:bin|gltf|mgp))$/.exec(p);
+  const resource=/^\/perf\/(?:play\/(de_[a-z0-9]+)\/)?maps\/(de_[a-z0-9]+)\/(map\.json|nav\.json|nav-audit\.json|physics\.f32|physics\.vidx|physics-mask\.u8|physics-groups\.json|entity-collision-policy\.json|render-manifest\.json|render\/map\.(?:bin|gltf|mgp|p8b))$/.exec(p);
   if(resource&&maps.has(resource[2])&&(!resource[1]||resource[1]===resource[2])){
     if(disableLocalAssets){json(res,404,{ok:false,error:'LOCAL_ASSETS_DISABLED'});return;}
     const [,,id,name]=resource,dir=path.join(root,id);
-    const inCompiled=['map.json','nav.json','physics.f32','physics.vidx','physics-mask.u8','physics-groups.json'].includes(name);
+    const inCompiled=['map.json','nav.json','nav-audit.json','physics.f32','physics.vidx','physics-mask.u8','physics-groups.json'].includes(name);
     let immutable=false;
     if(url.searchParams.has('v')){
       let digest;
-      if(name==='render/map.mgp'||name==='physics.vidx'){
+      if(name==='render/map.mgp'||name==='render/map.p8b'||name==='physics.vidx'){
         const cp=path.join(dir,'compact-manifest.json');
         const cm=fs.existsSync(cp)?JSON.parse(fs.readFileSync(cp,'utf8')):null;
-        digest=name==='render/map.mgp'?cm?.mesh?.sha256:cm?.physics?.sha256;
+        digest=name==='render/map.p8b'?cm?.perf8?.sha256:(name==='render/map.mgp'?cm?.mesh?.sha256:cm?.physics?.sha256);
+      }else if(name==='nav-audit.json'){
+        const np=path.join(dir,'compiled','nav-audit.json');
+        digest=fs.existsSync(np)?crypto.createHash('sha256').update(fs.readFileSync(np)).digest('hex'):null;
       }else if(name.startsWith('render/')){
         digest=JSON.parse(fs.readFileSync(path.join(dir,'render-manifest.json'))).files.find(x=>x.path===name.slice(7))?.sha256;
       }else{
@@ -1934,6 +1987,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
   const cleanup=(code,reason)=>{
     if(state==='closed')return;
     state='closed';
+    pending.length=0;
     clearTimeout(idleTimer);
     if(bpTimer){clearInterval(bpTimer);bpTimer=null;}
     if(boundWorker&&!released){
@@ -2113,7 +2167,17 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
         });
         up.on('message',(uData,uBinary)=>{
           if(state==='closed'||clientWs.readyState!==WebSocket.OPEN)return;
-          clientWs.send(uData,{binary:uBinary});
+          const curBuf=clientWs.bufferedAmount||0;
+          const head=!uBinary&&uData.length>=16?uData.subarray(0,32).toString('utf8'):'';
+          const isSnapshotDelta=head.startsWith('{"type":"snapshotDelta","sid":');
+          const isUnreliableType=isSnapshotDelta||head.startsWith('{"type":"pong"');
+          if(curBuf>24576&&isSnapshotDelta)return;
+          if(curBuf>512*1024){cleanup(1008,'Client too slow');return;}
+          if(isRtc&&!uBinary&&clientWs.hasUnreliable&&isUnreliableType){
+            clientWs.sendUnreliable(uData,{binary:uBinary});
+          }else{
+            clientWs.send(uData,{binary:uBinary});
+          }
         });
         return;
       }

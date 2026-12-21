@@ -106,7 +106,8 @@ export function isValidToyCloudKey(key) {
 
 export function isManagedToyCloudKey(key) {
   return typeof key === 'string' && (
-    key.startsWith('cs2_') ||
+    Object.values(CLOUD_SLOT_BUDGET).some(({prefix, maxKeys}) =>
+      maxKeys === 1 ? key === prefix : key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length))) ||
     key === LEGACY_CLOUD_KEY_PROGRESS ||
     key === LEGACY_CLOUD_KEY_LOADOUT
   );
@@ -408,6 +409,7 @@ export function encodeToyCloudSnapshot({ progress, loadout = null, settings = nu
     r: p.rounds,
     w: p.wins,
     xp: p.bonusXp,
+    ...(p.claimedVideoIds.length ? { vc: p.claimedVideoIds.length } : {}),
     s: {
       ...(p.social.followed ? { f: 1 } : {}),
       ...(p.social.tripled ? { t: 1 } : {}),
@@ -581,6 +583,39 @@ export function encodeToyCloudSnapshot({ progress, loadout = null, settings = nu
 
   validateToyCloudEntries(entries);
   return entries;
+}
+
+// A malformed response must not be treated as a new account and written back.
+export function validateCloudRead(data, uid) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid cloud response');
+  let videoCount = 0;
+  const ids = new Set();
+  for (const [key, value] of Object.entries(data)) {
+    if (!isManagedToyCloudKey(key)) continue;
+    const part = safeParseJSON(value);
+    if (!part || typeof part !== 'object') throw Error('Invalid cloud fragment');
+    if (key === 'cs2_core' || key === LEGACY_CLOUD_KEY_PROGRESS) {
+      const owner = key === 'cs2_core' ? part.u : part.uid;
+      if (Array.isArray(part) || (owner && owner !== uid)) throw Error('Unexpected cloud owner');
+    }
+    if (/^cs2_vid_\d+$/.test(key)) {
+      if (!Array.isArray(part)) throw Error('Invalid claim fragment');
+      for (const id of part) {
+        if (typeof id !== 'string' || !/^BV1[0-9A-Za-z]{9}$/.test(id)) throw Error('Invalid claim');
+        ids.add(id);
+      }
+      videoCount++;
+    }
+  }
+  const core = safeParseJSON(data.cs2_core);
+  if (!core && Object.keys(data).some(k => k.startsWith('cs2_') && isManagedToyCloudKey(k))) {
+    throw Error('Missing cloud core');
+  }
+  if (core?.v > TOY_CLOUD_SCHEMA_VERSION) throw Error('Unsupported cloud version');
+  for (let i = 0; i < videoCount; i++) {
+    if (!Object.hasOwn(data, 'cs2_vid_' + i)) throw Error('Missing claim fragment');
+  }
+  if ((core?.vc !== undefined && core.vc !== ids.size) || ids.size > 500) throw Error('Incomplete claim history');
 }
 
 /**

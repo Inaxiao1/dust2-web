@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>反作弊审核 · 随时随地 CS</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <div class="brand"><span class="mark" aria-hidden="true">CS</span><span>随时随地 CS<small>反作弊后台</small></span></div>
+    <form id="login-form">
+      <h1>审核员登录</h1>
+      <label>审核员账号<input name="name" required maxlength="32" autocomplete="username"></label>
+      <label>访问密钥<input name="key" type="password" required maxlength="128" autocomplete="current-password"></label>
+      <button class="primary" type="submit">登录</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <aside class="navigation">
+      <div class="brand"><span class="mark" aria-hidden="true">CS</span><span>随时随地 CS<small>反作弊后台</small></span></div>
+      <nav aria-label="后台导航">
+        <button class="nav-item selected" type="button" data-view="queue">案件队列</button>
+        <button class="nav-item" type="button" data-view="players" hidden>查找玩家</button>
+        <button class="nav-item" type="button" data-view="audit">操作记录</button>
+      </nav>
+      <div class="node-panel">
+        <h2>对战节点</h2>
+        <ul id="nodes"></ul>
+      </div>
+      <div class="identity">
+        <div><strong id="identity"></strong><small id="role"></small></div>
+        <button id="logout" type="button">退出</button>
+      </div>
+    </aside>
+    <main class="content">
+      <header class="page-header">
+        <div><p class="eyebrow">反作弊审核</p><h1 id="heading">案件队列</h1></div>
+        <button id="refresh" type="button">刷新</button>
+      </header>
+      <p id="status" class="status" role="status" hidden></p>
+      <section id="queue-view" aria-labelledby="heading">
+        <div id="metrics" class="metrics" aria-label="案件统计"></div>
+        <div class="workbench">
+          <section class="panel case-list" aria-label="案件列表">
+            <div id="filters" class="filters" aria-label="筛选来源"></div>
+            <div class="search"><label class="sr-only" for="search">搜索案件</label><input id="search" type="search" placeholder="搜索昵称、UID 尾号或节点"></div>
+            <div id="cases"></div>
+            <div id="pagination" class="pagination"></div>
+          </section>
+          <aside id="detail" class="panel detail" aria-label="案件详情">
+            <p class="empty">选择一个案件查看证据。</p>
+          </aside>
+        </div>
+      </section>
+      <section id="players-view" class="player-workbench" aria-labelledby="heading" hidden>
+        <div class="player-search-forms">
+          <form id="player-name-search" class="panel player-lookup">
+            <label for="player-name">玩家昵称
+              <input id="player-name" type="search" name="name" autocomplete="off" spellcheck="false" required maxlength="32" placeholder="输入完整昵称">
+            </label>
+            <button class="primary" type="submit">查昵称</button>
+          </form>
+          <form id="player-lookup" class="panel player-lookup">
+            <label for="player-uid">玩家 UID
+              <input id="player-uid" type="text" name="uid" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="128" placeholder="粘贴完整玩家 UID">
+            </label>
+            <button type="submit">查 UID</button>
+          </form>
+        </div>
+        <section id="player-results" class="panel player-results" aria-label="昵称查询结果" aria-live="polite" hidden></section>
+        <p id="player-lookup-error" class="error" role="alert"></p>
+        <article id="player-detail" class="panel detail" aria-label="玩家封禁状态" hidden></article>
+      </section>
+      <section id="audit-view" class="panel audit-view" aria-labelledby="heading" hidden></section>
+    </main>
+  </div>
+</body>
+</html>

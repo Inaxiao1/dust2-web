@@ -50,6 +50,7 @@ import {
   SYNCED_SETTING_KEYS,
   encodeToyCloudSnapshot,
   decodeToyCloudSnapshot,
+  validateCloudRead,
   diffToyCloudEntries,
   measureToyCloudUsage,
   readLocalSettingsSnapshot,
@@ -95,11 +96,13 @@ export class ToyProgressStore extends EventTarget {
     this._maxBackoffMs = maxBackoffMs;
     this._minSyncIntervalMs = minSyncIntervalMs;
 
+    this._accountEpoch = 0;
     this._uid = this.identity.uid || getStoredOperatorUid();
     this._progress = this._readLocalProgress(this._uid);
     this._loadoutUpdatedAt = Math.max(0, Number(this.storage?.getItem?.(LOCAL_LOADOUT_TS_KEY)) || 0);
     this._settingsUpdatedAt = Math.max(0, Number(this.storage?.getItem?.(LOCAL_SETTINGS_TS_KEY)) || 0);
     this._lastCloudSnapshot = null;
+    this._seenCloudCore = false;
     this._hydratingFromCloud = false;
     this._dirty = false;
     this._mutationSeq = 0;
@@ -195,8 +198,15 @@ export class ToyProgressStore extends EventTarget {
   }
 
   _switchAccount(nextUid) {
+    this._accountEpoch++;
+    clearTimeout(this._debounceTimer);
+    this._loadPromise = this._flushPromise = this._debounceTimer = null;
+    this._dirty = false;
+    this._lastFlushAt = this._cooldownUntil = this._consecutiveRateLimits = 0;
+    this._cloudState = { status: 'idle', message: '等待同步新账号', lastSyncedAt: 0 };
     this._uid = nextUid;
     this._lastCloudSnapshot = null;
+    this._seenCloudCore = false;
     this._progress = this._readLocalProgress(nextUid);
     this._syncLevelRewardsInPlace(this._progress);
     this._writeLocalProgress();
@@ -288,33 +298,51 @@ export class ToyProgressStore extends EventTarget {
     return this._initPromise;
   }
 
-  async loadFromCloud() {
+  _sameCloudAccount(epoch) {
+    return epoch === this._accountEpoch && this.identity.state.authenticated && this.identity.uid === this._uid;
+  }
+
+  async loadFromCloud({ fresh = false } = {}) {
     if (!this.identity.isToy) return { status: 'local', progress: this._progress };
-    if (this._loadPromise) return this._loadPromise;
+    const epoch = this._accountEpoch;
+    if (!this._sameCloudAccount(epoch)) return { status: 'unauthorized' };
+    if (this._loadPromise) {
+      if (!fresh) return this._loadPromise;
+      await this._loadPromise.catch(() => {});
+      if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+      if (this._loadPromise) return this._loadPromise;
+    }
     const run = (async () => {
       try {
         const sdk = await this.identity.ensureSdk();
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
         if (!sdk?.getCloudStorage) {
           this._setCloudState('unsupported', '当前容器不支持 Toy 云存档，已启用本地存档');
           return { status: 'unsupported', progress: this._progress };
         }
         this._setCloudState('syncing', '正在同步 Toy 云存档…');
         // Per official Toy SDK docs, calling getCloudStorage() with no args fetches ALL user keys in 1 request.
-        const data = (await sdk.getCloudStorage()) || {};
-        this._lastCloudSnapshot = { ...data };
+        const data = await sdk.getCloudStorage();
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+        validateCloudRead(data, this._uid);
+        if (this._seenCloudCore && !data.cs2_core) throw Error('Missing cloud progress');
+        this._seenCloudCore = Boolean(data.cs2_core);
         const before = this._progress;
         const decoded = decodeToyCloudSnapshot(data, this._uid);
 
         if (decoded.progress) {
+          const ids = new Set([...this._progress.claimedVideoIds, ...decoded.progress.claimedVideoIds]);
+          if (ids.size > 500) throw Error('Claim history exceeds storage budget');
           this._progress = mergeProgress(this._progress, decoded.progress, this._uid);
           const lvGrant = this._syncLevelRewardsInPlace(this._progress);
           if (lvGrant.levelsGranted.length > 0) this._dirty = true;
           this._writeLocalProgress();
         }
 
+        this._lastCloudSnapshot = { ...data };
         if (decoded.loadout) {
           const remoteTs = Number(decoded.loadout.updatedAt) || 0;
-          if (remoteTs >= this._loadoutUpdatedAt) {
+          if (remoteTs > this._loadoutUpdatedAt || this._loadoutUpdatedAt === 0) {
             this._hydratingFromCloud = true;
             try {
               if (decoded.loadout.skins) {
@@ -367,6 +395,8 @@ export class ToyProgressStore extends EventTarget {
         this._emitWindowSync();
         return { status: 'synced', progress: this._progress, settings: decoded.settings || null };
       } catch (error) {
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+        this._lastCloudSnapshot = null;
         if (isToyRateLimitError(error)) {
           this._enterRateLimitBackoff();
           return { status: 'rate-limited', progress: this._progress };
@@ -390,14 +420,17 @@ export class ToyProgressStore extends EventTarget {
   }
 
   /** Batch delta-write sharded progress + loadout + mailbox + settings to Toy Cloud Storage. */
-  async flushCloud({ force = false } = {}) {
+  async flushCloud({ force = false, freshSnapshot = null } = {}) {
     if (!this.identity.isToy) {
       this._dirty = false;
       return { status: 'local' };
     }
-    if (this._flushPromise) {
+    const epoch = this._accountEpoch;
+    if (!this._sameCloudAccount(epoch)) return { status: 'unauthorized' };
+    while (this._flushPromise) {
       const prior = await this._flushPromise;
-      if (!force && !this._dirty) return prior;
+      if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+      if (prior.status === 'rate-limited' || (!force && !this._dirty)) return prior;
       if (this.cooldownRemainingMs > 0) return { status: 'skipped-cooldown', retryAfterMs: this.cooldownRemainingMs };
     }
     if (!force && !this._dirty) return { status: 'skipped-clean' };
@@ -413,7 +446,14 @@ export class ToyProgressStore extends EventTarget {
     const run = (async () => {
       try {
         const sdk = await this.identity.ensureSdk();
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
         if (!sdk?.setCloudStorage) return { status: 'unsupported' };
+        // Never save over unread progress. A claim already fetched its account snapshot.
+        if (!this._lastCloudSnapshot || this._loadPromise || (this._dirty && this._lastCloudSnapshot !== freshSnapshot)) {
+          const read = await this.loadFromCloud();
+          if (read.status !== 'synced') return read;
+          if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+        }
         const ts = this._now();
         if (!this._loadoutUpdatedAt) this._loadoutUpdatedAt = ts;
         const seqBefore = this._mutationSeq;
@@ -422,6 +462,7 @@ export class ToyProgressStore extends EventTarget {
 
         if (Object.keys(toWrite).length > 0) {
           await sdk.setCloudStorage(toWrite);
+          if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
         }
         // Clean up shrunk chunks & migrated legacy v1 keys ONLY after v2 writes succeed!
         if (toDelete.length > 0 && typeof sdk.removeCloudStorage === 'function') {
@@ -432,6 +473,8 @@ export class ToyProgressStore extends EventTarget {
           }
         }
 
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+        this._seenCloudCore = true;
         this._lastCloudSnapshot = { ...nextEntries };
         this._dirty = this._mutationSeq !== seqBefore;
         this._lastFlushAt = ts;
@@ -444,6 +487,8 @@ export class ToyProgressStore extends EventTarget {
         }
         return { status: 'synced', writtenKeys: Object.keys(toWrite).length, deletedKeys: toDelete.length, usage };
       } catch (error) {
+        if (!this._sameCloudAccount(epoch)) return { status: 'account-changed' };
+        this._lastCloudSnapshot = null;
         if (isToyRateLimitError(error)) {
           const retryAfterMs = this._enterRateLimitBackoff();
           return { status: 'rate-limited', retryAfterMs };
@@ -504,27 +549,46 @@ export class ToyProgressStore extends EventTarget {
     return true;
   }
 
-  async claimVideoActivity(task, fetchActivities) {
-    const uid = this.uid;
-    const sameAccount = () => this.identity.state.authenticated && this.identity.uid === uid && uid === this.uid;
+  async claimVideoActivity(task, fetchActivities, options = {}) {
+    const epoch = this._accountEpoch;
+    const claim = () => this._sameCloudAccount(epoch)
+      ? this._claimVideoActivity(task, fetchActivities, options)
+      : '请在 B站 Toy 内登录并授权后领取';
+    // Serialize across tabs of this origin, including the read and write.
+    if (globalThis.navigator?.locks?.request) return navigator.locks.request('cs2-video-claim', claim);
+    return claim();
+  }
+
+  async _claimVideoActivity(task, fetchActivities, { selfConfirmed = false } = {}) {
+    const epoch = this._accountEpoch;
+    const sameAccount = () => this._sameCloudAccount(epoch);
     if (!this.isToy || !sameAccount()) return '请在 B站 Toy 内登录并授权后领取';
     const claimed = () => this.progress.claimedVideoIds.includes(task.bvid);
     if (claimed()) return '已领取';
     if (this.cooldownRemainingMs > 0) return '云存档正在冷却，请稍后重试';
-    const check = await this.identity.checkAuthorTriple({ bvid: task.bvid, allowAuthor: false });
-    if (!check.ok || check.matchedBvid !== task.bvid) return '未能核验指定视频，请确认视频可访问并稍后重试';
-    if (!check.tripled) {
-      const missing = [['liked', '点赞'], ['coined', '投币'], ['favorited', '收藏']]
-        .filter(([key]) => !check[key]).map(([, label]) => label);
-      return '还需完成' + missing.join('、');
+    const mode = task.verification ?? 'toy';
+    if (mode === 'self') {
+      if (selfConfirmed !== true) return '请先自行确认三连';
+    } else {
+      const check = await this.identity.checkAuthorTriple({ bvid: task.bvid, allowAuthor: false });
+      if (!check.ok || check.matchedBvid !== task.bvid) return '未能核验指定视频，请确认视频可访问并稍后重试';
+      if (!check.tripled) {
+        const missing = [['liked', '点赞'], ['coined', '投币'], ['favorited', '收藏']]
+          .filter(([key]) => !check[key]).map(([, label]) => label);
+        return '还需完成' + missing.join('、');
+      }
     }
     if (!sameAccount()) return '账号已切换，请重新验证';
-    const synced = await this.loadFromCloud();
-    if (synced.status !== 'synced') return '云存档读取失败，请稍后再领';
+    if (this._flushPromise) await this._flushPromise;
+    if (!sameAccount()) return '账号已切换，请重新验证';
     const current = (await fetchActivities()).find(item => item.bvid === task.bvid);
-    if (!current || JSON.stringify(current.rewards) !== JSON.stringify(task.rewards)) {
-      return '活动已结束或奖励已更新，请刷新活动';
+    if (!current || (current.verification ?? 'toy') !== mode || JSON.stringify(current.rewards) !== JSON.stringify(task.rewards)) {
+      return '活动已结束或规则已更新，请刷新活动';
     }
+    if (!sameAccount()) return '账号已切换，请重新验证';
+    const synced = await this.loadFromCloud({ fresh: true });
+    const freshSnapshot = this._lastCloudSnapshot;
+    if (synced.status !== 'synced') return '云存档读取失败，请稍后再领';
     if (!sameAccount()) return '账号已切换，请重新验证';
     if (claimed()) return '已领取';
     if (this.progress.claimedVideoIds.length >= 500) return '活动记录已满，请联系作者';
@@ -532,7 +596,8 @@ export class ToyProgressStore extends EventTarget {
       applyRewardsToProgress(p, current.rewards, this._now());
       p.claimedVideoIds.push(task.bvid);
     });
-    const saved = await this.flushCloud({ force: true });
+    const saved = await this.flushCloud({ force: true, freshSnapshot });
+    if (!sameAccount()) return '账号已切换，请重新验证';
     return saved.status === 'synced' ? '活动奖励已领取' : '已在本机领取，请稍后同步存档';
   }
 
@@ -785,7 +850,7 @@ export class ToyProgressStore extends EventTarget {
 
   /** Record a skin/agent/weapon loadout save and schedule a debounced batch cloud sync. */
   noteLoadoutChanged() {
-    this._loadoutUpdatedAt = this._now();
+    this._loadoutUpdatedAt = Math.max(this._now(), (Number(this._loadoutUpdatedAt) || 0) + 1);
     try { this.storage.setItem(LOCAL_LOADOUT_TS_KEY, String(this._loadoutUpdatedAt)); } catch {}
     this._scheduleDebouncedFlush();
     this.dispatchEvent(new Event('change'));
@@ -793,7 +858,7 @@ export class ToyProgressStore extends EventTarget {
 
   /** Record a settings / keybind / mobile touch layout save and schedule a debounced batch cloud sync. */
   noteSettingsChanged() {
-    this._settingsUpdatedAt = this._now();
+    this._settingsUpdatedAt = Math.max(this._now(), (Number(this._settingsUpdatedAt) || 0) + 1);
     this._hydratingFromCloud = true;
     try { this.storage.setItem(LOCAL_SETTINGS_TS_KEY, String(this._settingsUpdatedAt)); } catch {} finally {
       this._hydratingFromCloud = false;

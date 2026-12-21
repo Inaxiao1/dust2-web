@@ -1,0 +1,24 @@
+{
+  "activities": [
+    {
+      "enabled": false,
+      "verification": "self",
+      "bvid": "BV1QvCyzuEfz",
+      "title": "致敬开源作者，三连领好礼",
+      "copy": {
+        "label": "",
+        "lobbyLabel": "视频福利",
+        "description": "",
+        "go": "前往三连 ↗",
+        "claim": "我已三连，领取",
+        "auth": "登录授权",
+        "afterVisit": "完成点赞、投币、收藏后，返回福利中心领取"
+      },
+      "rewards": [
+        { "type": "case", "caseId": "case_pioneer_sport", "quantity": 3 },
+        { "type": "case", "caseId": "case_tactical_spec", "quantity": 3 },
+        { "type": "xp", "amount": 500 }
+      ]
+    }
+  ]
+}

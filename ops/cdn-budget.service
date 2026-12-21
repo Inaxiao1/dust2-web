@@ -1,0 +1,19 @@
+[Unit]
+Description=CS2 Ningbo CDN shared 10 Mbps budget
+After=network.target
+
+[Service]
+ExecStart=/opt/cs2-web/node/bin/node /opt/cs2-cdn-budget/cdn-budget.mjs
+Environment=CDN_BYTES_PER_SECOND=1250000
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+RestartSec=2
+MemoryMax=192M
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

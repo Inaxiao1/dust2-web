@@ -40,3 +40,38 @@ test('lobby preview uses catalog artwork without changing the reward grant', t =
   assert.equal(promo.preview, 'assets/cases/case_pioneer_sport.webp');
   assert.deepEqual(normalizeVideoActivity(promo).rewards, normalizeVideoActivity({...task, rewards}).rewards);
 });
+
+test('self-confirmed original author activity requires explicit client support and enablement', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs2-self-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir, 'activities.json');
+  const draft = new URL('../ops/video-activities.original-author.draft.json', import.meta.url);
+  assert.deepEqual(readVideoActivities(draft, 100, true, true), []);
+  const [raw] = JSON.parse(fs.readFileSync(draft, 'utf8')).activities;
+  assert.equal(normalizeVideoActivity({...raw, verification:'typo'}), null);
+  fs.writeFileSync(file, JSON.stringify({activities:[task, {...raw, enabled:true}]}));
+  assert.deepEqual(readVideoActivities(file, 100, true).map(t => t.bvid), [task.bvid]);
+  const tasks = readVideoActivities(file, 100, false, true);
+  assert.deepEqual(tasks.map(t => t.verification), ['toy', 'self']);
+  assert.equal(tasks[1].bvid, 'BV1QvCyzuEfz');
+});
+
+test('activity copy can change independently without changing eligibility or rewards', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs2-copy-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir, 'activities.json');
+  const self = {...task, verification:'self'};
+  const copy = {label:'', lobbyLabel:'视频福利', description:'', go:'打开视频', claim:'我已三连，领取', auth:'登录授权', afterVisit:''};
+  const read = fields => {
+    fs.writeFileSync(file, JSON.stringify({activities:[{...self, copy:fields}]}));
+    assert.deepEqual(readVideoActivities(file), []);
+    return readVideoActivities(file, 100, false, true)[0];
+  };
+  assert.deepEqual(read(copy).copy, copy);
+  const updated = read({...copy, description:' 新福利 ', go:'', claim:5, label:'过长'.repeat(10), verification:'toy'});
+  assert.deepEqual(updated.copy, {lobbyLabel:'视频福利', description:'新福利', auth:'登录授权', afterVisit:''});
+  assert.equal(updated.verification, 'self');
+  assert.deepEqual(updated.rewards, normalizeVideoActivity(self).rewards);
+  assert.deepEqual(normalizeVideoActivity(updated).copy, updated.copy);
+  assert.deepEqual(normalizeVideoActivity(task).copy, {});
+});

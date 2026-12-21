@@ -326,3 +326,50 @@ test('report-store resolves private UID/IP server-side, blocks self/duplicate/sp
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('report association keeps same-nickname identities and session evidence separate', () => {
+  const store = createReportStore({ persist: false });
+  const now = Date.now();
+  store.indexTelemetryEvent({ k: 'enc', r: 'AB12CD', pid: 'p1', uid: 'old-uid', nm: '同名' }, now);
+  store.indexTelemetryEvent({ k: 'sess', r: 'AB12CD', pid: 'p1', uid: 'old-uid', nm: '同名', cmb: { k: 12, d: 2, hs: 10 } }, now);
+  store.indexTelemetryEvent({ k: 'enc', r: 'AB12CD', pid: 'p2', uid: 'new-uid', nm: '同名' }, now);
+  function submit(playerId) {
+    return store.submitReport({ reporterUid: 'reporter-' + playerId, targetPlayerId: playerId, targetName: '同名',
+      room: 'AB12CD', reasons: ['aimbot'], now });
+  }
+  assert.equal(submit('p1').resolved, true);
+  assert.equal(submit('p2').resolved, true);
+  assert.equal(submit('unseen').resolved, false);
+  const reports = store.forModeration(now);
+  assert.equal(reports[0].uid, 'old-uid');
+  assert.equal(reports[0].serverStats.headshots, 10);
+  assert.equal(reports[1].uid, 'new-uid');
+  assert.equal(reports[1].serverStats, null);
+  assert.equal(reports[2].uid, '');
+});
+
+test('production sess/ac events without pid enrich byRoomPid by uid without leaking across same-nickname players', () => {
+  const store = createReportStore({ persist: false });
+  const now = Date.now();
+  store.indexTelemetryEvent({ k: 'enc', r: 'RM01', pid: 'p1', uid: 'uid-alpha', nm: '重名', biph: '11111111111111111111' }, now);
+  store.indexTelemetryEvent({ k: 'enc', r: 'RM01', pid: 'p2', uid: 'uid-beta', nm: '重名', biph: '22222222222222222222' }, now + 10);
+  // Real production sess/ac events omit pid and only include r + uid + nm.
+  store.indexTelemetryEvent({ k: 'sess', r: 'RM01', uid: 'uid-alpha', nm: '重名', cmb: { k: 18, d: 2, hs: 15 } }, now + 20);
+  store.indexTelemetryEvent({ k: 'ac', r: 'RM01', uid: 'uid-alpha', nm: '重名', rule: 'PSILENT_VSPIKE', sev: 2 }, now + 30);
+
+  const rAlpha = store.submitReport({
+    reporterUid: 'rep-1', targetPlayerId: 'p1', targetName: '重名', room: 'RM01', reasons: ['aimbot'], now: now + 40,
+  });
+  const rBeta = store.submitReport({
+    reporterUid: 'rep-2', targetPlayerId: 'p2', targetName: '重名', room: 'RM01', reasons: ['aimbot'], now: now + 41,
+  });
+  assert.equal(rAlpha.ok, true);
+  assert.equal(rBeta.ok, true);
+  const reports = store.forModeration(now + 50);
+  const alphaReport = reports.find((r) => r.uid === 'uid-alpha');
+  const betaReport = reports.find((r) => r.uid === 'uid-beta');
+  assert.equal(alphaReport.serverStats?.headshots, 15);
+  assert.deepEqual(alphaReport.rules, ['PSILENT_VSPIKE']);
+  assert.equal(betaReport.serverStats, null);
+  assert.deepEqual(betaReport.rules, []);
+});

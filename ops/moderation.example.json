@@ -1,0 +1,12 @@
+{
+  "port": 8092,
+  "publicOrigin": "http://127.0.0.1:8092",
+  "database": ".runtime/moderation.sqlite",
+  "staff": [],
+  "nodes": [
+    { "id": "xiangyang32", "label": "襄阳", "origin": "http://127.0.0.1:13240" },
+    { "id": "wenzhou", "label": "温州", "origin": "http://127.0.0.1:13241" },
+    { "id": "guangzhou", "label": "广州", "origin": "http://127.0.0.1:13242" },
+    { "id": "kunming", "label": "昆明", "origin": "http://127.0.0.1:13243" }
+  ]
+}

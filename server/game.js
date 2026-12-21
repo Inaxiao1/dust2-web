@@ -535,7 +535,7 @@ export class GameRoom {
   shotTargets(viewTime,receivedAt,player=null){
     const current=[...this.players.values()];if(!Number.isFinite(viewTime))return {players:current,rewindMs:0};
     const maxRewindMs=this.antiCheat&&player&&!player.bot
-      ? this.antiCheat.maxAllowedRewindMsFor(player.id,player.serverRttMs,MAX_REWIND_MS,INTERPOLATION_DELAY_MS)
+      ? this.antiCheat.maxAllowedRewindMsFor(player.id,player.serverRttMs,MAX_REWIND_MS,INTERPOLATION_DELAY_MS,this.clock())
       : MAX_REWIND_MS;
     if(this.antiCheat&&player&&!player.bot)this.antiCheat.observeViewTime(player.id,{viewTime,receivedAt,maxAllowedRewindMs:maxRewindMs},receivedAt);
     const time=clamp(viewTime,receivedAt-maxRewindMs,receivedAt),past=new Map(this.poseHistory.sample(time).map(p=>[p.id,p]));

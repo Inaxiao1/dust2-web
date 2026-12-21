@@ -6,7 +6,7 @@ import { skinPreviewURL } from './skin-preview.js';
 import { imageAssetURL } from './image-asset-url.js';
 
 async function fetchCatalog(history = false) {
-  const { response } = await fetchGameApi('/perf/activities.json' + (history ? '?history=1' : ''), { cache: 'no-store' });
+  const { response } = await fetchGameApi('/perf/activities.json?self=1' + (history ? '&history=1' : ''), { cache: 'no-store' });
   if (response.status === 404) throw Error('当前入口暂未开放视频活动');
   if (!response.ok) throw Error('活动暂时无法加载，请稍后刷新');
   const data = await response.json();
@@ -40,6 +40,21 @@ export function mountVideoActivities(menu) {
   const body = root.querySelector('.prog-body');
   let filter = 'home';
   let tasks = [];
+  // Only self-confirmed tasks require a visit before showing the claim button.
+  const visits = new Set();
+  function visitKey(bvid) {
+    return 'cs2.reward.visit.' + JSON.stringify([store.uid, 'video:' + bvid]);
+  }
+  function hasVisited(bvid) {
+    const key = visitKey(bvid);
+    if (visits.has(key)) return true;
+    try { return sessionStorage.getItem(key) === '1'; } catch { return false; }
+  }
+  function rememberVisit(bvid) {
+    const key = visitKey(bvid);
+    visits.add(key);
+    try { sessionStorage.setItem(key, '1'); } catch {}
+  }
   let history = [];
   let swipeStart;
   function navigate(value) {
@@ -203,14 +218,14 @@ export function mountVideoActivities(menu) {
       card.className = 'video-task' + (hero ? ' featured' : '') + (claimed ? ' claimed' : '');
       card.innerHTML = `
         <div class="video-copy">
-          <div class="video-category"><span>视频三连</span><time></time></div>
+          <div class="video-category"><span></span><time></time></div>
           <h3></h3>
           <div class="video-rewards"></div>
           <small></small>
         </div>
         <div class="video-actions">
-          <button type="button" class="prog-btn-gold">前往三连 ↗</button>
-          <button type="button" class="prog-btn-subtle">验证并领取</button>
+          <button type="button" class="prog-btn-gold"></button>
+          <button type="button" class="prog-btn-subtle"></button>
         </div>`;
       card.querySelector('h3').textContent = task.title;
       if (!ended && !claimed && !seen.has(task.bvid)) card.querySelector('.video-category').classList.add('unread');
@@ -220,7 +235,15 @@ export function mountVideoActivities(menu) {
         time.dateTime = date.toISOString();
         time.textContent = date.toLocaleString('zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) + ' 截止';
       }
-      card.querySelector('small').textContent = feedback.get(task.bvid) || '';
+      const self = task.verification === 'self';
+      const copy = task.copy;
+      const label = copy.label ?? (self ? '' : '视频三连');
+      const badge = card.querySelector('.video-category span');
+      if (label) badge.textContent = label;
+      else badge.remove();
+      if (!task.expiresAt) card.querySelector('time').remove();
+      card.querySelector('small').textContent = feedback.get(task.bvid) ||
+        (!ended && !claimed ? copy.description : '') || '';
       const rewards = task.rewards.map(grant => describeRewardGrant(grant, { skinPreview: skinPreviewURL, assetUrl: imageAssetURL }));
       const art = rewards.find(r => r.type === 'skin') || rewards.find(r => r.previewImage);
       if (hero) {
@@ -251,21 +274,39 @@ export function mountVideoActivities(menu) {
         card.querySelector('.video-rewards').append(item);
       }
       const [go, claim] = card.querySelectorAll('button');
+      go.textContent = copy.go ?? '前往三连 ↗';
+      claim.textContent = copy.claim ?? (self ? '我已三连，领取' : '验证并领取');
       go.hidden = ended || claimed;
       go.disabled = menu.busy;
       go.onclick = () => menu.runAction(async () => {
+        const uid = store.uid;
         const opened = await store.identity.openAuthorVideo(task.bvid);
-        return opened ? '完成点赞、投币、收藏后，返回福利中心领取' : '请在 B站打开视频 ' + task.bvid;
+        if (self && opened && uid === store.uid) rememberVisit(task.bvid);
+        return opened ? (copy.afterVisit ?? '完成点赞、投币、收藏后，返回福利中心领取') : '请在 B站打开视频 ' + task.bvid;
       });
+      if (self && !ended && !claimed) {
+        claim.hidden = !hasVisited(task.bvid);
+        if (!claim.hidden) {
+          go.className = 'prog-btn-subtle';
+          claim.className = 'prog-btn-gold';
+        }
+      }
       const needsAuth = store.isToy && !store.identity.state.authenticated;
-      claim.disabled = ended || claimed || menu.busy;
+      claim.disabled = ended || claimed || claim.hidden || menu.busy;
       if (claimed) claim.textContent = '已领取';
       else if (ended) claim.textContent = '已结束';
-      else if (needsAuth) claim.textContent = '授权并验证';
+      else if (needsAuth) claim.textContent = copy.auth ?? (self ? '登录授权' : '授权并验证');
       claim.onclick = () => menu.runAction(async () => {
-        if (needsAuth) await store.identity.authorize();
+        if (needsAuth) {
+          await store.identity.authorize();
+          if (self) {
+            if (!store.identity.state.authenticated) return '请先登录并授权';
+            rememberVisit(task.bvid);
+            return '授权完成，请点击领取按钮';
+          }
+        }
         const uid = store.uid;
-        const message = await store.claimVideoActivity(task, fetchVideoActivities);
+        const message = await store.claimVideoActivity(task, fetchVideoActivities, { selfConfirmed: self });
         if (store.uid === uid) feedback.set(task.bvid, message);
         return message;
       });

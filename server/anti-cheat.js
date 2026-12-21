@@ -18,6 +18,9 @@ const AIM_RING_LIMIT = 28; // ~930ms at 30 Hz
 const PENDING_SHOT_LIMIT = 6;
 const RULE_COOLDOWN_MS = 12000;
 const RISK_DECAY_PER_MIN = 2.5;
+const EVIDENCE_WINDOW_MS = 120_000;
+// These signatures already require a sequence of matching inputs or confirmed hits.
+const repeatableSignatures = new Set(['MOVE_COMPENSATION_CHEAT', 'PSILENT_VSPIKE']);
 const KD_HS_BAN_MIN_HUMAN_KILLS = 30;
 const KD_HS_BAN_MIN_KD = 15;
 const KD_HS_BAN_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -181,28 +184,43 @@ export function createAntiCheat({
     return changed;
   }
 
-  function decayRisk(s, now) {
-    if (s.risk <= 0) {
-      s.riskUpdatedAt = now;
-      return;
+  function refreshEvidence(s, now) {
+    const cutoff = now - EVIDENCE_WINDOW_MS;
+    if (s.evidence.length && s.evidence[0].at <= cutoff) {
+      s.evidence = s.evidence.filter((entry) => entry.at > cutoff);
+      s.highRules.clear();
+      s.deterministicHits = 0;
+      s.risk = 0;
+      for (const entry of s.evidence) {
+        s.highRules.add(entry.rule);
+        if (entry.deterministic) s.deterministicHits++;
+        decayRisk(s, entry.at);
+        s.risk = Math.min(300, s.risk + entry.points);
+      }
     }
-    const elapsedMin = Math.max(0, (now - s.riskUpdatedAt) / 60000);
-    if (elapsedMin > 0) {
-      s.risk = Math.max(0, s.risk - elapsedMin * RISK_DECAY_PER_MIN);
-      s.riskUpdatedAt = now;
-    }
+    decayRisk(s, now);
   }
 
-  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false, cooldownMs = RULE_COOLDOWN_MS, forceBan = false, banDurationMs: strikeBanMs = null } = {}) {
+  function decayRisk(s, now) {
+    const elapsedMin = Math.max(0, now - s.riskUpdatedAt) / 60000;
+    s.risk = Math.max(0, s.risk - elapsedMin * RISK_DECAY_PER_MIN);
+    s.riskUpdatedAt = now;
+  }
+
+  function addStrike(s, rule, points, sev, detail, now = Date.now(), { deterministic = false, bypassCooldown = false, cooldownMs = RULE_COOLDOWN_MS } = {}) {
     if (enforceMode === 'off') return false;
-    decayRisk(s, now);
-    const lastAt = s.ruleCooldowns[rule] || 0;
+    refreshEvidence(s, now);
+    const lastAt = s.ruleCooldowns[rule] ?? -Infinity;
     if (!bypassCooldown && now - lastAt < cooldownMs) return false;
     s.ruleCooldowns[rule] = now;
     s.ruleHits[rule] = (s.ruleHits[rule] || 0) + 1;
-    s.risk = Math.min(300, s.risk + points);
-    if (deterministic) s.deterministicHits++;
-    if (sev >= 2) s.highRules.add(rule);
+    const eligible = sev >= 2 && !rule.startsWith('CLIENT_');
+    if (eligible) {
+      s.evidence.push({ at: now, rule, points, deterministic });
+      s.risk = Math.min(300, s.risk + points);
+      if (deterministic) s.deterministicHits++;
+      s.highRules.add(rule);
+    }
 
     counters.strikes++;
     counters.byRule[rule] = (counters.byRule[rule] || 0) + 1;
@@ -221,29 +239,35 @@ export function createAntiCheat({
       val: { ...detail, risk: Math.round(s.risk) },
     });
 
-    maybeEnforce(s, rule, now, { forceBan, durationMs: strikeBanMs });
+    if (eligible) maybeEnforce(s, rule, now);
     return true;
   }
 
-  function maybeEnforce(s, triggerRule, now, { forceBan = false, durationMs = null } = {}) {
+  function maybeEnforce(s, triggerRule, now) {
     if (s.kicked || enforceMode === 'shadow' || enforceMode === 'off') return;
     const kickThreshold = enforceMode === 'strict' ? 75 : 100;
-    const strongEvidence = s.deterministicHits >= 2 || (s.highRules.size >= 2 && s.risk >= kickThreshold);
-    const strictEvidence = enforceMode === 'strict' && s.risk >= kickThreshold && (s.deterministicHits >= 1 || s.highRules.size >= 2);
-    if (!forceBan && !strongEvidence && !strictEvidence) return;
+    const strongRules = new Set(s.evidence.filter((entry) => entry.deterministic).map((entry) => entry.rule));
+    const repeatedSignature = repeatableSignatures.has(triggerRule)
+      && s.evidence.filter((entry) => entry.deterministic && entry.rule === triggerRule).length >= 2;
+    const corroborated = strongRules.size >= 2
+      || (strongRules.size >= 1 && s.highRules.size >= 2 && s.risk >= kickThreshold);
+    if (!repeatedSignature && !corroborated) return;
+    const durationMs = s.highRules.has('KD_HS_EXTREME') ? KD_HS_BAN_MS : null;
 
     s.kicked = true;
     counters.kicks++;
+    const hasValidUid = Boolean(typeof s.uid === 'string' && s.uid.trim() && s.uid.trim().toLowerCase() !== 'anon');
     const banRes = issueTempBan({
       uid: s.uid,
       ipHash: s.banIpHash || s.ipHash,
       reason: triggerRule,
+      banIp: !hasValidUid,
       durationMs,
       nm: s.name,
       now,
     });
     const activeRec = banRes?.uidRecord || banRes?.ipRecord;
-    const remainingSec = activeRec ? Math.max(60, Math.ceil((activeRec.until - now) / 1000)) : Math.ceil(banStore.baseBanMs / 1000);
+    const remainingSec = activeRec ? Math.max(60, Math.ceil((activeRec.until - now) / 1000)) : 0;
     emitEvent?.({
       t: Math.floor(now / 1000),
       k: 'ac',
@@ -260,7 +284,7 @@ export function createAntiCheat({
         risk: Math.round(s.risk),
         det: s.deterministicHits,
         rules: [...s.highRules],
-        banDays: Math.round((remainingSec / 86400) * 10) / 10,
+        banDays: activeRec ? Math.round((remainingSec / 86400) * 10) / 10 : 0,
         ipBanned: Boolean(banRes?.ipRecord),
       },
     });
@@ -268,7 +292,9 @@ export function createAntiCheat({
       s.onKick?.({
         reason: triggerRule,
         risk: Math.round(s.risk),
-        message: `检测到异常作弊行为，当前账号已断开并封禁（${formatBanRemaining(remainingSec)}）。`,
+        message: activeRec
+          ? `检测到异常作弊行为，当前账号已断开并封禁（${formatBanRemaining(remainingSec)}）。`
+          : '检测到异常作弊行为，已断开当前连接。',
       });
     } catch {}
   }
@@ -290,6 +316,7 @@ export function createAntiCheat({
       riskUpdatedAt: now,
       deterministicHits: 0,
       highRules: new Set(),
+      evidence: [],
       ruleHits: Object.create(null),
       ruleCooldowns: Object.create(null),
       // Hot-path sliding windows
@@ -568,8 +595,8 @@ export function createAntiCheat({
     // 1. Check top-level shot aim vs bundled movement command aim (catches unsynced silent aim).
     //    - Lone 14..27.9 deg between-rAF flick is tolerated (never false-rejects revolver altFire).
     //    - Repeated (>= 2 in 6s) >= 14 deg OR single >= 28 deg neutralizes the shot.
-    //    - Single >= 35 deg is physically impossible in one 16-33ms frame -> deterministic strike
-    //      (2 occurrences anywhere in a session -> instant kick + 7-day cluster ban).
+    //    - Large deviations contribute evidence within the rolling window.
+    //      Desync alone blocks the shot and opens a review case.
     if (input.moves?.length) {
       const lastMove = input.moves[input.moves.length - 1];
       const desyncDeg = angleDeltaDeg(input.yaw, input.pitch, lastMove.yaw, lastMove.pitch);
@@ -682,8 +709,8 @@ export function createAntiCheat({
           if (victimIsHuman) {
             s.humanKills++;
             if (ev.headshot) s.humanHeadshots++;
-            // Auto-ban extreme rage/visible aimbot stats against REAL HUMANS ONLY (bot kills excluded):
-            // humanKills / max(1, deaths) > 15 (>= 30 human kills) AND humanHeadshots / humanKills > 90% -> 30-day ban.
+            // Extreme statistics open a case. Automatic bans also require corroboration.
+            // humanKills / max(1, deaths) > 15 (>= 30 human kills) AND humanHeadshots / humanKills > 90%.
             if (!s.kicked && s.humanKills >= KD_HS_BAN_MIN_HUMAN_KILLS) {
               const denom = Math.max(1, s.deaths);
               if (s.humanKills > KD_HS_BAN_MIN_KD * denom && s.humanHeadshots * 10 > s.humanKills * 9) {
@@ -695,12 +722,7 @@ export function createAntiCheat({
                   kd: Number((s.humanKills / denom).toFixed(2)),
                   hsPct: Math.round((s.humanHeadshots / s.humanKills) * 100),
                   wpn: ev.weapon,
-                }, now, {
-                  deterministic: true,
-                  bypassCooldown: enforceMode !== 'shadow',
-                  forceBan: true,
-                  banDurationMs: KD_HS_BAN_MS,
-                });
+                }, now, { cooldownMs: EVIDENCE_WINDOW_MS });
                 if (s.kicked) continue;
               }
             }
@@ -740,8 +762,9 @@ export function createAntiCheat({
     }
   }
 
-  function maxAllowedRewindMsFor(playerId, serverRttMs, baseMaxRewindMs = 200, interpolationMs = 80) {
+  function maxAllowedRewindMsFor(playerId, serverRttMs, baseMaxRewindMs = 200, interpolationMs = 80, now = Date.now()) {
     const s = sessions.get(playerId);
+    if (s?.evidence.length) refreshEvidence(s, now);
     const tightened = s && s.risk >= 50 && enforceMode !== 'shadow' && enforceMode !== 'off';
     if (!Number.isFinite(serverRttMs) || serverRttMs <= 0) {
       return tightened ? Math.min(baseMaxRewindMs, 115) : baseMaxRewindMs;

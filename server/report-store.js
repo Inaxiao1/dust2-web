@@ -27,6 +27,7 @@ const ENCOUNTER_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ENCOUNTERS = 4000;
 const DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
+const CHEAT_REPORT_REASONS = new Set(['aimbot', 'wallhack', 'silent_aim', 'speed_hack']);
 const MAX_REPORTS_PER_WINDOW = 6;
 
 function cleanUid(raw) {
@@ -68,6 +69,23 @@ function sanitizeStats(raw) {
     kd: deaths > 0 ? Math.round((kills / deaths) * 10) / 10 : kills,
     hsPct: kills > 0 ? Math.round((headshots / kills) * 100) : 0,
   };
+}
+
+export function reportsForModeration(reports, now = Date.now()) {
+  return reports.filter((r) => r?.status === 'open' && Number(r.createdAt) >= now - REPORT_RETENTION_MS
+    && r.reasons?.some((reason) => CHEAT_REPORT_REASONS.has(reason))).map((r) => ({
+      id: r.id,
+      at: r.createdAt,
+      room: r.room,
+      map: r.mapId,
+      reasons: r.reasons || [],
+      note: r.note || '',
+      uid: r.target?.uid || '',
+      name: r.target?.name || '',
+      clientStats: r.target?.clientStats || null,
+      serverStats: r.target?.serverStats || null,
+      rules: r.target?.acRules || [],
+    }));
 }
 
 export function createReportStore({
@@ -196,7 +214,20 @@ export function createReportStore({
 
     const pidKey = pid ? `${r}|${pid}` : '';
     const nameKey = nm ? `${r}|${nm.toLowerCase()}` : '';
-    const existing = (pidKey && byRoomPid.get(pidKey)) || (nameKey && byRoomName.get(nameKey)) || null;
+    const byPid = pidKey ? byRoomPid.get(pidKey) : null;
+    const byName = nameKey ? byRoomName.get(nameKey) : null;
+    const sameNamePlayer = byName
+      && (!pid || !byName.playerId || pid === byName.playerId)
+      && (!u || !byName.uid || u === byName.uid);
+    let matchedByUid = null;
+    if (!byPid && !sameNamePlayer && u) {
+      for (const entry of byRoomPid.values()) {
+        if (entry.room === r && entry.uid === u && (!matchedByUid || entry.seenAt > matchedByUid.seenAt)) {
+          matchedByUid = entry;
+        }
+      }
+    }
+    const existing = byPid || (sameNamePlayer ? byName : matchedByUid);
     const acRules = new Set(Array.isArray(existing?.acRules) ? existing.acRules : []);
     if (acRule) acRules.add(String(acRule).slice(0, 48));
 
@@ -209,16 +240,17 @@ export function createReportStore({
       name: nm || existing?.name || '',
       mapId: mapId ? cleanMapId(mapId) : (existing?.mapId || 'de_dust2'),
       mode: mode === 'deathmatch' ? 'deathmatch' : (mode === 'defuse' ? 'defuse' : (existing?.mode || 'defuse')),
-      kills: Number.isFinite(Number(kills)) ? Math.max(Number(kills), existing?.kills || 0) : (existing?.kills ?? null),
-      deaths: Number.isFinite(Number(deaths)) ? Math.max(Number(deaths), existing?.deaths || 0) : (existing?.deaths ?? null),
-      headshots: Number.isFinite(Number(headshots)) ? Math.max(Number(headshots), existing?.headshots || 0) : (existing?.headshots ?? null),
+      kills: kills != null && Number.isFinite(Number(kills)) ? Math.max(Number(kills), existing?.kills || 0) : (existing?.kills ?? null),
+      deaths: deaths != null && Number.isFinite(Number(deaths)) ? Math.max(Number(deaths), existing?.deaths || 0) : (existing?.deaths ?? null),
+      headshots: headshots != null && Number.isFinite(Number(headshots)) ? Math.max(Number(headshots), existing?.headshots || 0) : (existing?.headshots ?? null),
       acRules: [...acRules].slice(0, 12),
       seenAt: now,
     };
 
-    if (pidKey) {
-      byRoomPid.delete(pidKey);
-      byRoomPid.set(pidKey, rec);
+    const resolvedPidKey = rec.playerId ? `${r}|${rec.playerId}` : '';
+    if (resolvedPidKey) {
+      byRoomPid.delete(resolvedPidKey);
+      byRoomPid.set(resolvedPidKey, rec);
     }
     if (nameKey) {
       byRoomName.delete(nameKey);
@@ -253,9 +285,9 @@ export function createReportStore({
         name: ev.nm,
         mapId: ev.m,
         mode: ev.md,
-        kills: ev.kills,
-        deaths: ev.deaths,
-        headshots: ev.hs,
+        kills: ev.cmb?.k ?? ev.kills,
+        deaths: ev.cmb?.d ?? ev.deaths,
+        headshots: ev.cmb?.hs ?? ev.hs,
         now,
       });
     } else if (ev.k === 'ac') {
@@ -286,7 +318,7 @@ export function createReportStore({
     const nm = cleanText(String(name || ''), 24);
     if (nm) {
       const byNm = byRoomName.get(`${r}|${nm.toLowerCase()}`);
-      if (byNm) return byNm;
+      if (byNm && (!pid || !byNm.playerId || byNm.playerId === pid)) return byNm;
     }
     return null;
   }
@@ -563,6 +595,11 @@ export function createReportStore({
     };
   }
 
+  function forModeration(now = Date.now()) {
+    pruneReports(now);
+    return reportsForModeration(reports, now);
+  }
+
   if (canPersist) loadFromDisk();
 
   return {
@@ -571,6 +608,7 @@ export function createReportStore({
     submitReport,
     resolveReports,
     inspect,
+    forModeration,
     persistNow,
     close: () => {
       if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; persistNow(); }

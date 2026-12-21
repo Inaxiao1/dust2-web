@@ -12,6 +12,7 @@
 | 排查跨设备同步或邮件领取问题 | [玩家存档与邮箱](handbook/STORAGE-AND-MAIL.md) |
 | 新增视频活动、校验三连、下架回滚 | [视频三连活动运维](handbook/VIDEO-ACTIVITIES.md) |
 | 调整集群配置、切换版本或回滚 | [运维说明](handbook/OPERATIONS.md) |
+| 处理外挂举报、复核自动检测或管理封禁 | [反作弊审核后台](handbook/MODERATION.md) |
 | 了解历史技术决策与故障原因 | [演进与复盘](handbook/HISTORY.md) |
 | 查阅素材授权和来源 | [MIT 许可证](../LICENSE.md) · [第三方声明](../THIRD-PARTY-NOTICES.md) · [素材说明](ASSETS.md) |
 
@@ -49,3 +50,4 @@
 | 旧客户端与部署 | [双图地图池](PUBLIC-MAP-POOL.md) · [Android](ANDROID.md) · [Windows 便携版](PORTABLE.md) · [上游单机部署](../deploy/NEW_SERVER.md) |
 | 截图与稳定性 | [实机截图](SHOWCASE.md) · [稳定性验收](STABILITY.md) · [截图清单](screenshots/manifest.json) |
 | 专项验证 | [联机 1.1](validation/online-v1.1.0.md) · [联机 1.2](validation/online-v1.2.0.md) · [地图池](validation/public-map-pool.md) · [队友情报](validation/team-intel-rotation.md) · [全部验证文件](validation/) |
+| 排查记录 | [内存占用排查记录（2026-12-19）](handbook/MEMORY-2026-12-19.md) |
