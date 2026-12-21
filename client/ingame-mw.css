@@ -417,3 +417,74 @@ body:not(.touch-device) #hud .room-label b {
   border-radius: 2px;
   color: var(--ig-ink) !important;
 }
+/* Keep ALL mobile overlays & modal cards cleanly inside safe-area + Toy capsule bounds */
+.touch-device .overlay {
+  box-sizing: border-box;
+  padding: max(6px, var(--safe-top, env(safe-area-inset-top, 0px)))
+    max(8px, var(--safe-right, env(safe-area-inset-right, 0px)))
+    max(6px, var(--safe-bottom, env(safe-area-inset-bottom, 0px)))
+    max(8px, var(--safe-left, env(safe-area-inset-left, 0px))) !important;
+}
+.touch-device.toy-host .overlay {
+  padding-top: max(var(--combat-top, 52px), var(--safe-top, env(safe-area-inset-top, 0px))) !important;
+}
+.touch-device .overlay > section,
+.touch-device #scoreboard .scoreboard-card,
+.touch-device #buy-menu .equipment-card,
+.touch-device #room-menu .room-card,
+.touch-device #settings-menu .config-card,
+.touch-device #pause-menu .pause-card,
+.touch-device #pause-menu[data-entry="paused"] .pause-card[data-tabbed="1"],
+.touch-device #pause-menu[data-entry="first"] .pause-card[data-tabbed="1"] {
+  max-width: 100% !important;
+  max-height: 100% !important;
+  margin: 0 auto !important;
+}
+.touch-device #pause-menu[data-entry="paused"] .pause-card[data-tabbed="1"] {
+  width: min(880px, 100%) !important;
+  height: 100% !important;
+}
+.touch-device #pause-menu[data-entry="first"] .pause-card[data-tabbed="1"] {
+  width: min(460px, 100%) !important;
+  height: auto !important;
+}
+.touch-device #settings-menu .config-card {
+  width: min(760px, 100%) !important;
+  height: 100% !important;
+}
+.touch-device #buy-menu .equipment-card,
+.touch-device #room-menu .room-card {
+  width: 100% !important;
+}
+/* Prevent scrolled buy-menu content (e.g. team supply bar) from peeking above sticky header */
+.touch-device #buy-menu .equipment-card {
+  padding: 0 14px 12px !important;
+}
+.touch-device #buy-menu .equipment-card > header {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 4 !important;
+  margin: 0 -14px 6px !important;
+  padding: 10px 14px 8px !important;
+  background: var(--ig-bg, #12151a) !important;
+}
+.touch-device #buy-menu .shop-team-help > small {
+  display: none;
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  .touch-device #pause-menu[data-entry="paused"] .pause-head {
+    padding: 10px 14px;
+  }
+  .touch-device #pause-menu[data-entry="paused"] #pause-title {
+    font-size: 18px;
+  }
+  .touch-device #pause-menu[data-entry="paused"] #resume-button {
+    min-height: 34px;
+    min-width: 124px;
+    padding: 0 14px !important;
+    font-size: 12.5px !important;
+  }
+  .touch-device #pause-menu .pause-footer {
+    padding: 8px 14px;
+  }
+}

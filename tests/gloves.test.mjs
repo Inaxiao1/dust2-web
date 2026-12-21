@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { BufferAttribute, BufferGeometry, MeshStandardMaterial, Scene, SkinnedMesh, Vector2, Vector3, Vector4 } from 'three';
+import { loadGlove, prepareGloveGeometry } from '../client/glove-assets.js';
 import {
   DEFAULT_GLOVE_ID,
   GLOVES,
@@ -169,6 +172,69 @@ test('standalone 3D glove GLBs align forearm twist IBMs cleanly to hand IBMs on 
   assert.match(loaderSrc, /tex\.wrapT\s*=\s*THREE\.RepeatWrapping/);
 });
 
+test('loaded glove lighting follows the surface and mirrored UVs on both hands', async (t) => {
+  const { document, self, createImageBitmap, fetch } = globalThis;
+  t.after(() => Object.assign(globalThis, { document, self, createImageBitmap, fetch }));
+  globalThis.document = { baseURI: 'http://localhost/' };
+  globalThis.self = globalThis;
+  globalThis.createImageBitmap = async () => ({ width: 512, height: 512 });
+  globalThis.fetch = async (url, options) => {
+    const { protocol, pathname } = new URL(url);
+    if (protocol === 'blob:') return fetch(url, options);
+    if (pathname === '/download-config.json') return new Response(null, { status: 404 });
+    return new Response(fs.readFileSync(path.join(PUBLIC, pathname)));
+  };
+
+  const models = new Map();
+  for (const glove of GLOVES) {
+    if (GLOVE_MODELS[glove.modelType].builtin) continue;
+    const { model } = await loadGlove(glove.id);
+    if (models.has(glove.modelType)) {
+      assert.equal(model, models.get(glove.modelType), 'switching finish should reuse the fitted model');
+      continue;
+    }
+    models.set(glove.modelType, model);
+    let parts = 0;
+    model.scene.traverse(({ isSkinnedMesh, geometry, material }) => {
+      if (!isSkinnedMesh) return;
+      parts++;
+      const { position, normal, tangent, uv, skinWeight } = geometry.attributes;
+      const weights = new Vector4();
+      for (const vertex of new Set(geometry.index.array)) {
+        weights.fromBufferAttribute(skinWeight, vertex);
+        const { x, y, z, w } = weights;
+        assert.ok(Math.min(x, y, z, w) >= 0 && Math.abs(x + y + z + w - 1) < 1e-5,
+          material.name + ' invalid skin weights at vertex ' + vertex);
+      }
+      const point = i => new Vector3().fromBufferAttribute(position, i);
+      const tex = i => new Vector2().fromBufferAttribute(uv, i);
+      // Weight by surface area, so tiny seam triangles don't dominate the score.
+      let area = 0, facing = 0, alongU = 0, handedness = 0;
+      for (let i = 0; i < geometry.index.count; i += 3) {
+        const tri = geometry.index.array.subarray(i, i + 3);
+        const [a, b, c] = tri;
+        const ab = point(b).sub(point(a)), ac = point(c).sub(point(a));
+        const face = ab.clone().cross(ac), weight = face.length();
+        const duv1 = tex(b).sub(tex(a)), duv2 = tex(c).sub(tex(a));
+        const sign = Math.sign(duv1.cross(duv2));
+        if (!sign) continue;
+        const u = ab.multiplyScalar(duv2.y).addScaledVector(ac, -duv1.y).normalize().multiplyScalar(sign);
+        for (const vertex of tri) {
+          area += weight;
+          facing += new Vector3().fromBufferAttribute(normal, vertex).dot(face);
+          alongU += new Vector3().fromBufferAttribute(tangent, vertex).dot(u) * weight;
+          handedness += tangent.getW(vertex) * sign * weight;
+        }
+      }
+      const label = glove.id + ' ' + material.name;
+      assert.ok(facing / area > 0.9, label + ' incorrect surface normals');
+      assert.ok(alongU / area > 0.9, label + ' incorrect tangent direction');
+      assert.ok(handedness / area > 0.9, label + ' incorrect UV handedness');
+    });
+    assert.ok(parts >= 2, glove.id + ' missing a hand');
+  }
+});
+
 test('equipped glove persists cleanly through Toy Cloud codec round-trip', () => {
   const map = new Map();
   const storage = {
@@ -196,4 +262,53 @@ test('equipped glove persists cleanly through Toy Cloud codec round-trip', () =>
   };
   applySettingsSnapshotToStorage(storage2, decoded.settings);
   assert.deepEqual(JSON.parse(storage2.getItem('dust2.gloves.v1')), { equipped: 'specialist-fade' });
+});
+
+test('prepareGloveGeometry handles UV-less geometry without injecting undefined tangent attributes', () => {
+  const geom = new BufferGeometry();
+  geom.setAttribute('position', new BufferAttribute(new Float32Array([
+    0, 0, 0,
+    1, 0, 0,
+    0, 1, 0,
+  ]), 3));
+  geom.setIndex([0, 1, 2]);
+  const mesh = new SkinnedMesh(geom, new MeshStandardMaterial());
+  const scene = new Scene();
+  scene.add(mesh);
+
+  prepareGloveGeometry(scene, 'slick');
+  assert.ok(mesh.geometry.attributes.normal, 'normal attribute should be computed');
+  assert.equal('tangent' in mesh.geometry.attributes, false, 'must not leave undefined tangent attribute');
+  assert.equal(Object.values(mesh.geometry.attributes).every(Boolean), true, 'every geometry attribute must be defined');
+});
+
+test('build-toy-and-cdn skips gltfpack for glove models and guards against UV stripping', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/build-toy-and-cdn.mjs'), 'utf8');
+  assert.match(src, /if\s*\(\/\^assets\\\/gloves\\\/models\\\/\/\.test\(relPath\)\)\s*return\s*'skip';/);
+  assert.match(src, /function\s+countGlbUvPrimitives\(/);
+  assert.match(src, /candUvs\s*<\s*rawUvs/);
+});
+
+test('rebuilt Toy package glove GLBs preserve TEXCOORD_0 on every mesh primitive', (t) => {
+  const toyGloveDir = path.join(ROOT, 'artifacts/deploy/toy-package/assets/gloves/models');
+  if (!fs.existsSync(toyGloveDir)) {
+    t.skip('toy-package not built on disk');
+    return;
+  }
+  for (const name of ['specialist', 'slick', 'handwrap']) {
+    const zstPath = path.join(toyGloveDir, `${name}.glb.zst.glb`);
+    const rawPath = path.join(toyGloveDir, `${name}.glb`);
+    const target = fs.existsSync(zstPath) ? zstPath : rawPath;
+    assert.ok(fs.existsSync(target), `Missing bundled glove GLB: ${name}`);
+    const fileBuf = fs.readFileSync(target);
+    const glbBuf = target.endsWith('.zst.glb') ? zlib.zstdDecompressSync(fileBuf) : fileBuf;
+    const jsonLen = glbBuf.readUInt32LE(12);
+    const gltf = JSON.parse(glbBuf.subarray(20, 20 + jsonLen).toString('utf8'));
+    assert.ok(Array.isArray(gltf.meshes) && gltf.meshes.length > 0, `${name} has no meshes`);
+    for (const mesh of gltf.meshes) {
+      for (const prim of mesh.primitives || []) {
+        assert.notEqual(prim.attributes?.TEXCOORD_0, undefined, `${name} mesh "${mesh.name}" lost TEXCOORD_0`);
+      }
+    }
+  }
 });

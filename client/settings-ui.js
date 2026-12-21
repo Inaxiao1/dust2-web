@@ -1,7 +1,7 @@
 import {mobileDevice, deviceTypeSummary, setStoredDeviceType, subscribeDeviceType} from './device-profile.js';
 import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
-import { VISUAL_STYLE_PRESETS, normalizeVisualStyle } from './arena-look-presets.js';
+import { VISUAL_STYLE_PRESETS, defaultVisualStyle, normalizeVisualStyle } from './arena-look-presets.js';
 import { preferences } from './persistence.js';
 
 const SENS_PRESETS = [
@@ -709,7 +709,7 @@ export function mountSettings({
       radarRotate: true,
       flatRenderScale: 1,
       mobileClarity: 'clear',
-      visualStyle: 'cinematic',
+      visualStyle: defaultVisualStyle(),
       brightness: 100,
       ...videoDefaults,
     };

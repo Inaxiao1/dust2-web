@@ -86,6 +86,10 @@ export function getStaticRuntime() {
   const bundledGzAssetSet = new Set(Array.isArray(raw.bundledGzAssets) ? raw.bundledGzAssets : []);
   const bundledZstAssetSet = new Set(Array.isArray(raw.bundledZstAssets) ? raw.bundledZstAssets : []);
   const bundledMapSet = new Set(Array.isArray(raw.bundledMaps) ? raw.bundledMaps : []);
+  const bundledPerf8MapSet = new Set(Array.isArray(raw.bundledPerf8Maps) ? raw.bundledPerf8Maps : []);
+  const bundledPerf8Meta = raw.bundledPerf8Meta && typeof raw.bundledPerf8Meta === 'object'
+    ? Object.freeze(raw.bundledPerf8Meta)
+    : Object.freeze({});
   const bundledAssetMeta = raw.bundledAssetMeta && typeof raw.bundledAssetMeta === 'object'
     ? Object.freeze(raw.bundledAssetMeta)
     : Object.freeze({});
@@ -100,6 +104,8 @@ export function getStaticRuntime() {
     bundledZstAssetSet,
     bundledAssetMeta,
     bundledMapSet,
+    bundledPerf8MapSet,
+    bundledPerf8Meta,
     bundledMapsGz: raw.bundledMapsGz !== false,
     bundledMapsZst: raw.bundledMapsZst === true,
     bundledMapsBinExt: typeof raw.bundledMapsBinExt === 'string' ? raw.bundledMapsBinExt : '',
@@ -308,13 +314,14 @@ export function resolveStaticAsset(assetRelPath, pageBase) {
 const COMPILED_MAP_FILES = new Set([
   'map.json',
   'nav.json',
+  'nav-audit.json',
   'physics.f32',
   'physics.vidx',
   'physics-mask.u8',
   'physics-groups.json',
 ]);
 
-const NON_WEB_MAP_BIN_EXT = /\.(?:mgp|vidx|u8|f32)$/i;
+const NON_WEB_MAP_BIN_EXT = /\.(?:mgp|p8b|vidx|u8|f32)$/i;
 
 /** Resolve a per-map file in static/Toy mode: Toy-bundled (.gz) first, then external CDN mapBaseURL. */
 export function resolveStaticMapFile(mapId, relativeFile, pageBase) {
@@ -323,7 +330,10 @@ export function resolveStaticMapFile(mapId, relativeFile, pageBase) {
   const rel = String(relativeFile || '').replace(/^\/+/, '');
   const diskRel = COMPILED_MAP_FILES.has(rel) ? 'compiled/' + rel : rel;
   const base = new URL('.', pageBase);
-  if (rt.bundledMapSet.has(mapId)) {
+  const inToy = rt.bundledMapSet.has(mapId)
+    && !(rel === 'render/map.p8b' && !rt.bundledPerf8MapSet.has(mapId))
+    && !(rel === 'render/map.mgp' && rt.bundledPerf8MapSet.has(mapId));
+  if (inToy) {
     if (rt.bundledMapsZst) {
       return {
         url: new URL('./maps/' + mapId + '/' + diskRel + '.zst.glb', base),

@@ -21,8 +21,8 @@ export const VISUAL_STYLE_PRESETS = [
   {
     id: 'cinematic',
     name: '高精电影',
-    badge: '默认 · 写实精细',
-    summary: '细腻砖石真法线、深邃接缝与层次光影，与竞技档同帧率零掉帧',
+    badge: 'PC 默认 · 光影写实',
+    summary: '完整太阳光影、人物阴影、建筑凹凸与环境反射，画面层次更丰富',
     swatch: 'linear-gradient(125deg, #c9975a 0%, #7d5939 52%, #29384a 100%)',
     // lookA: [texScaleMult, normalStrength, albedoContrast, creviceDepth]
     // lookB: [edgeCrispness, propDetail, colorVariety, sunContrast]
@@ -34,8 +34,8 @@ export const VISUAL_STYLE_PRESETS = [
   {
     id: 'competitive',
     name: '竞技清透',
-    badge: '清晰索敌 · 极简噪点',
-    summary: '宽幅顺滑墙面与提亮暗角可读性，轮廓硬朗，人物最易一眼识别',
+    badge: '手机默认 · 高帧率索敌',
+    summary: '专注更高帧率与清晰索敌：关闭人物阴影与环境反射、精简墙面噪点与像素负载，保留太阳光影与锐利轮廓',
     swatch: 'linear-gradient(125deg, #dcc498 0%, #98a9b8 55%, #476175 100%)',
     lookA: [0.84, 0.28, 0.38, 0.24],
     lookB: [0.44, 0.26, 0.68, 0.96],
@@ -66,6 +66,10 @@ export function getVisualStylePreset(id) {
   return VISUAL_STYLE_PRESETS.find((p) => p.id === norm) || VISUAL_STYLE_PRESETS[0];
 }
 
+export function defaultVisualStyle() {
+  return mobileDevice() ? 'competitive' : 'cinematic';
+}
+
 export function getStoredVisualStyle() {
   try {
     const param = new URLSearchParams(globalThis.location?.search || '').get('look');
@@ -75,7 +79,7 @@ export function getStoredVisualStyle() {
   } catch {
     // Ignore storage access errors in restricted webviews
   }
-  return 'cinematic';
+  return defaultVisualStyle();
 }
 
 export function setStoredVisualStyle(value) {
@@ -130,11 +134,6 @@ export function applyVisualStyleToScene(root, styleId) {
       mat.userData.visualStyle = id;
       if (mat.userData.surfaceUniforms) {
         applyVisualStyleUniforms(mat.userData.surfaceUniforms, id);
-      }
-      if (Array.isArray(mat.userData.surfaceUniformsList)) {
-        for (const uniforms of mat.userData.surfaceUniformsList) {
-          applyVisualStyleUniforms(uniforms, id);
-        }
       }
     }
   });

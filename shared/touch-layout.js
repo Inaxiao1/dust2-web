@@ -1,5 +1,5 @@
 export const LAYOUT_KEY='dust2.touch-layout.v1';
-export const LAYOUT_IDS=['move','fireLeft','fire','altFire','jump','reload','crouch','interact','walk','buy','scoreboard','menu','chatTeam','primary','secondary','knife','utility','bomb','drop','room','fullscreen'];
+export const LAYOUT_IDS=['move','fireLeft','fire','altFire','jump','reload','crouch','interact','walk','buy','scoreboard','menu','chatTeam','primary','secondary','knife','utility','bomb','drop','room','fullscreen','inspect'];
 export const TOUCH_REQUIRED_IDS=Object.freeze(new Set(['move','menu']));
 export const TOUCH_BUTTON_LABELS=Object.freeze({
   move:'移动摇杆',
@@ -21,6 +21,7 @@ export const TOUCH_BUTTON_LABELS=Object.freeze({
   utility:'投掷物',
   bomb:'C4 炸弹',
   drop:'丢枪',
+  inspect:'检视武器',
   room:'房间',
   fullscreen:'全屏',
 });
@@ -57,9 +58,15 @@ export function parseLayout(text) {
   return normalizeLayout(value);
 }
 
-export function layoutRect(button,base,width,height) {
+export function layoutRect(button,base,width,height,insets=null) {
   const w=Math.min(width,Math.max(44,base.width*button.size)),h=Math.min(height,Math.max(44,base.height*button.size));
-  return {left:Math.max(0,Math.min(width-w,button.x*width-w/2)),top:Math.max(0,Math.min(height-h,button.y*height-h/2)),width:w,height:h};
+  const safeLeft=insets?Math.max(0,Math.min(Math.max(0,width-w),Number(insets.left)||0)):0;
+  const safeRight=insets?Math.max(0,Number(insets.right)||0):0;
+  const safeTop=insets?Math.max(0,Math.min(Math.max(0,height-h),Number(insets.top)||0)):0;
+  const safeBottom=insets?Math.max(0,Number(insets.bottom)||0):0;
+  const maxLeft=Math.max(safeLeft,width-w-safeRight);
+  const maxTop=Math.max(safeTop,height-h-safeBottom);
+  return {left:Math.max(safeLeft,Math.min(maxLeft,button.x*width-w/2)),top:Math.max(safeTop,Math.min(maxTop,button.y*height-h/2)),width:w,height:h};
 }
 
 /**

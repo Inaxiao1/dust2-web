@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {TouchInput,joystickVector,touchLookDelta,normalizeTouch,touchActionKind} from '../shared/touch-input.js';
-import {LAYOUT_IDS,buildTouchPresetLayout,layoutRect} from '../shared/touch-layout.js';
+import {parseLayout,TOUCH_BUTTON_LABELS,LAYOUT_IDS,buildTouchPresetLayout,layoutRect} from '../shared/touch-layout.js';
 import {GameControls} from '../client/controls.js';
 test('analog joystick deadzone, direction and diagonal speed remain bounded',()=>{
  assert.deepEqual(joystickVector(2,-3),{right:0,forward:0});assert.equal(joystickVector(0,-100).forward,1);
@@ -74,7 +74,7 @@ test('touch control containers never set CSS transform that would break custom f
  // Verify 2/3/4-finger presets position combat buttons inside viewport AND leave weapon/toolbar responsive!
  const bases=new Map(LAYOUT_IDS.map((id,i)=>[id,{width:42,height:34,x:0.2+(i%6)*0.11,y:0.9}]));
  for(const preset of ['two-finger','three-finger','four-finger']){
-  for(const [w,h] of [[844,390],[390,844]]){
+  for(const [w,h] of [[568,320],[667,375],[844,390],[390,844],[1024,768],[1366,1024]]){
    const lay=buildTouchPresetLayout(preset,bases,w,h);
    for(const id of ['move','fireLeft','fire','altFire','jump','crouch','reload','interact','walk']){
     const btn=lay.buttons[id];
@@ -83,7 +83,7 @@ test('touch control containers never set CSS transform that would break custom f
     const r=layoutRect(btn,bases.get(id),w,h);
     assert.ok(r.left>=0 && r.left+r.width<=w && r.top>=0 && r.top+r.height<=h,`${preset} ${id} out of bounds on ${w}x${h}`);
    }
-   for(const id of ['primary','secondary','knife','utility','bomb','drop','buy','room','scoreboard','menu']){
+   for(const id of ['inspect','primary','secondary','knife','utility','bomb','drop','buy','room','scoreboard','menu']){
     assert.equal(lay.buttons[id],undefined,`preset ${preset} should leave ${id} in responsive flex layout`);
    }
   }
@@ -144,4 +144,49 @@ test('Bilibili Toy safe-area bridge clears top capsule on Toy mobile without aff
   nav:{userAgent:'Mozilla/5.0 (Windows NT 10.0) Chrome/131'},
  });
  assert.equal(deskToyDoc.body.classList.contains('toy-host'),true);
+});
+
+test('touch inspect triggers once without dragging aim, firing or interrupting movement',()=>{
+ const html=fs.readFileSync(new URL('../client/touch-controls.js',import.meta.url),'utf8');
+ assert.match(html,/class="touch-weapons">\s*<button[^>]*data-action="inspect" data-layout-id="inspect"[^>]*>检视<\/button>/);
+ const events=[];
+ const controls=new GameControls({target:new EventTarget(),storage:null,requireTrusted:true,
+   enabled:()=>true,onAction:(action,{pressed})=>events.push([action,pressed])});
+ const input=new TouchInput({onAction:(action,held,id)=>controls.setVirtual(action,held,'touch-'+id),onLook:()=>assert.fail('unexpected aim')});
+ input.begin(1,'move',0,0);input.move(1,0,-60);
+ input.begin(2,touchActionKind('inspect'),230,200,{actions:['inspect']});
+ input.move(2,240,220);input.end(2);input.end(2);
+ assert.equal(input.axes.forward,1);
+ assert.deepEqual(events,[['inspect',true],['inspect',false]]);
+ assert.equal(controls.down('inspect'),false);
+ input.end(1);controls.destroy();
+});
+
+test('inspect uses the default strip with old layouts and supports customization',()=>{
+ assert.equal(TOUCH_BUTTON_LABELS.inspect,'检视武器');
+ const old={version:1,buttons:{reload:{x:.9,y:.6,size:1,opacity:.8}}};
+ assert.deepEqual(parseLayout(JSON.stringify(old)),old);
+ old.buttons.inspect={x:.3,y:.4,size:1.2,opacity:.5,hidden:true};
+ assert.deepEqual(parseLayout(JSON.stringify(old)),old);
+});
+
+test('layoutRect clamps custom and preset touch buttons strictly inside mobile safe-area insets',()=>{
+ const bases=new Map(LAYOUT_IDS.map((id,i)=>[id,{width:52,height:52,x:0.2+(i%6)*0.11,y:0.7}]));
+ const landscapeInsets={top:0,right:59,bottom:21,left:59};
+ for(const preset of ['two-finger','three-finger','four-finger']){
+  const lay=buildTouchPresetLayout(preset,bases,852,393);
+  for(const [id,btn] of Object.entries(lay.buttons)){
+   const r=layoutRect(btn,bases.get(id),852,393,landscapeInsets);
+   assert.ok(r.left>=landscapeInsets.left,`${preset} ${id} left=${r.left} entered left notch ${landscapeInsets.left}`);
+   assert.ok(r.left+r.width<=852-landscapeInsets.right,`${preset} ${id} right=${r.left+r.width} entered right inset`);
+   assert.ok(r.top>=landscapeInsets.top,`${preset} ${id} top=${r.top} entered top inset`);
+   assert.ok(r.top+r.height<=393-landscapeInsets.bottom,`${preset} ${id} bottom=${r.top+r.height} entered home indicator`);
+  }
+ }
+ // Edge clamping at extremes + oversized inset safety
+ const corner=layoutRect({x:0,y:1,size:1,opacity:1},{width:50,height:50},393,852,{top:92,right:0,bottom:34,left:0});
+ assert.equal(corner.left,0);
+ assert.equal(corner.top,852-34-50);
+ const tiny=layoutRect({x:0.5,y:0.5,size:1,opacity:1},{width:60,height:60},100,100,{top:80,right:80,bottom:80,left:80});
+ assert.ok(tiny.left>=0 && tiny.left+tiny.width<=100 && tiny.top>=0 && tiny.top+tiny.height<=100);
 });

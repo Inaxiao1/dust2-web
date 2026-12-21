@@ -98,13 +98,23 @@
   white-space: nowrap;
 }
 
+.layout-safe-frame {
+  position: absolute;
+  top: max(0px, env(safe-area-inset-top, 0px), var(--toy-safe-top, 0px));
+  right: max(0px, env(safe-area-inset-right, 0px), var(--toy-safe-right, 0px));
+  bottom: max(0px, env(safe-area-inset-bottom, 0px), var(--toy-safe-bottom, 0px));
+  left: max(0px, env(safe-area-inset-left, 0px), var(--toy-safe-left, 0px));
+  border: 1px dashed rgba(227, 189, 107, 0.28);
+  pointer-events: none;
+  z-index: 1;
+}
 .layout-chrome {
   position: absolute;
   left: 50%;
-  top: calc(max(6px, env(safe-area-inset-top)) + 40px);
+  top: calc(max(6px, env(safe-area-inset-top, 0px), var(--toy-safe-top, 0px)) + 40px);
   transform: translateX(-50%);
   width: max-content;
-  max-width: calc(100vw - 16px);
+  max-width: calc(100vw - max(8px, env(safe-area-inset-left, 0px), var(--toy-safe-left, 0px)) - max(8px, env(safe-area-inset-right, 0px), var(--toy-safe-right, 0px)));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -151,7 +161,7 @@
 }
 
 .layout-inspector {
-  width: min(344px, calc(100vw - 24px));
+  width: min(344px, calc(100vw - max(12px, env(safe-area-inset-left, 0px), var(--toy-safe-left, 0px)) - max(12px, env(safe-area-inset-right, 0px), var(--toy-safe-right, 0px))));
   padding: 8px 11px;
   background: rgba(16, 26, 33, 0.94);
   border: 1px solid rgba(227, 189, 107, 0.38);
@@ -269,10 +279,10 @@
 
 @media (max-width: 600px) {
   .touch-layout-quick-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .layout-chrome { top: calc(max(6px, env(safe-area-inset-top)) + 84px); }
+  .layout-chrome { top: calc(max(6px, env(safe-area-inset-top, 0px), var(--toy-safe-top, 0px)) + 84px); }
 }
 @media (max-height: 440px) {
-  .layout-chrome { top: calc(max(6px, env(safe-area-inset-top)) + 38px); gap: 4px; }
+  .layout-chrome { top: calc(max(6px, env(safe-area-inset-top, 0px), var(--toy-safe-top, 0px)) + 38px); gap: 4px; }
   .layout-inspector {
     padding: 6px 10px;
     width: min(312px, 52vw);

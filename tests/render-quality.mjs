@@ -66,3 +66,25 @@ test('flat preset renders the destination pixels independently of camera aspect 
   assert.equal(normalizeFlatScale('stale'),1);
   assert.equal(flatDrawingBuffer(stretch,{maxDimension:960}).ratio,.5);
 });
+
+test('perf8DrawingBuffer honours mobile clarity presets, lowers competitive pixel load, and caps desktop',async()=>{
+  const {perf8DrawingBuffer}=await import('../shared/render-quality.js');
+  const phone={displayWidth:870,displayHeight:390};
+  const mobPerf=perf8DrawingBuffer(phone,{dpr:3,mobile:true,clarity:'performance',visualStyle:'cinematic'});
+  const mobClear=perf8DrawingBuffer(phone,{dpr:3,mobile:true,clarity:'clear',visualStyle:'cinematic'});
+  const mobSharp=perf8DrawingBuffer(phone,{dpr:3,mobile:true,clarity:'sharp',visualStyle:'cinematic'});
+  assert.ok(mobPerf.ratio<mobClear.ratio && mobClear.ratio<mobSharp.ratio);
+  assert.ok(mobClear.width*mobClear.height*mobClear.ratio**2<=1250000.5);
+
+  const mobCompClear=perf8DrawingBuffer(phone,{dpr:3,mobile:true,clarity:'clear',visualStyle:'competitive'});
+  assert.ok(mobCompClear.ratio<mobClear.ratio);
+  assert.ok(mobCompClear.width*mobCompClear.height*mobCompClear.ratio**2<=960000.5);
+
+  const desk={displayWidth:2560,displayHeight:1440};
+  const deskCin=perf8DrawingBuffer(desk,{dpr:2,mobile:false,visualStyle:'cinematic'});
+  const deskComp=perf8DrawingBuffer(desk,{dpr:2,mobile:false,visualStyle:'competitive'});
+  assert.ok(deskCin.width*deskCin.height*deskCin.ratio**2<=2304000.5);
+  assert.ok(deskComp.ratio<deskCin.ratio);
+  assert.ok(deskComp.width*deskComp.height*deskComp.ratio**2<=1843200.5);
+  assert.equal(perf8DrawingBuffer({displayWidth:1920,displayHeight:1080},{dpr:2,mobile:false,maxDimension:960}).ratio,.5);
+});

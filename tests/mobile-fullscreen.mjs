@@ -11,3 +11,28 @@ test('unsupported, denied and missing-gesture paths fail without crashing the ga
  const doc={documentElement:{requestFullscreen(){throw Error('denied');}}};assert.equal((await requestGameFullscreen({doc,nav:{userActivation:{isActive:false}},screenObject:{},native:false})).reason,'gesture');assert.equal((await requestGameFullscreen({doc,nav:{},screenObject:{},native:false})).reason,'denied');
 });
 test('native app does not require a browser fullscreen request',async()=>{assert.deepEqual(await requestGameFullscreen({doc:{},nav:{},screenObject:{},native:true}),{fullscreen:true,native:true});});
+test('Bilibili Toy app uses setContainerMode landscape immersive and falls back cleanly when unsupported',async()=>{
+ let webFallback=false;
+ const modeCalls=[];
+ const doc={documentElement:{requestFullscreen(){webFallback=true;doc.fullscreenElement=this;return Promise.resolve();}}};
+ const okRes=await requestGameFullscreen({
+  doc,
+  nav:{userAgent:'Mozilla/5.0 BiliApp/82000100',userActivation:{isActive:true}},
+  win:{toy:{isSupport:async()=>true,setContainerMode:async opts=>{modeCalls.push(opts);}}},
+  screenObject:{},
+  native:false,
+ });
+ assert.deepEqual(okRes,{fullscreen:true,toyImmersive:true,orientation:'landscape',immersive:true});
+ assert.deepEqual(modeCalls,[{orientation:'landscape',immersive:true}]);
+ assert.equal(webFallback,false);
+
+ const fallbackRes=await requestGameFullscreen({
+  doc,
+  nav:{userAgent:'Mozilla/5.0 BiliApp/77500100',userActivation:{isActive:true}},
+  win:{toy:{isSupport:async()=>false,setContainerMode:async()=>{throw Error('unsupported');}}},
+  screenObject:{},
+  native:false,
+ });
+ assert.equal(fallbackRes.fullscreen,true);
+ assert.equal(webFallback,true);
+});

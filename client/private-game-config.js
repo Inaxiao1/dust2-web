@@ -1,6 +1,6 @@
 import {PRIVATE_MOVEMENT_MODEL} from '../shared/ladder-movement.js';
 import {isPerformanceMap} from '../shared/performance-map-pool.js';
-import {parseMatchRoute} from '../shared/static-runtime.js';
+import {parseMatchRoute,getStaticRuntime} from '../shared/static-runtime.js';
 export const PRIVATE_MAP_IDS=['de_dust2','de_mirage','de_inferno'];
 const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export function privateConfig(config,pageURL,{apiOrigin=null}={}){
@@ -43,6 +43,16 @@ export function privateConfig(config,pageURL,{apiOrigin=null}={}){
  }
  if(result.compactRender?.url)result.compactRender={...result.compactRender,url:new URL(result.compactRender.url,apiBase).href};
  if(result.compactPhysics?.url)result.compactPhysics={...result.compactPhysics,url:new URL(result.compactPhysics.url,apiBase).href};
+ if(result.navAudit?.url)result.navAudit={...result.navAudit,url:new URL(result.navAudit.url,apiBase).href};
+ if(result.perf8Render?.url){
+  result.perf8Render={...result.perf8Render,url:new URL(result.perf8Render.url,apiBase).href};
+ }else if(result.flatOnly===true){
+  const rt=getStaticRuntime();
+  const meta=rt?.bundledPerf8MapSet?.has(mapId)?rt.bundledPerf8Meta?.[mapId]:null;
+  if(Array.isArray(meta)&&meta.length>=2&&Number.isSafeInteger(meta[0])&&hash(meta[1])){
+   result.perf8Render={url:new URL('/perf/maps/'+mapId+'/render/map.p8b?v='+meta[1],apiBase).href,bytes:meta[0],sha256:meta[1]};
+  }
+ }
  return Object.freeze(result);
 }
 export function privateCompatibilityError(message,config){

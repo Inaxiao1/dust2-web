@@ -238,7 +238,7 @@ body.toy-host #touch-controls {
 .touch-device .menu-header { height: auto; flex-wrap: wrap; }
 .touch-device .main-nav button { min-height: 44px; font-size: 12px; }
 .touch-device .menu-profile { display: none; }
-.touch-device .menu-footer { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+.touch-device .menu-footer { padding-bottom: max(14px, env(safe-area-inset-bottom, 0px), var(--toy-safe-bottom, 0px)); }
 .touch-device .hint-bar,
 .touch-device .bottom-center,
 .touch-device #reload-label,
@@ -246,9 +246,9 @@ body.toy-host #touch-controls {
 
 /* Portrait phone layout: cleanly stacked with generous breathing room */
 @media (orientation: portrait) {
-  .touch-device .touch-portrait-note { display: block; top: calc(var(--touch-top) + max(76px, var(--toy-capsule-clearance) + 74px)); }
+  .touch-device .touch-portrait-note { display: block; top: calc(max(var(--touch-top), var(--combat-top, 0px)) + 74px); }
   .touch-device .touch-toolbar {
-    top: calc(var(--touch-top) + max(46px, var(--toy-capsule-clearance)));
+    top: max(calc(var(--touch-top) + 46px), var(--combat-top, 0px));
     right: var(--touch-edge);
   }
   .touch-device .touch-weapons {
@@ -329,4 +329,14 @@ body.toy-host #touch-controls {
   .touch-device .room-card footer { padding: 8px; }
   .touch-device .config-card header { padding: 10px; }
   .touch-device .menu-content { padding: 10px 0; }
+}
+
+@media (orientation: landscape) {
+  .touch-device.toy-host .touch-toolbar { top: var(--combat-top); }
+  .touch-device:not(.touch-spectator) .touch-combat { bottom: calc(var(--touch-bottom) + 48px); }
+}
+/* Short screens: keep the left fire button beside the radar, above the stick. */
+@media (orientation: landscape) and (max-height: 380px) {
+  .touch-device .touch-fire-left { left: calc(var(--touch-left) + 70px); }
+  .touch-device .touch-walk { left: calc(var(--touch-left) + 136px); }
 }

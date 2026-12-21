@@ -1,5 +1,6 @@
 import {mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
-import {ToyIdentity, seenVideos, videoNoticeKey} from './toy-identity.js';
+import {ToyIdentity, isToyEnvironment, loadToySDK, seenVideos, videoNoticeKey} from './toy-identity.js';
+import {mountToyContainer} from './toy-container.js';
 import {fetchGameApi} from './origin-failover.js';
 import {
   REPORT_REASONS,
@@ -158,6 +159,18 @@ async function postApiJson(path, body) {
 const TOY_ID_KEY = Symbol.for('cs2.toyIdentity');
 const toyIdentity = globalThis[TOY_ID_KEY] || new ToyIdentity();
 globalThis[TOY_ID_KEY] = toyIdentity;
+const syncLobbyViewport = () => {
+  const height = Math.max(1, Math.round(globalThis.visualViewport?.height || window.innerHeight || 0));
+  if (height > 0) document.documentElement.style.setProperty('--app-height', `${height}px`);
+};
+syncLobbyViewport();
+window.addEventListener('resize', syncLobbyViewport);
+window.addEventListener('orientationchange', () => {
+  syncLobbyViewport();
+  setTimeout(syncLobbyViewport, 180);
+});
+globalThis.visualViewport?.addEventListener?.('resize', syncLobbyViewport);
+mountToyContainer({ autoLandscapeImmersive: true, onViewportRefresh: syncLobbyViewport });
 let lobbyProgressSummary = '';
 
 function readLocalProgressRecord(uid) {
@@ -204,7 +217,7 @@ async function refreshVideoNotices() {
   if (document.hidden || loadingVideos) return;
   loadingVideos = true;
   try {
-    const data = await apiJson('/perf/activities.json');
+    const data = await apiJson('/perf/activities.json?self=1');
     if (data.ok && Array.isArray(data.activities)) {
       lobbyVideos = data.activities;
       updateProgressionRedDot();
@@ -231,6 +244,8 @@ function updateProgressionRedDot(progressOverride = null) {
     promo.hidden = !task;
     if (task) {
       promo.dataset.bvid = task.bvid;
+      promo.querySelector('[data-promo-label]').textContent =
+        task.copy?.lobbyLabel ?? (task.verification === 'self' ? '视频福利' : '视频三连福利');
       promo.querySelector('strong').textContent = task.title;
       promo.querySelector('i').hidden = seen.has(task.bvid);
       const art = promo.querySelector('img');
@@ -681,6 +696,7 @@ function syncReportSubmitState() {
   const target = getSelectedEncounter();
   const already = target ? Boolean(reportReportedMap[target.key]) : false;
   if (reportReasonCountEl) reportReasonCountEl.textContent = `已选 ${reportSelectedReasons.size} 项`;
+  if (reportNoteInput) reportNoteInput.readOnly = reportSubmitting;
   if (reportNoteCountEl && reportNoteInput) {
     reportNoteCountEl.textContent = `${reportNoteInput.value.length} / ${MAX_REPORT_NOTE_LEN}`;
   }
@@ -876,7 +892,7 @@ function renderReportPlayerList() {
 }
 
 function openReportModal() {
-  if (!reportModal) return;
+  if (!reportModal || reportSubmitting) return;
   closeCustomModal();
   closeRoomPasswordModal();
   lastFocusedBeforeModal = document.activeElement;
@@ -902,6 +918,26 @@ function closeReportModal() {
   if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
 }
 
+async function checkReportNote(text) {
+  if (!text || (!globalThis.__CS2_STATIC_RUNTIME__ && !isToyEnvironment())) return '';
+  const unavailable = '内容检测暂不可用，请稍后重试，或清空补充说明后提交。';
+  let timer;
+  try {
+    const toy = await loadToySDK();
+    const result = await Promise.race([
+      toy.checkInputSafety({text, scene: 'report_note'}),
+      new Promise(resolve => { timer = setTimeout(resolve, 10000); }),
+    ]);
+    if (result?.status === 'ok' && result.passed === true) return '';
+    if (result?.status === 'rejected') return '补充说明未通过内容检测，请修改或清空后再提交。';
+    return unavailable;
+  } catch {
+    return unavailable;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function submitPlayerReport() {
   const target = getSelectedEncounter();
   if (!target || reportSelectedReasons.size === 0 || reportSubmitting) return;
@@ -910,28 +946,35 @@ async function submitPlayerReport() {
   renderReportReasonChips();
   syncReportSubmitState();
 
-  const stats = formatCombatSummary(target);
-  const identityToken = await toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
-  const payload = {
-    reporterUid: toyIdentity.uid || '',
-    reporterName: toyIdentity.playerName || '',
-    ...(identityToken ? { identityToken } : {}),
-    targetPlayerId: target.playerId,
-    targetName: target.name,
-    room: target.room,
-    mapId: target.mapId,
-    mode: target.mode,
-    reasons: [...reportSelectedReasons],
-    note: (reportNoteInput?.value || '').trim().slice(0, MAX_REPORT_NOTE_LEN),
-    stats: {
-      kills: stats.kills,
-      deaths: stats.deaths,
-      assists: stats.assists,
-      headshots: stats.headshots,
-    },
-  };
-
   try {
+    const note = (reportNoteInput?.value || '').trim().slice(0, MAX_REPORT_NOTE_LEN);
+    if (note) setReportFeedback('正在检测补充说明…');
+    const warning = await checkReportNote(note);
+    if (warning) {
+      setReportFeedback(warning, 'warn');
+      return;
+    }
+    setReportFeedback('');
+    const stats = formatCombatSummary(target);
+    const identityToken = await toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
+    const payload = {
+      reporterUid: toyIdentity.uid || '',
+      reporterName: toyIdentity.playerName || '',
+      ...(identityToken ? { identityToken } : {}),
+      targetPlayerId: target.playerId,
+      targetName: target.name,
+      room: target.room,
+      mapId: target.mapId,
+      mode: target.mode,
+      reasons: [...reportSelectedReasons],
+      note,
+      stats: {
+        kills: stats.kills,
+        deaths: stats.deaths,
+        assists: stats.assists,
+        headshots: stats.headshots,
+      },
+    };
     let response = null;
     if (target.nodeOrigin) {
       try {

@@ -56,6 +56,14 @@ Toy 页面运行在 B站托管的版本化 iframe 内（如 `https://www.bilibil
 
 ---
 
+### 玩家输入内容检测
+
+大厅举报的补充说明是玩家自由文本。提交前，`scripts/maps/mode-ui/screen.js` 通过已有的 `loadToySDK()` 加载 [Toy SDK](https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js)，调用 `toy.checkInputSafety({text, scene: 'report_note'})`。仅当结果同时满足 `status === 'ok'` 和 `passed === true` 时，才允许把已检测的同一份文本发送给举报节点或备用节点。拒绝、超时、SDK 不可用或响应异常时保留当前输入，允许修改或清空后重试。
+
+仅选择预设举报原因时不传自由文本。局内聊天使用固定短语，Toy 昵称只读。房间密码不得送往文本检测。新增可对外提交的自由文本时，逐一检查提交路径和备用路径。
+
+发布前运行 `node --test tests/toy-input-safety.test.mjs`。使用受控测试账号和测试举报目标验证平台真实回包，避免给真实玩家生成举报记录。[官方 SDK 文档](https://www.bilibili.com/toy/publish/sdk#api-checkinputsafety)说明所有 Toy 均可调用，无需申请权限，玩家需登录。遇到限流码 `307044` 时提示稍后再试。2026-12-16 作者预览实测 `isSupport` 为真，但宿主报 `toy id not available on host`，未获得检测判定。需在可提供 Toy ID 的宿主复验，不得凭能力探测结果放行。
+
 ## 4. 标准发布操作流（两段式闸门，严禁跳过确认）
 
 每次发布或更新到 B站 Toy 必须严格执行：

@@ -71,7 +71,23 @@ const gameOrigins = (() => {
 })();
 const primaryGameOrigin = gameOrigins[0];
 const cdnBase = getArg('cdn-base', 'https://cdn.example.com').replace(/\/+$/, '');
-const toyLimitMB = Math.max(20, Math.min(139, Number(getArg('toy-limit-mb', '137')) || 137));
+const allowExampleOrigins = process.argv.includes('--allow-example-origins');
+if (!allowExampleOrigins) {
+  const placeholderHits = [primaryGameOrigin, ...gameOrigins, cdnBase].filter((raw) => {
+    try {
+      return /(^|\.)example\.com$/i.test(new URL(raw).hostname);
+    } catch {
+      return true;
+    }
+  });
+  if (placeholderHits.length > 0) {
+    throw new Error(
+      `Refusing to build Toy package with placeholder/invalid origin(s): ${[...new Set(placeholderHits)].join(', ')}. ` +
+      'Pass explicit --game-origin=..., --game-origins=..., and --cdn-base=... flags (or --allow-example-origins for local dry-runs).'
+    );
+  }
+}
+const toyLimitMB = Math.max(20, Math.min(155, Number(getArg('toy-limit-mb', '148')) || 148));
 const toyLimitBytes = Math.floor(toyLimitMB * 1_000_000); // Optional asset selection uses decimal MB.
 const toyMapsMode = getArg('toy-maps', 'auto'); // 'auto' | 'none'
 const useMeshopt = getArg('meshopt', '1') !== '0';
@@ -112,6 +128,14 @@ if (fs.readFileSync(noticeFile, 'utf8') !== noticeText(releaseNotices())) {
   throw Error('NOTICE.txt is stale. Rebuild the web client before packaging.');
 }
 
+const licenseFiles = ['NOTICE.txt', 'LICENSE.md', 'THIRD-PARTY-NOTICES.md'];
+for (const name of licenseFiles.slice(1)) {
+  const distFile = path.join(DIST, name);
+  if (!fs.existsSync(distFile) || !fs.readFileSync(distFile).equals(fs.readFileSync(path.join(ROOT, name)))) {
+    throw Error(name + ' is stale. Rebuild the web client before packaging.');
+  }
+}
+
 fs.rmSync(TOY_OUT, { recursive: true, force: true });
 fs.rmSync(CDN_OUT, { recursive: true, force: true });
 fs.mkdirSync(TOY_OUT, { recursive: true });
@@ -143,11 +167,33 @@ function hasGlbAnimations(buf) {
   }
 }
 
+/** Count glTF mesh primitives carrying TEXCOORD_0 so gltfpack can never silently strip UVs. */
+function countGlbUvPrimitives(buf) {
+  if (!buf || buf.length < 20) return 0;
+  if (buf[0] !== 0x67 || buf[1] !== 0x6c || buf[2] !== 0x54 || buf[3] !== 0x46) return 0; // 'glTF'
+  const jsonLen = buf.readUInt32LE(12);
+  if (20 + jsonLen > buf.length) return 0;
+  try {
+    const j = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+    let count = 0;
+    for (const mesh of Array.isArray(j.meshes) ? j.meshes : []) {
+      for (const prim of Array.isArray(mesh.primitives) ? mesh.primitives : []) {
+        if (prim?.attributes && prim.attributes.TEXCOORD_0 !== undefined) count++;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Determine safe Meshopt optimization mode for a public/assets GLB:
  *  - 'skip': keep raw geometry (agent arms used by arm-clipping-fix.js in metre space, c4.glb named mesh c4_screen,
- *            and ALL GLBs containing animations so gltfpack never strips constant-zero tracks like `weapon.position`)
- *  - 'noq':  EXT_meshopt_compression without quantization (glove 3D models bound with IDENTITY_MATRIX in Float32 metres)
+ *            standalone glove 3D models which apply runtime PBR textures and rely on shared-buffer
+ *            prepareGloveGeometry/fitSpecialistCuffs, and ALL GLBs containing animations so gltfpack never strips
+ *            constant-zero tracks like `weapon.position` or runtime-only TEXCOORD_0 attributes)
+ *  - 'noq':  EXT_meshopt_compression without quantization (reserved for Float32 metre-space non-glove models)
  *  - 'full': EXT_meshopt_compression with quantization (-cc -kn -km -ke: static/mesh-only weapons, skins, 3rd-person bodies)
  */
 function glbOptMode(relPath, rawBuf = null) {
@@ -156,7 +202,7 @@ function glbOptMode(relPath, rawBuf = null) {
   if (/^assets\/characters-cs2\/popular\/[^/]+\/arms-/.test(relPath)) return 'skip';
   if (relPath === 'assets/weapons/cs2-utility/c4.glb') return 'skip';
   if (rawBuf && hasGlbAnimations(rawBuf)) return 'skip';
-  if (/^assets\/gloves\/models\//.test(relPath)) return 'noq';
+  if (/^assets\/gloves\/models\//.test(relPath)) return 'skip';
   return 'full';
 }
 
@@ -209,11 +255,17 @@ async function prepareOptimizedAsset(relPath, allowCompress = true) {
       await execFileAsync(gltfpackBin, args, { maxBuffer: 16 * 1024 * 1024 });
       if (fs.existsSync(tmpOut)) {
         const cand = fs.readFileSync(tmpOut);
-        const candWire = shouldCompress ? compressContainer(cand) : cand;
-        const origWire = shouldCompress ? compressContainer(rawBuf) : rawBuf;
-        if (candWire.length < origWire.length) {
-          decodedBuf = cand;
-          modified = true;
+        const rawUvs = countGlbUvPrimitives(rawBuf);
+        const candUvs = countGlbUvPrimitives(cand);
+        if (candUvs < rawUvs) {
+          console.error(`[toy-pack] skip gltfpack for ${clean}: UV primitives dropped ${rawUvs} -> ${candUvs}`);
+        } else {
+          const candWire = shouldCompress ? compressContainer(cand) : cand;
+          const origWire = shouldCompress ? compressContainer(rawBuf) : rawBuf;
+          if (candWire.length < origWire.length) {
+            decodedBuf = cand;
+            modified = true;
+          }
         }
       }
     } catch {
@@ -340,7 +392,7 @@ const breakdown = {};
 // Layer 1: Frontend Shell (HTML, contenthashed UI/hub/config JS+CSS, Vite assets, previews, radars, catalog)
 let layerStart = toyBytes;
 const hashedShellMap = {};
-copyToyFile(noticeFile, 'NOTICE.txt');
+for (const name of licenseFiles) copyToyFile(path.join(DIST, name), name);
 
 // 1a. Emit Vite dist/assets (contenthashing lobby-hub.js, lobby-hub.css, and asset-manifest*.json so Bilibili Toy enables cross-version asset reuse!)
 let hashedLobbyHubJs = 'assets/lobby-hub.js';
@@ -370,13 +422,9 @@ for (const e of fs.readdirSync(path.join(DIST, 'assets'), { withFileTypes: true 
   }
 }
 
-// 1b. Hash mutable catalog & offline-maps JSONs
+// 1b. Hash mutable catalog JSON (offline-maps.json is emitted after Layer 6 once bundledPerf8Maps is finalized)
 const hashedCatalog = writeHashedToyBuffer('catalog.json', fs.readFileSync(path.join(MAPS_SRC, 'catalog.json')));
 hashedShellMap['catalog.json'] = hashedCatalog;
-const offlineManifestsJson = Buffer.from(JSON.stringify(buildOfflineMapManifests(MAPS_SRC)), 'utf8');
-const hashedOfflineMaps = writeHashedToyBuffer('offline-maps.json', offlineManifestsJson);
-hashedShellMap['offline-maps.json'] = hashedOfflineMaps;
-fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), offlineManifestsJson);
 
 // 1c. Hash mode-ui shell files in topological dependency order (eliminates all 8 Bilibili Toy asset-reuse conflict_files!)
 copyTreeToToy(path.join(MODE_UI, 'type'), 'ui/type');
@@ -393,6 +441,10 @@ const hashedRoomDirCss = hashUiLeaf('room-directory.css');
 const hashedScreenCss = hashUiLeaf('screen.css');
 const hashedOriginFailoverJs = hashUiLeaf('origin-failover.js');
 const hashedToyIdentityJs = hashUiLeaf('toy-identity.js');
+const toyContainerSrc = fs.readFileSync(path.join(MODE_UI, 'toy-container.js'), 'utf8')
+  .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs));
+const hashedToyContainerJs = writeHashedToyBuffer('ui/toy-container.js', Buffer.from(toyContainerSrc, 'utf8'));
+hashedShellMap['ui/toy-container.js'] = hashedToyContainerJs;
 const hashedRecentPlayersJs = hashUiLeaf('recent-players.js');
 
 const roomDirSrc = fs.readFileSync(path.join(MODE_UI, 'room-directory.js'), 'utf8')
@@ -403,6 +455,7 @@ hashedShellMap['ui/room-directory.js'] = hashedRoomDirJs;
 const screenSrc = fs.readFileSync(path.join(MODE_UI, 'screen.js'), 'utf8')
   .replaceAll('./room-directory.js', './' + path.posix.basename(hashedRoomDirJs))
   .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs))
+  .replaceAll('./toy-container.js', './' + path.posix.basename(hashedToyContainerJs))
   .replaceAll('./origin-failover.js', './' + path.posix.basename(hashedOriginFailoverJs))
   .replaceAll('./recent-players.js', './' + path.posix.basename(hashedRecentPlayersJs))
   .replaceAll('assets/lobby-hub.js', hashedLobbyHubJs)
@@ -429,6 +482,7 @@ lobbyHtml = lobbyHtml
 
 let playHtml = fs.readFileSync(path.join(DIST, 'private.html'), 'utf8');
 playHtml = playHtml
+  .replace('<input id="nickname"', '<input id="nickname" readonly')
   .replace('<!-- MAP_LIBRARY_BASE -->', '<script src="__RUNTIME_CONFIG_SRC__"></script>')
   .replaceAll('src="/assets/', 'src="./assets/')
   .replaceAll('href="/assets/', 'href="./assets/')
@@ -501,6 +555,28 @@ const pushSkin = (s) => { if (s && !addedSkinIds.has(s.id)) { addedSkinIds.add(s
 for (const id of CORE_BOT_AND_MATCH_VANILLAS) pushSkin(skinById.get(id));
 // Priority 2: All 20 Bilibili Toy Triple & Follow reward skins & knives
 for (const id of [...TOY_TRIPLE_SKIN_IDS, ...TOY_FOLLOW_SKIN_IDS]) pushSkin(skinById.get(id));
+// Priority 2.5: Iconic flagship hot skins across AWP / AK / M4 / Pistols / Knives
+const FLAGSHIP_HOT_SKINS = [
+  'awp-dragon-lore',
+  'awp-gungnir',
+  'ak47-wild-lotus',
+  'ak47-fire-serpent',
+  'm4a4-howl',
+  'm4a1-blue-phosphor',
+  'karambit-sapphire',
+  'karambit-ruby',
+  'karambit-black-pearl',
+  'm9-vanilla',
+  'usp-kill-confirmed',
+  'glock-emerald',
+  'ak47-neon-rider',
+  'ak47-slate-1035',
+  'm4a4-poseidon',
+  'm4a1-golden-coil',
+  'awp-wildfire-917',
+  'deagle-conspiracy',
+];
+for (const id of FLAGSHIP_HOT_SKINS) pushSkin(skinById.get(id));
 // Priority 3: ALL remaining skins for the Big-7 flagship weapons (AK-47, M4A1-S, M4A4, AWP, Deagle, USP-S, Glock-18)
 for (const w of BIG7_WEAPONS) {
   for (const s of SKINS.filter((x) => x.weapon === w)) pushSkin(s);
@@ -621,22 +697,27 @@ const MAP_FILES = [
   'compiled/physics-groups.json',
   'compiled/map.json',
   'compiled/nav.json',
+  'compiled/nav-audit.json',
   'entity-collision-policy.json',
 ];
-const NON_WEB_MAP_BIN_EXT = /\.(?:mgp|vidx|u8|f32)$/i;
+const bundledPerf8Maps = [];
+const bundledPerf8Meta = {};
+const NON_WEB_MAP_BIN_EXT = /\.(?:mgp|p8b|vidx|u8|f32)$/i;
 async function tryPackMapToToy(mapId) {
   const dir = path.join(MAPS_SRC, mapId);
-  if (!fs.existsSync(path.join(dir, 'render/map.mgp'))) return false;
+  const hasPerf8 = fs.existsSync(path.join(dir, 'render/map.p8b'));
+  if (!hasPerf8 && !fs.existsSync(path.join(dir, 'render/map.mgp'))) return false;
   const staged = [];
   let mapSum = 0;
   for (const rel of MAP_FILES) {
-    const full = path.join(dir, rel);
+    const actualRel = hasPerf8 && rel === 'render/map.mgp' ? 'render/map.p8b' : rel;
+    const full = path.join(dir, actualRel);
     if (!fs.existsSync(full)) continue;
     const buf = await prepareCompressedMapFile(full);
     // Bilibili Toy CDN allowlists .glb (and .glb.gz/.json.gz). Using .zst.glb keeps extension '.glb' everywhere!
     const toyRel = useZstd
-      ? `${rel}.zst.glb`
-      : (NON_WEB_MAP_BIN_EXT.test(rel) ? `${rel}.glb.gz` : `${rel}.gz`);
+      ? `${actualRel}.zst.glb`
+      : (NON_WEB_MAP_BIN_EXT.test(actualRel) ? `${actualRel}.glb.gz` : `${actualRel}.gz`);
     staged.push({ rel: `maps/${mapId}/${toyRel}`, buf });
     mapSum += buf.length;
   }
@@ -644,6 +725,11 @@ async function tryPackMapToToy(mapId) {
   if (toyBytes + mapSum + 600_000 <= toyLimitBytes) {
     for (const item of staged) writeToyBuffer(item.rel, item.buf);
     bundledMaps.push(mapId);
+    if (hasPerf8) {
+      const rawP8 = fs.readFileSync(path.join(dir, 'render/map.p8b'));
+      bundledPerf8Maps.push(mapId);
+      bundledPerf8Meta[mapId] = [rawP8.length, crypto.createHash('sha256').update(rawP8).digest('hex')];
+    }
     return true;
   }
   return false;
@@ -741,6 +827,22 @@ if (toyMapsMode !== 'none') {
   breakdown.overflowMapsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 }
 
+// Emit offline-maps.json: full manifest for CDN, Toy manifest strips perf8Render for non-bundled overflow maps
+const fullOfflineManifests = buildOfflineMapManifests(MAPS_SRC);
+fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), Buffer.from(JSON.stringify(fullOfflineManifests), 'utf8'));
+const bundledPerf8Set = new Set(bundledPerf8Maps);
+const bundledMapSet = new Set(bundledMaps);
+const toyOfflineMaps = {};
+for (const [mapId, entry] of Object.entries(fullOfflineManifests.maps || {})) {
+  const copy = { ...entry };
+  if (!bundledPerf8Set.has(mapId)) delete copy.perf8Render;
+  if (!bundledMapSet.has(mapId)) delete copy.navAudit;
+  toyOfflineMaps[mapId] = copy;
+}
+const toyOfflineManifests = { ...fullOfflineManifests, maps: toyOfflineMaps };
+const hashedOfflineMaps = writeHashedToyBuffer('offline-maps.json', Buffer.from(JSON.stringify(toyOfflineManifests), 'utf8'));
+hashedShellMap['offline-maps.json'] = hashedOfflineMaps;
+
 // Emit contenthashed runtime-config-<hash>.js and finalize index.html + play.html
 const runtimeConfig = {
   gameServerOrigin: primaryGameOrigin,
@@ -752,6 +854,8 @@ const runtimeConfig = {
   bundledZstAssets: [...new Set(bundledZstAssets)].sort(),
   bundledAssetMeta,
   bundledMaps,
+  bundledPerf8Maps,
+  bundledPerf8Meta,
   bundledMapsGz: !useZstd,
   bundledMapsZst: useZstd,
   bundledMapsBinExt: useZstd ? '' : '.glb',
@@ -775,8 +879,8 @@ playHtml = playHtml.replaceAll('__RUNTIME_CONFIG_SRC__', './' + hashedRuntimeCon
 writeToyBuffer('index.html', Buffer.from(lobbyHtml, 'utf8'));
 writeToyBuffer('play.html', Buffer.from(playHtml, 'utf8'));
 
-if (toyBytes > 146_800_640) {
-  throw new Error(`Toy package exceeded 140 MB elevated cap: ${(toyBytes / (1024 * 1024)).toFixed(2)} MiB`);
+if (toyBytes > 157_286_400) {
+  throw new Error(`Toy package exceeded 150 MiB elevated cap: ${(toyBytes / (1024 * 1024)).toFixed(2)} MiB`);
 }
 
 // =========================================================================
@@ -791,7 +895,7 @@ function copyCdnFile(src, relPath) {
   cdnBytes += fs.statSync(dst).size;
   cdnFiles++;
 }
-copyCdnFile(noticeFile, 'NOTICE.txt');
+for (const name of licenseFiles) copyCdnFile(path.join(DIST, name), name);
 function copyTreeToCdn(srcDir, relPrefix, filter = null) {
   if (!fs.existsSync(srcDir)) return;
   for (const e of fs.readdirSync(srcDir, { withFileTypes: true })) {
@@ -810,8 +914,8 @@ copyTreeToCdn(path.join(MAPS_SRC, 'radars'), 'radars');
 copyTreeToCdn(MODE_PREVIEWS, 'mode-previews');
 for (const mapId of MAP_PRIORITY) {
   const dir = path.join(MAPS_SRC, mapId);
-  if (!fs.existsSync(path.join(dir, 'render/map.mgp'))) continue;
-  for (const rel of [...MAP_FILES, 'compact-manifest.json', 'READY.json']) {
+  if (!fs.existsSync(path.join(dir, 'render/map.p8b')) && !fs.existsSync(path.join(dir, 'render/map.mgp'))) continue;
+  for (const rel of [...MAP_FILES, 'render/map.p8b', 'compact-manifest.json', 'READY.json']) {
     const full = path.join(dir, rel);
     if (!fs.existsSync(full)) continue;
     copyCdnFile(full, `maps/${mapId}/${rel}`);

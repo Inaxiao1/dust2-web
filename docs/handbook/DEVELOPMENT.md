@@ -39,7 +39,7 @@ node scripts/build-toy-and-cdn.mjs \
 | `artifacts/deploy/toy-package/` | 大厅、战局、带哈希的配置文件和内置素材。查看输出的 `toyPackage.bundledMaps` 和 `hashedShellFiles`。 |
 | `artifacts/deploy/cdn-bundle/` | 地图与媒体资源镜像。`UPLOAD-GUIDE.md` 记录本次构建体积和检查步骤。 |
 
-[发行声明生成脚本](../../scripts/release-notices.mjs)从项目许可证、第三方声明、依赖包和本地许可原文生成 `dist/NOTICE.txt`。Toy 和 CDN 构建会在清理旧目录前校验声明，并分别复制到包根目录。更换库、字体或素材时同步核对版权人和许可版本，更新 [第三方声明](../../THIRD-PARTY-NOTICES.md) 及脚本的条目。验收时在「设置 → 版权与许可」展开 MIT 和第三方说明，确认手机上可以滚动查看全文。
+[发行声明生成脚本](../../scripts/release-notices.mjs)从项目许可证、第三方声明、依赖包和本地许可原文生成 `dist/NOTICE.txt`。网页构建还会保留独立的 `LICENSE.md` 和 `THIRD-PARTY-NOTICES.md`。Toy 和 CDN 构建会在清理旧目录前校验三份文件，并分别复制到包根目录。更换库、字体或素材时同步核对版权人和许可版本，更新 [第三方声明](../../THIRD-PARTY-NOTICES.md) 及脚本的条目。验收时在「设置 → 版权与许可」展开 MIT 和第三方说明，确认手机上可以滚动查看全文。
 
 `--game-origins` 可指定按优先级排列的多个入口，使用逗号分隔。地址和资源映射在打包时写入带哈希的配置文件，修改参数后重新构建。
 

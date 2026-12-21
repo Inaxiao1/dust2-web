@@ -167,7 +167,7 @@ export function privateMapFetcher(config,{fetcher=fetch,cachesApi=globalThis.cac
     if(!fallbackMapBase)return null;
     const extracted=extractMapRelative(original,config);
     if(!extracted)return null;
-    const diskRel=/^(?:map\.json|nav\.json|physics\.f32|physics\.vidx|physics-mask\.u8|physics-groups\.json)$/.test(extracted.relative)?'compiled/'+extracted.relative:extracted.relative;
+    const diskRel=/^(?:map\.json|nav\.json|nav-audit\.json|physics\.f32|physics\.vidx|physics-mask\.u8|physics-groups\.json)$/.test(extracted.relative)?'compiled/'+extracted.relative:extracted.relative;
     const cdnFallback=new URL('./'+config.id+'/'+diskRel,fallbackMapBase);
     cdnFallback.search=original.search;
     return saveToCache(await fetcher(cdnFallback,{...options,mode:'cors',credentials:'omit'}));

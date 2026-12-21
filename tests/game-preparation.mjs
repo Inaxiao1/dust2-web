@@ -7,13 +7,14 @@ import {startingPistolForTeam} from '../shared/weapon-loadout.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 const source=await readFile(new URL('../client/main.js',import.meta.url),'utf8');
-const preparation=source.slice(source.indexOf('async function loadGame('),source.indexOf('\nasync function start(',source.indexOf('async function loadGame(')));
+const preparationStart=source.indexOf('async function prepareSceneAssets(');
+const preparation=source.slice(preparationStart,source.indexOf('\nfunction canAutoSwitchJoin(',preparationStart));
 
 function fixture({download=async()=>{},privateMap=false,map=async()=>({positions:[]})}={}){
  const events=[],element={value:'T',textContent:''};
  const context=vm.createContext({
   AbortController,DOMException,setTimeout,clearTimeout,performance,Promise,
-  loaded:false,privateMap,downloadAbort:null,downloadProgress:()=>{},privateLoadProgress:()=>{},
+  loaded:false,privateMap,PRIVATE_MOVEMENT_MODEL:'source-air-ladders-v2',downloadAbort:null,downloadProgress:()=>{},privateLoadProgress:()=>{},
   flatMapSelected:()=>false,downloadAssets:download,setLoadStage:()=>{},mobileDevice:()=>false,paint:async()=>{},
   modelsReady:true,mapResultCache:privateMap?null:{positions:[]},createMapScene:map,
   diagnostics:{event:()=>{}},audio:{start:async()=>events.push('audio-samples')},
@@ -43,7 +44,7 @@ test('native audio unlock happens in the gesture without reading sample assets',
 
 test('cancelled base prefetch starts no independent audio reader and retry can finish',async()=>{
  let attempt=0;const f=fixture({download:async()=>{if(++attempt===1)throw new DOMException('Cancelled','AbortError');}});
- await assert.rejects(f.run(),{name:'AbortError'});assert.deepEqual(f.events,[]);
+ await assert.rejects(f.run(),{name:'AbortError'});assert.deepEqual(f.events,['released']);
  await f.run();assert.equal(f.events.filter(x=>x==='audio-samples').length,1);assert.equal(f.context.loaded,true);
 });
 
@@ -53,10 +54,24 @@ test('sample preparation waits for successful base prefetch',async()=>{
  assert.deepEqual(f.events,['audio-samples','released']);
 });
 
-test('cancelled original-map preparation does not leave audio sample work running',async t=>{
- if(!preparation.includes('if(privateMap'))return t.skip('Public baseline has no private-map preparation branch');
+test('cancelled original-map preparation releases downloads without starting audio',async()=>{
  const f=fixture({privateMap:true,map:async()=>{throw new DOMException('Cancelled','AbortError');}});
- await assert.rejects(f.run(),{name:'AbortError'});assert.deepEqual(f.events,[]);
+ await assert.rejects(f.run(),{name:'AbortError'});assert.deepEqual(f.events,['released']);
+});
+
+test('GPU retries release downloads and keep the original collision world',async()=>{
+ const positions=new Float32Array(9),map={positions,sharedChannelMask:new Uint8Array([7])};
+ const f=fixture({privateMap:{id:'de_ancient'},map:async()=>map});
+ const physics=[];
+ f.context.initPhysics=(points,_,options)=>physics.push([points,options.sharedChannelMask[0]]);
+ f.context.renderer.compileAsync=async()=>{throw new Error('GPU unavailable');};
+ for(let attempt=1;attempt<=3;attempt++){
+  await assert.rejects(f.run(),/GPU unavailable/);
+  assert.equal(f.events.filter(event=>event==='released').length,attempt);
+  assert.equal(f.context.loaded,false);
+ }
+ assert.equal(map.positions,null);
+ assert.deepEqual(physics,[[positions,7]]);
 });
 
 test('already prepared scene resumes audio without repeating base prefetch',async()=>{

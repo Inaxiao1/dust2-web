@@ -1,9 +1,24 @@
 /* Mobile viewport, loading screen & clean non-overlapping HUD layout */
+:root {
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--toy-safe-top, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--toy-safe-right, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--toy-safe-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--toy-safe-left, 0px));
+}
+.touch-device {
+  --combat-top: max(6px, var(--safe-top));
+}
+.touch-device.toy-host {
+  --combat-top: calc(max(6px, var(--safe-top)) + 48px);
+}
+.touch-device.toy-host.toy-safe-ready {
+  --combat-top: max(52px, var(--safe-top));
+}
 .touch-device .loading-screen {
   height: var(--app-height, 100dvh);
   min-height: 0;
   bottom: auto;
-  padding: max(0px, env(safe-area-inset-top)) max(0px, env(safe-area-inset-right)) max(0px, env(safe-area-inset-bottom)) max(0px, env(safe-area-inset-left));
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 .touch-device .loading-header { padding: 10px 4vw; gap: 12px; flex-shrink: 0; }
 .touch-device .loading-header .wordmark { font-size: 21px; }
@@ -27,7 +42,11 @@
 .touch-device .loading-stat-row { gap: 10px; flex-wrap: wrap; font-size: 10px; }
 .touch-device .loading-step-row { gap: 12px; margin-top: 12px; padding-top: 10px; font-size: 9px; letter-spacing: 0; }
 .touch-device .menu-screen { height: var(--app-height, 100dvh); min-height: 0; overflow: auto; }
-.touch-device .overlay { max-height: var(--app-height, 100dvh); padding: 6px 8px; align-items: center; }
+.touch-device .overlay {
+  max-height: var(--app-height, 100dvh);
+  padding: max(6px, var(--safe-top)) max(8px, var(--safe-right)) max(6px, var(--safe-bottom)) max(8px, var(--safe-left));
+  align-items: center;
+}
 .touch-device .death-screen-card { max-width: 94vw; padding: 10px 12px; gap: 10px; }
 .touch-device .death-screen-keys { color: #efd394; line-height: 1.6; }
 
@@ -56,12 +75,9 @@
    ========================================================================= */
 .touch-device .radar-block {
   position: fixed !important;
-  left: max(8px, env(safe-area-inset-left), var(--toy-safe-left, 0px)) !important;
-  top: max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) !important;
+  left: max(8px, var(--safe-left)) !important;
+  top: var(--combat-top) !important;
   width: 74px !important;
-}
-.touch-device.toy-host .radar-block {
-  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 48px) !important;
 }
 .touch-device #radar {
   width: 74px !important;
@@ -78,25 +94,19 @@
   position: fixed !important;
   left: 50% !important;
   right: auto !important;
-  top: max(5px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) !important;
+  top: max(5px, var(--safe-top)) !important;
   transform: translateX(-50%) scale(0.58) !important;
   transform-origin: top center !important;
 }
 
 .touch-device #kill-feed {
   position: fixed !important;
-  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 38px) !important;
-  right: max(10px, env(safe-area-inset-right), var(--toy-safe-right, 0px)) !important;
+  top: calc(var(--combat-top) + 38px) !important;
+  right: max(10px, var(--safe-right)) !important;
   max-width: 205px !important;
 }
-.touch-device.toy-host #kill-feed {
-  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 86px) !important;
-}
 .touch-device.toy-host .loading-header {
-  padding-top: calc(max(10px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 44px);
-}
-.touch-device.toy-host .death-screen-card {
-  top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 88px) !important;
+  padding-top: max(10px, calc(52px - var(--safe-top)));
 }
 .touch-device .kill-entry {
   font-size: 8.5px !important;
@@ -109,8 +119,8 @@
 /* Bottom-Left: HP + Armor + Money (cleanly below joystick) */
 .touch-device .bottom-left {
   position: fixed !important;
-  left: max(14px, env(safe-area-inset-left), var(--toy-safe-left, 0px)) !important;
-  bottom: max(7px, env(safe-area-inset-bottom), var(--toy-safe-bottom, 0px)) !important;
+  left: max(14px, var(--safe-left)) !important;
+  bottom: max(7px, var(--safe-bottom)) !important;
   display: flex !important;
   flex-direction: row !important;
   align-items: baseline !important;
@@ -126,8 +136,8 @@
 .touch-device .bottom-right {
   position: fixed !important;
   left: auto !important;
-  right: max(14px, env(safe-area-inset-right), var(--toy-safe-right, 0px)) !important;
-  bottom: max(7px, env(safe-area-inset-bottom), var(--toy-safe-bottom, 0px)) !important;
+  right: max(14px, var(--safe-right)) !important;
+  bottom: max(7px, var(--safe-bottom)) !important;
   min-width: 82px;
   text-align: right !important;
 }
@@ -135,14 +145,15 @@
 .touch-device .ammo-stat > b { font-size: 21px !important; line-height: 1; }
 .touch-device .ammo-stat > span { font-size: 11px !important; opacity: 0.82; }
 .touch-device #active-weapon-icon,
-.touch-device #weapon-skin { display: none !important; }
+.touch-device #weapon-skin,
+.touch-device .utility-belt { display: none !important; }
 .touch-device #weapon-name { font-size: 8.5px !important; opacity: 0.85; }
 .touch-device.touch-utility .bottom-right { display: none !important; }
 
 .touch-device #toast {
-  top: 42px !important;
+  top: calc(max(6px, var(--safe-top)) + 36px) !important;
   font-size: 9.5px !important;
-  max-width: 48vw;
+  max-width: min(48vw, calc(100vw - var(--safe-left) - var(--safe-right) - 24px));
   padding: 4px 8px !important;
   white-space: normal;
   line-height: 1.35;
@@ -151,19 +162,19 @@
 }
 .touch-spectator #toast { display: none; }
 .touch-device #kill-cards {
-  transform: translateX(-50%) scale(0.52) !important;
+  transform: translate3d(-50%, 0, 0) scale(0.52) !important;
   transform-origin: 50% 100%;
-  bottom: 44px !important;
+  bottom: calc(var(--safe-bottom) + 44px) !important;
 }
-.touch-device #hud #kill-confirm { bottom: 116px; }
+.touch-device #hud #kill-confirm { bottom: calc(var(--safe-bottom) + 116px); }
 .touch-device #interact-prompt { bottom: 22%; max-width: 200px; }
 .touch-device #center-message { font-size: 12px; top: 24%; }
 
 .touch-device .death-screen-card {
-  top: 56px !important;
+  top: calc(var(--combat-top) + 4px) !important;
   bottom: auto !important;
-  width: min(350px, 72vw) !important;
-  max-width: 72vw;
+  width: min(350px, calc(100vw - var(--safe-left) - var(--safe-right) - 24px), 72vw) !important;
+  max-width: min(72vw, calc(100vw - var(--safe-left) - var(--safe-right) - 24px));
   padding: 7px 10px !important;
   gap: 8px !important;
   box-shadow: none;
@@ -182,6 +193,34 @@
 .touch-device .death-screen-keys { font-size: 8px !important; line-height: 1.4; }
 .touch-device .death-screen-clock strong { font-size: 18px; }
 
+/* The Toy inset can already include the host capsule. Reserve it only once. */
+@media (orientation: landscape) {
+  .touch-device.toy-host {
+    --combat-top: max(52px, var(--safe-top));
+  }
+  .touch-device.toy-host .radar-block { top: var(--combat-top) !important; }
+  .touch-device.toy-host #kill-feed { top: calc(var(--combat-top) + 36px) !important; }
+  .touch-device .bottom-right { min-width: 0; max-width: 20vw; }
+  .touch-device #weapon-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 12px;
+    margin: 0;
+  }
+  .touch-device .ammo-stat { margin: 0; line-height: 1; }
+  .touch-device .ammo-stat > span { line-height: 1; }
+  .touch-device .location-label { line-height: 12px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .touch-device .radar-block, .touch-device #radar { width: 60px !important; }
+  .touch-device #radar { height: 60px !important; }
+}
+@media (orientation: landscape) and (max-width: 720px) {
+  .touch-device .bottom-left { flex-direction: column !important; gap: 0 !important; }
+  .touch-device .money-stat { line-height: 12px; }
+}
+
 /* Spectator mode: hide combat controls including left fire button */
 .touch-spectator #touch-controls .touch-joystick,
 .touch-spectator #touch-controls .touch-fire-left,
@@ -196,7 +235,7 @@
   gap: 8px;
   width: auto;
   height: 40px;
-  bottom: 16px;
+  bottom: calc(var(--touch-bottom) + 8px);
 }
 .touch-spectator #touch-controls .touch-combat button {
   position: static !important;
@@ -207,12 +246,10 @@
 }
 
 @media (orientation: portrait) {
-  .touch-device #toast { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 108px) !important; max-width: 82vw; }
-  .touch-device #kill-feed { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 106px) !important; }
-  .touch-device.toy-host #toast { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 132px) !important; }
-  .touch-device.toy-host #kill-feed { top: calc(max(6px, env(safe-area-inset-top), var(--toy-safe-top, 0px)) + 90px) !important; }
-  .touch-device .death-screen-card { top: 124px !important; max-width: 92vw; width: 92vw !important; }
-  .touch-spectator #touch-controls .touch-combat { bottom: 16px; }
+  .touch-device #toast { top: calc(var(--combat-top) + 108px) !important; max-width: min(82vw, calc(100vw - var(--safe-left) - var(--safe-right) - 24px)); }
+  .touch-device #kill-feed { top: calc(var(--combat-top) + 88px) !important; }
+  .touch-device .death-screen-card { top: calc(var(--combat-top) + 74px) !important; max-width: min(92vw, calc(100vw - var(--safe-left) - var(--safe-right) - 16px)); width: min(92vw, calc(100vw - var(--safe-left) - var(--safe-right) - 16px)) !important; }
+  .touch-spectator #touch-controls .touch-combat { bottom: calc(var(--touch-bottom) + 8px); }
 }
 
 /* Modals on mobile (Shop, Room, Pause, Settings) */
@@ -220,11 +257,12 @@
 .touch-device .pause-card,
 .touch-device .room-card,
 .touch-device .equipment-card {
-  max-height: calc(var(--app-height, 100dvh) - 16px);
-  margin: 8px auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0 auto;
   overflow: auto;
 }
-.touch-device .pause-card { padding: 16px 20px; width: min(440px, 94vw); }
+.touch-device .pause-card { padding: 16px 20px; width: min(440px, 100%); }
 .touch-device .pause-card h2 { font-size: 22px; margin: 6px 0; }
 .touch-device .pause-card p { font-size: 11px; }
 .touch-device .equipment-columns {
@@ -233,7 +271,7 @@
   grid-template-columns: repeat(5, minmax(130px, 1fr));
 }
 .touch-device .equipment-columns > section { min-width: 130px; }
-.touch-device .equipment-card > header { position: sticky; top: -1px; background: inherit; z-index: 2; }
+.touch-device .equipment-card > header { position: sticky; top: 0; background: var(--ig-bg, #12151a); z-index: 4; }
 .touch-device .equipment-card #close-buy { min-height: 40px; }
 .touch-device .equipment-card footer { display: none; }
 .touch-device .equipment-card,
@@ -245,8 +283,8 @@
   display: flex;
   flex-direction: column;
   width: min(760px, 100%);
-  height: calc(var(--app-height, 100dvh) - 16px);
-  max-height: calc(var(--app-height, 100dvh) - 16px);
+  height: 100%;
+  max-height: 100%;
   padding: 0;
   overflow: hidden;
 }

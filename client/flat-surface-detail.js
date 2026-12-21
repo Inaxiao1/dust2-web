@@ -777,7 +777,11 @@ export function applySurfaceDetail(material, texture, mapId) {
       shader.uniforms.uMossColor = {value:new Vector3(...(atm.mossColor || [0.15, 0.22, 0.10]))};
       shader.uniforms.uSandColor = {value:new Vector3(...(atm.sandColor || [0.38, 0.29, 0.17]))};
       shader.uniforms.uFogStrength = {value:atm.fogStrength};
-      shader.uniforms.uHighQuality = {value:target.userData.highQuality ? 1.0 : 0.0};
+      // Variants of this material share one live quality setting. Storing
+      // every compiled uniform table kept obsolete programs' textures alive.
+      const quality = target.userData.surfaceUniforms?.uHighQuality || {value:0};
+      quality.value = target.userData.highQuality ? 1.0 : 0.0;
+      shader.uniforms.uHighQuality = quality;
       if (arenaPbr) {
         const styleId = target.userData.visualStyle || globalThis.__CS2_VISUAL_STYLE__ || getStoredVisualStyle();
         const sharedLook = getSharedVisualStyleUniforms(styleId);
@@ -788,12 +792,6 @@ export function applySurfaceDetail(material, texture, mapId) {
         shader.uniforms.uLookC = sharedLook.uLookC;
       }
       target.userData.surfaceUniforms = shader.uniforms;
-      if (!Array.isArray(target.userData.surfaceUniformsList)) {
-        target.userData.surfaceUniformsList = [];
-      }
-      if (!target.userData.surfaceUniformsList.includes(shader.uniforms)) {
-        target.userData.surfaceUniformsList.push(shader.uniforms);
-      }
     }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>

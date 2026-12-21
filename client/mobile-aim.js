@@ -3,19 +3,71 @@ import {AimAssist,smokeOccludes} from '../shared/aim-assist.js';
 import {nativeHost} from './native-host.js';
 const ZERO=()=>({yaw:0,pitch:0}),RAD=Math.PI/180;
 const OFF_STATUS='陀螺仪已关闭',READY_STATUS='进入对局后启用';
+function quarterTurn(value){
+ if(!Number.isFinite(value)||value%90!==0)return null;
+ return (value%360+360)%360;
+}
+function isAppleWebKitTouch(){
+ const nav=globalThis.navigator;
+ const ua=String(nav?.userAgent||'');
+ return /(iPad|iPhone|iPod)/i.test(ua)||(/Macintosh/i.test(ua)&&Number(nav?.maxTouchPoints||0)>1);
+}
+
 export class MobileAim{
  constructor({storage,raycast,onStatus=()=>{}}){
   Object.assign(this,{storage,raycast,onStatus});this.settings=normalizeMotion(storage.readJSON(MOTION_KEY));this.motion=new MotionInput();this.assist=new AimAssist();this.manual=ZERO();this.active=false;this.source='none';this.lastInput='none';this.lastManualAt=-Infinity;this.lastSensorAt=-Infinity;this.authorized=false;this._permissionPrompted=false;this.status=this.settings.mode==='off'?OFF_STATUS:READY_STATUS;this.native=false;this.generation=0;
-  this.handleMotion=e=>{const r=e.rotationRate;if(!r||![r.beta,r.gamma,r.alpha].every(Number.isFinite)||this.source==='orientation')return;this.source='motion';this.sample({rate:{x:r.beta*RAD,y:r.gamma*RAD,z:r.alpha*RAD},time:e.timeStamp,rotation:this.screenAngle()});};
-  this.handleOrientation=e=>{if(this.source==='motion'||![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;this.source='orientation';this.sample({quaternion:browserQuaternion(e.alpha,e.beta,e.gamma),time:e.timeStamp,rotation:this.screenAngle()});};
+  this.landscapeSide=null;
+  this.handleMotion=e=>{
+   const r=e.rotationRate;
+   if(!r||![r.beta,r.gamma,r.alpha].every(Number.isFinite)||this.source==='orientation')return;
+   this.source='motion';
+   const g=e.accelerationIncludingGravity;
+   this.observeGravity(g&&isAppleWebKitTouch()?{x:-g.x,y:-g.y,z:Number.isFinite(g.z)?-g.z:g.z}:g);
+   this.sample({rate:{x:r.beta*RAD,y:r.gamma*RAD,z:r.alpha*RAD},time:e.timeStamp,rotation:this.screenAngle()});
+  };
+  this.handleOrientation=e=>{
+   if(this.source==='motion'||![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;
+   this.source='orientation';
+   const beta=e.beta*RAD,gamma=e.gamma*RAD;
+   this.observeGravity({x:-Math.cos(beta)*Math.sin(gamma),y:Math.sin(beta),z:Math.cos(beta)*Math.cos(gamma)});
+   this.sample({quaternion:browserQuaternion(e.alpha,e.beta,e.gamma),time:e.timeStamp,rotation:this.screenAngle()});
+  };
   nativeHost.listeners.add(m=>{if(m.type==='motion'&&this.native&&this.active)this.sample(m);});
   document.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'){this.lastInput='mouse';this.assist.reset();}else if(e.pointerType==='touch')this.lastInput='touch';},true);
   window.addEventListener('blur',()=>this.setActive(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)this.setActive(false);});
-  screen.orientation?.addEventListener?.('change',()=>this.calibrate());
+  const resetOrientation=()=>{
+   this.landscapeSide=null;
+   if(!this.native)this.calibrate();
+  };
+  screen.orientation?.addEventListener?.('change',resetOrientation);
+  window.addEventListener('orientationchange',resetOrientation);
   storage.subscribe?.(key=>{if(key===MOTION_KEY)this.applySettings(normalizeMotion(storage.readJSON(MOTION_KEY)));});
   if(nativeHost.installed)nativeHost.request('motionCapabilities').then(m=>{this.native=!!m.available;this.engine=m.engine;this.reportStatus(m.available?'原生陀螺仪就绪':'设备没有可用陀螺仪');}).catch(()=>this.reportStatus('使用浏览器传感器'));
  }
- screenAngle(){return screen.orientation?.angle??window.orientation??0;}
+ observeGravity(gravity){
+  if(!gravity||!Number.isFinite(gravity.x)||!Number.isFinite(gravity.y))return;
+  // Keep the last known side while the phone is flat or passing through a diagonal.
+  const magnitude=Math.hypot(gravity.x,gravity.y,gravity.z??0);
+  if(Math.abs(gravity.x)>Math.max(magnitude*.35,Math.abs(gravity.y)*1.5)){
+   this.landscapeSide=gravity.x>0?90:270;
+  }
+ }
+ screenAngle(){
+  const angle=quarterTurn(screen.orientation?.angle);
+  const legacy=quarterTurn(window.orientation);
+  const type=screen.orientation?.type;
+  const landscape=window.innerWidth>window.innerHeight;
+  if(angle===90||angle===270)return angle;
+  if(landscape&&(legacy===90||legacy===270))return legacy;
+  if(landscape){
+   if(this.landscapeSide!==null)return this.landscapeSide;
+   // Landscape-native displays can legitimately report zero in landscape.
+   if(type?.startsWith('landscape')&&angle!==null)return angle;
+   if(type==='landscape-secondary'||type==='portrait-secondary')return 270;
+   return 90;
+  }
+  return angle??legacy??0;
+ }
  reportStatus(status){this.status=this.settings.mode==='off'?OFF_STATUS:status;this.onStatus(this.status);}
  configure(patch){
   this.applySettings(normalizeMotion({...this.settings,...patch}));
@@ -48,7 +100,7 @@ export class MobileAim{
    this.reportStatus(this.authorized?'等待传感器数据':'传感器不可用或未获授权 · 可继续触屏操作');
   }catch{this.authorized=false;this.reportStatus('传感器权限未开启 · 可继续触屏操作');}
  }
- setActive(value){const active=!!value&&this.authorized&&this.settings.mode!=='off';if(active===this.active)return;this.active=active;this.generation++;this.motion.reset();this.source='none';this.lastSensorAt=-Infinity;
+ setActive(value){const active=!!value&&this.authorized&&this.settings.mode!=='off';if(active===this.active)return;this.active=active;this.generation++;this.landscapeSide=null;this.motion.reset();this.source='none';this.lastSensorAt=-Infinity;
   window.removeEventListener('devicemotion',this.handleMotion);window.removeEventListener('deviceorientation',this.handleOrientation);
   const generation=this.generation;
   if(this.native)nativeHost.request(active?'startMotion':'stopMotion').catch(error=>{if(active&&generation===this.generation){this.active=false;this.authorized=false;this.motion.reset();this.reportStatus(error.message+' · 可继续触屏操作');}});

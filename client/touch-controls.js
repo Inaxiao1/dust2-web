@@ -33,6 +33,7 @@ export class TouchControls {
      <button class="touch-use" type="button" data-action="interact" data-layout-id="interact">拾取</button>
    </div>
    <div class="touch-weapons">
+     <button type="button" data-action="inspect" data-layout-id="inspect" aria-label="检视武器">检视</button>
      <button type="button" data-action="primary" data-layout-id="primary" data-slot="1">主枪</button>
      <button type="button" data-action="secondary" data-layout-id="secondary" data-slot="2">手枪</button>
      <button type="button" data-action="knife" data-layout-id="knife" data-slot="3">刀</button>
@@ -139,7 +140,7 @@ export class TouchControls {
   this.state=state;if(this.previewOnly)return;
   document.body.classList.toggle('touch-spectator',state.spectator);document.body.classList.toggle('touch-utility',state.slot===4);if(!this.enabled||!this.active)return;
   for(const b of this.buttons){const a=b.dataset.action;const combat=['fire','altFire','reload'].includes(a),movement=['jump','crouch','walk'].includes(a),equipment=['primary','secondary','knife','utility','bomb','drop','interact'].includes(a);
-   b.disabled=(combat&&!state.combat&&!(state.equipment&&state.burstWeapon&&a==='altFire')&&!(state.spectator&&state.canCycle!==false&&['fire','altFire'].includes(a)))||(movement&&!state.moving)||(equipment&&!state.equipment&&!(a==='interact'&&state.canTakeBot))||(a==='buy'&&!state.alive);
+   b.disabled=(combat&&!state.combat&&!(state.equipment&&state.burstWeapon&&a==='altFire')&&!(state.spectator&&state.canCycle!==false&&['fire','altFire'].includes(a)))||(movement&&!state.moving)||(equipment&&!state.equipment&&!(a==='interact'&&state.canTakeBot))||(a==='inspect'&&(!state.alive||state.spectator))||(a==='buy'&&!state.alive);
    if(b.dataset.slot){const slot=Number(b.dataset.slot);b.disabled||=!state.slots.includes(slot);b.classList.toggle('selected',state.slot===slot);}
   }
   const fireLabel=state.spectator?'下一位':state.slot===4?'投掷':state.slot===5?'下包':'开火';

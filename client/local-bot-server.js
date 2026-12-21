@@ -11,6 +11,7 @@ import { PrivateMapBots } from '../server/private-map-bots.js';
 import { edgeGoals } from '../scripts/maps/navigation-movement.mjs';
 import { sightBlocked, raycastGrenadeWorld, raycastWorldContact } from '../shared/physics.js';
 import { MIRAGE_JUMP_IDENTITY, MIRAGE_JUMP_LINKS } from '../shared/private-map-jump-links.js';
+import { applyCompactNavAudit } from '../shared/compact-nav-audit.js';
 import { PrivateMapBreakables } from '../shared/private-map-breakables.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../shared/online-build.js';
 import { PRIMARY_WEAPONS } from '../shared/weapons.js';
@@ -24,7 +25,7 @@ const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 const WS_CLOSED = 3;
 
-function buildLazyEdgePlans(graph, jumpLinks) {
+function buildLazyEdgePlans(graph, jumpLinks, edgeModes = null) {
   const cache = new Map();
   for (const link of jumpLinks) {
     cache.set(`${link.navFrom}>${link.navTo}`, { mode: 'scripted-jump', link });
@@ -43,8 +44,9 @@ function buildLazyEdgePlans(graph, jumpLinks) {
         cache.set(key, null);
         return null;
       }
-      const dy = (b.y || 0) - (a.y || 0);
-      const mode = dy > 0.32 ? 'jump' : (a.crouch || b.crouch ? 'crouch' : 'walk');
+      const mode = edgeModes
+        ? (edgeModes.get(key) || 'walk')
+        : ((b.y || 0) - (a.y || 0) > 0.32 ? 'jump' : (a.crouch || b.crouch ? 'crouch' : 'walk'));
       const plan = { mode, goals: edgeGoals(a, b, mode) };
       cache.set(key, plan);
       return plan;
@@ -52,25 +54,43 @@ function buildLazyEdgePlans(graph, jumpLinks) {
   };
 }
 
-function buildLocalPrivateMapRuntime({ mapConfig, meta, nav, breakableCollision }) {
+function buildLocalPrivateMapRuntime({ mapConfig, meta, nav, navAudit = null, breakableCollision }) {
   const jumpLinks = mapConfig?.id === MIRAGE_JUMP_IDENTITY.mapId
     && mapConfig?.sourceSha256 === MIRAGE_JUMP_IDENTITY.sourceSha256
     && mapConfig?.physicsSha256 === MIRAGE_JUMP_IDENTITY.physicsSha256
     ? MIRAGE_JUMP_LINKS
     : [];
   const jumpEdgeSet = new Set(jumpLinks.map((l) => `${l.navFrom}>${l.navTo}`));
-  const nodes = Array.isArray(nav) ? nav.map((n) => ({ ...n, neighbors: Array.isArray(n.neighbors) ? [...n.neighbors] : [] })) : [];
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  for (const link of jumpLinks) {
-    const from = nodeById.get(link.navFrom);
-    if (from && !from.neighbors.includes(link.navTo)) from.neighbors.push(link.navTo);
+  let nodes;
+  let graph;
+  let edgeModes = null;
+  if (navAudit?.v === 1 && Array.isArray(nav)) {
+    const applied = applyCompactNavAudit(nav, navAudit);
+    nodes = applied.nodes;
+    edgeModes = applied.edgeModes;
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    for (const link of jumpLinks) {
+      if (!applied.stands.has(link.navFrom) || !applied.stands.has(link.navTo)) continue;
+      const from = nodeById.get(link.navFrom);
+      if (from && !from.neighbors.includes(link.navTo)) from.neighbors.push(link.navTo);
+    }
+    graph = new MapTacticalGraph(meta, nodes, {
+      standAllowed: (n) => applied.stands.has(n.id),
+      edgeAllowed: (a, b) => applied.accepted.has(`${a.id}>${b.id}`) || jumpEdgeSet.has(`${a.id}>${b.id}`),
+    });
+  } else {
+    nodes = Array.isArray(nav) ? nav.map((n) => ({ ...n, neighbors: Array.isArray(n.neighbors) ? [...n.neighbors] : [] })) : [];
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    for (const link of jumpLinks) {
+      const from = nodeById.get(link.navFrom);
+      if (from && !from.neighbors.includes(link.navTo)) from.neighbors.push(link.navTo);
+    }
+    graph = new MapTacticalGraph(meta, nodes, {
+      standAllowed: () => true,
+      edgeAllowed: (a, b) => jumpEdgeSet.has(`${a.id}>${b.id}`) || Math.abs((b.y || 0) - (a.y || 0)) < 1.65,
+    });
   }
-
-  const graph = new MapTacticalGraph(meta, nodes, {
-    standAllowed: () => true,
-    edgeAllowed: (a, b) => jumpEdgeSet.has(`${a.id}>${b.id}`) || Math.abs((b.y || 0) - (a.y || 0)) < 1.65,
-  });
-  const plans = buildLazyEdgePlans(graph, jumpLinks);
+  const plans = buildLazyEdgePlans(graph, jumpLinks, edgeModes);
   const activeBreakables = breakableCollision || new PrivateMapBreakables(mapConfig?.breakables || [], {});
   const glassTriangle = (index) => activeBreakables?.atTriangle?.(2, index)?.material === 'glass';
   const world = {
@@ -96,7 +116,7 @@ function buildLocalPrivateMapRuntime({ mapConfig, meta, nav, breakableCollision 
   };
 }
 
-export function createLocalBotSocket({ mapConfig, meta, nav, breakableCollision = null, onStatus = null } = {}) {
+export function createLocalBotSocket({ mapConfig, meta, nav, navAudit = null, breakableCollision = null, onStatus = null } = {}) {
   const target = new EventTarget();
   let state = WS_CONNECTING;
   let room = null;
@@ -118,7 +138,7 @@ export function createLocalBotSocket({ mapConfig, meta, nav, breakableCollision 
   const emitError = (code, message) => emitToClient({ type: 'error', code, message });
 
   const localRuntime = mapConfig && meta && nav
-    ? buildLocalPrivateMapRuntime({ mapConfig, meta, nav, breakableCollision })
+    ? buildLocalPrivateMapRuntime({ mapConfig, meta, nav, navAudit, breakableCollision })
     : null;
 
   const dummyServerSocket = {

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {releaseNotices, noticeText} from './scripts/release-notices.mjs';
 const notices = releaseNotices();
@@ -8,6 +9,9 @@ export default defineConfig({
     name: 'release-notices',
     generateBundle() {
       this.emitFile({type: 'asset', fileName: 'NOTICE.txt', source: noticeText(notices)});
+      for (const fileName of ['LICENSE.md', 'THIRD-PARTY-NOTICES.md']) {
+        this.emitFile({type: 'asset', fileName, source: readFileSync(new URL(fileName, import.meta.url))});
+      }
     },
   }],
   base: './',

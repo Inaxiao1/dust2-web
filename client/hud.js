@@ -105,7 +105,8 @@ export class HUD {
     const bomb = snapshot.bomb || {};
     const mode = snapshot.mode === 'defuse' ? 'defuse' : 'deathmatch';
     const weapon = EQUIPMENT[self.weapon] || getWeapon(self.weapon || 'pistol');
-    document.getElementById('hud')?.setAttribute('data-team',self.team);
+    const hud=document.getElementById('hud');
+    if(hud && hud.getAttribute('data-team')!==self.team)hud.setAttribute('data-team',self.team);
 
     this.text('score-ct', number(snapshot.scores?.CT));
     this.text('score-t', number(snapshot.scores?.T));
@@ -117,8 +118,20 @@ export class HUD {
     const network = this.elements['network-status'];
     if (network) network.style.color = time - this.receivedAt > 2500 ? '#f09b83' : '';
     this.text('health', Math.ceil(clamp(self.health, 0, 999)));
-    const hud=document.getElementById('hud');
-    if(hud){hud.style.setProperty('--health-ratio',String(clamp(self.health,0,100)/100));hud.style.setProperty('--ammo-ratio',String(weapon.magazine?clamp(number(self.ammo)/weapon.magazine,0,1):0));hud.dataset.lowHealth=String(self.alive&&number(self.health)<=25);hud.dataset.phase=snapshot.round?.phase||'waiting';hud.dataset.bombPlanted=String(snapshot.bomb?.state==='planted');hud.dataset.ammoVisible=String(weapon.slot<3);}
+    if(hud){
+      const healthRatio=String(clamp(self.health,0,100)/100);
+      const ammoRatio=String(weapon.magazine?clamp(number(self.ammo)/weapon.magazine,0,1):0);
+      const lowHealth=String(self.alive&&number(self.health)<=25);
+      const phase=snapshot.round?.phase||'waiting';
+      const bombPlanted=String(snapshot.bomb?.state==='planted');
+      const ammoVisible=String(weapon.slot<3);
+      if(this._hudHealthRatio!==healthRatio){this._hudHealthRatio=healthRatio;hud.style.setProperty('--health-ratio',healthRatio);}
+      if(this._hudAmmoRatio!==ammoRatio){this._hudAmmoRatio=ammoRatio;hud.style.setProperty('--ammo-ratio',ammoRatio);}
+      if(hud.dataset.lowHealth!==lowHealth)hud.dataset.lowHealth=lowHealth;
+      if(hud.dataset.phase!==phase)hud.dataset.phase=phase;
+      if(hud.dataset.bombPlanted!==bombPlanted)hud.dataset.bombPlanted=bombPlanted;
+      if(hud.dataset.ammoVisible!==ammoVisible)hud.dataset.ammoVisible=ammoVisible;
+    }
     this.text('armor', `护甲 ${Math.round(clamp(self.armor, 0, 999))}${self.helmet?' · 头盔':''}${self.defuseKit?' · 拆弹器':''}`);
     this.armorValue.textContent=String(Math.round(clamp(self.armor,0,999)));this.armorDisplay.setAttribute('aria-label',this.elements.armor?.textContent||'');
     if(this.armorHelmet!==!!self.helmet){this.armorHelmet=!!self.helmet;this.armorIcon.src=uiIconUrl(self.helmet?'hudHelmet':'hudArmor');}
@@ -283,8 +296,13 @@ export class HUD {
     }
     this.deathScreen.event(event, snapshot, myId);
     const players = snapshot?.players || [];
-    const me = players.find(player => player.id === myId) || this.lastSelf;
-    this.killCards.update(snapshot,me);
+    if (event.type === 'kill') {
+      const rawMe = players.find(player => player.id === myId);
+      const me = (this.lastSelf && this.lastSelf.id === myId)
+        ? (rawMe && (Number(rawMe.roundKills) > Number(this.lastSelf.roundKills || 0) || Number(rawMe.lifeKills) > Number(this.lastSelf.lifeKills || 0)) ? rawMe : this.lastSelf)
+        : (rawMe || this.lastSelf);
+      this.killCards.update(snapshot, me);
+    }
     const find = id => players.find(player => player.id === id);
     if (event.type === 'shot') {
       const shooter = find(event.shooterId);

@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>场景实验室 · 01</title>
+<style>
+*{box-sizing:border-box}body{background:#0d1218;color:#ebf1f6;font:15px system-ui;margin:auto;max-width:960px;padding:4vw}header,footer{display:flex;justify-content:space-between;align-items:center}header{font:12px monospace;letter-spacing:2px;color:#9db2c5}main{display:grid;grid-template-columns:1.25fr 1fr;gap:16px}section{background:#171f28;border:1px solid #2b3642;padding:18px;border-radius:12px}h1{font-size:28px}h2{font-size:16px;margin:0 0 12px}canvas{width:100%;display:block;border-radius:6px}p{color:#a1b4c3;font-size:13px;line-height:1.7}button{border:none;cursor:pointer;background:#304050;color:white;padding:12px;border-radius:5px;font-weight:bold}button:first-child{background:#b4f65b;color:#13231c}button:hover{filter:brightness(1.12)}output{color:#b4f65b}footer{gap:6px;margin-top:16px}kbd{color:#c5e395}figure{margin:0 0 12px}figcaption{display:flex;justify-content:space-between;margin:6px 0;font-size:12px;color:#b1becb}@media(max-width:650px){main{grid-template-columns:1fr}}
+</style>
+<header><span>FIELD LAB　/　01</span>LOCAL PROTOTYPE</header>
+<h1>门体交互与涂装打样</h1>
+<main><section><h2>铰链门　·　俯视</h2>
+<canvas id="plan" width="800" height="680"></canvas>
+<footer><button id="use">开关门 E</button><button id="block">移入阻挡物</button><output id="state">关闭</output></footer>
+<p>绿色为操作员，橙色为阻挡物。点击开关或按 <kbd>E</kbd>，开合中可反向操作。门被挡住时会停下，移开阻挡物后继续。</p></section>
+<section><h2>原创涂装　·　色板</h2><div id="swatches"></div><p>点击色板切换门板材质，观察图案在不同角度下的辨识度。色板尚未应用到武器模型。</p></section></main>
+<script>
+/* engine */
+const door=makePanel({x:0,y:0,z:0,width:1.4,height:2.3,thickness:.09});
+const user={x:.75,z:-.45,y:0,radius:.22,height:1.8,alive:true};
+const obstacle={...user,x:.86,z:.84};
+const $=id=>document.getElementById(id),ctx=$('plan').getContext('2d');
+let obstruct=false,finish,last=0;
+const designs=[['潮汐线','#052b42','#13a8b6','#b2fffb'],['暮色断层','#271738','#ad4186','#ffb64c'],['极地信标','#253347','#cad6df','#ff5835']];
+designs.forEach(([name,bg,a,b],n)=>{
+const f=document.createElement('figure'),c=document.createElement('canvas');c.width=700;c.height=150;
+const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,700,150);
+if(!n){for(let i=-8;i<26;i++){g.beginPath();g.strokeStyle=i%6?a:b;g.lineWidth=i%6?2:5;for(let x=0;x<=700;x+=2)g.lineTo(x,i*9+30*Math.sin(x/64+i*.12)+17*Math.cos(x/31-i*.21));g.stroke()}}
+if(n===1){for(let i=0;i<26;i++){let x=i*33-70;g.fillStyle=i%4?a:b;g.beginPath();g.moveTo(x,0);g.lineTo(x+27,0);g.lineTo(x-40+48*Math.cos(i),150);g.lineTo(x-68,150);g.fill()}}
+if(n===2){g.transform(1,0,-.35,1,0,0);for(let i=0;i<16;i++){g.fillStyle=i%6===3?b:a;g.fillRect(i*52,0,46,150);g.fillStyle=bg;for(let j=0;j<4;j++)g.fillRect(i*52+5,15+j*6,11,2)}}
+f.innerHTML='<figcaption><span>'+name+'</span><span>F / 0'+(n+1)+'</span></figcaption>';f.prepend(c);$('swatches').append(f);c.style.cursor='pointer';c.onclick=()=>finish=c;if(!n)finish=c;
+});
+$('use').onclick=()=>togglePanel(door,user);
+onkeydown=e=>{if(e.code==='KeyE'&&!e.repeat)$('use').click()};
+$('block').onclick=()=>{obstruct=!obstruct;$('block').textContent=obstruct?'移开阻挡物':'移入阻挡物'};
+function frame(now){
+if(obstruct&&panelDistance(door,obstacle)<obstacle.radius){obstruct=false;$('block').textContent='移入阻挡物'}
+advancePanel(door,Math.min(.05,(now-last)/1000),obstruct?[user,obstacle]:[user]);last=now;
+ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#10171e';ctx.fillRect(0,0,800,680);
+ctx.translate(200,205);ctx.scale(280,280);
+ctx.fillStyle='#22303a';for(let x=-.7;x<2.2;x+=.1){ctx.fillRect(x,-1,.003,3);ctx.fillRect(-1,x,4,.003)}
+ctx.fillStyle='#5d7184';ctx.fillRect(-1,-.08,1,.16);ctx.fillRect(1.41,-.08,1,.16);
+ctx.strokeStyle='#81a2bb';ctx.lineWidth=.008;ctx.setLineDash([.03,.03]);ctx.beginPath();ctx.arc(0,0,1.4,0,Math.PI/2);ctx.stroke();
+for(const p of obstruct?[user,obstacle]:[user]){ctx.fillStyle=p===user?'#b4f65b':'#ff924a';ctx.beginPath();ctx.arc(p.x,p.z,p.radius,0,Math.PI*2);ctx.fill()}
+ctx.rotate(door.travel*door.swing);ctx.drawImage(finish,0,-.045,1.4,.09);ctx.fillStyle='white';ctx.beginPath();ctx.arc(0,0,.035,0,Math.PI*2);ctx.fill();
+$('state').value=(door.blocked?'受阻':door.travel===1?'开启':door.travel===0?'关闭':door.target?'开启中':'关闭中')+' '+Math.round(door.travel*90)+'°';
+requestAnimationFrame(frame)}
+requestAnimationFrame(frame)
+</script></html>

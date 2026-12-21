@@ -45,6 +45,89 @@ test('browser permission, touch/gyro coexistence, focus and mouse arbitration',a
   aim.update(args());aim.sample({rate:{x:1,y:0,z:0},time:100,rotation:90});aim.sample({rate:{x:1,y:0,z:0},time:110,rotation:90});aim.calibrate();assert.equal(aim.update(args()).yaw,0);
   orientation.angle=270;orientation.dispatchEvent(new Event('change'));assert.equal(aim.update(args()).yaw,0);
  });
+ await t.test('landscape WebViews map both sensor axes even with a stale portrait angle',()=>{
+  const phone=(angle,legacy,type)=>{
+   orientation.angle=angle;
+   orientation.type=type;
+   win.orientation=legacy;
+   win.dispatchEvent(new Event('orientationchange'));
+  };
+  const turn=(beta,gamma,gravity)=>{
+   for(const timeStamp of [10,20]){
+    const event=Object.assign(new Event('devicemotion'),{
+     rotationRate:{alpha:0,beta,gamma},accelerationIncludingGravity:gravity
+    });
+    Object.defineProperty(event,'timeStamp',{value:timeStamp});
+    win.dispatchEvent(event);
+   }
+   return aim.update(args());
+  };
+  const check=(result,yaw,pitch)=>{
+   assert.ok(Math.abs(result.yaw-yaw)<1e-8);
+   assert.ok(Math.abs(result.pitch-pitch)<1e-8);
+  };
+  const degree=Math.PI/180;
+  win.innerWidth=844;
+  win.innerHeight=390;
+  aim.update(args());
+  try{
+   phone(0,90,'portrait-primary');
+   check(turn(100,0),-degree,0);
+   phone(0,-90,'portrait-primary');
+   check(turn(0,100),0,-degree);
+   phone(undefined,undefined,undefined);
+   check(turn(100,0,{x:-8,y:0,z:5}),degree,0);
+   assert.equal(aim.screenAngle(),270);
+   aim.observeGravity({x:0.1,y:0,z:9.8});
+   assert.equal(aim.screenAngle(),270);
+   phone(0,undefined,'landscape-primary');
+   check(turn(100,0,{x:0,y:8,z:5}),0,degree);
+   phone(0,undefined,'portrait-primary');
+   check(turn(0,100),0,degree);
+   phone(0,undefined,'landscape-primary');
+   check(turn(100,0,{x:8,y:0,z:5}),-degree,0);
+   win.innerWidth=390;
+   win.innerHeight=844;
+   phone(0,0,'portrait-primary');
+   check(turn(100,0),0,degree);
+  }finally{
+   delete win.innerWidth;
+   delete win.innerHeight;
+   delete win.orientation;
+   delete orientation.type;
+   orientation.angle=270;
+   aim.clear();
+  }
+ });
+ await t.test('orientation-only WebViews rebase on landscape changes without a camera jump',()=>{
+  win.innerWidth=844;
+  win.innerHeight=390;
+  orientation.angle=0;
+  aim.update(args());
+  const tilt=(gamma,timeStamp)=>{
+   const event=Object.assign(new Event('deviceorientation'),{alpha:0,beta:0,gamma});
+   Object.defineProperty(event,'timeStamp',{value:timeStamp});
+   win.dispatchEvent(event);
+  };
+  try{
+   tilt(-50,10);
+   tilt(-49,20);
+   const result=aim.update(args());
+   assert.ok(Math.abs(result.pitch-Math.PI/180)<1e-8);
+   assert.ok(Math.abs(result.yaw)<1e-8);
+   tilt(-48,30);
+   win.dispatchEvent(new Event('orientationchange'));
+   tilt(50,40);
+   assert.equal(aim.update(args()).pitch,0);
+   tilt(51,50);
+   assert.ok(Math.abs(aim.update(args()).pitch+Math.PI/180)<1e-8);
+  }finally{
+   delete win.innerWidth;
+   delete win.innerHeight;
+   orientation.angle=270;
+   aim.clear();
+  }
+ });
  await t.test('scope-only mode gates sampling and settings survive export storage',()=>{aim.configure({mode:'scope',assist:'low',horizontal:2});aim.update(args());assert.equal(aim.active,false);aim.update({...args(),zoom:1,fov:40});assert.equal(aim.active,true);assert.equal(JSON.parse(saved.get(MOTION_KEY)).horizontal,2);aim.clear();});
  await t.test('turning off drops queued and late motion, persists after reload, and applies restored settings live',()=>{
   const queueRotation=()=>{
@@ -112,5 +195,39 @@ test('browser permission, touch/gyro coexistence, focus and mouse arbitration',a
   await fresh.authorize({once:true});assert.equal(promptCalls,2);
   await fresh.authorize({once:true});assert.equal(promptCalls,2);
   await fresh.authorize();assert.equal(promptCalls,4);
+ });
+ await t.test('iOS devicemotion negates CoreMotion gravity sign for landscape side detection',()=>{
+  const prevUa=globalThis.navigator.userAgent;
+  globalThis.navigator.userAgent='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
+  win.innerWidth=844;
+  win.innerHeight=390;
+  orientation.angle=0;
+  delete orientation.type;
+  delete win.orientation;
+  aim.configure({mode:'always'});
+  aim.authorized=true;
+  pointer('touch');
+  aim.update(args());
+  const fireGravity=gx=>{
+   const event=Object.assign(new Event('devicemotion'),{
+    rotationRate:{alpha:0,beta:0,gamma:0},accelerationIncludingGravity:{x:gx,y:0,z:5}
+   });
+   Object.defineProperty(event,'timeStamp',{value:10});
+   win.dispatchEvent(event);
+  };
+  try{
+   // On iOS, gravity.x = -9.8 corresponds to Android +9.8 -> landscape angle 90.
+   fireGravity(-9.8);
+   assert.equal(aim.screenAngle(),90);
+   // On iOS, gravity.x = +9.8 corresponds to Android -9.8 -> landscape angle 270.
+   fireGravity(9.8);
+   assert.equal(aim.screenAngle(),270);
+  }finally{
+   globalThis.navigator.userAgent=prevUa;
+   delete win.innerWidth;
+   delete win.innerHeight;
+   orientation.angle=270;
+   aim.clear();
+  }
  });
 });

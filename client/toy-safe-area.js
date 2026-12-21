@@ -1,5 +1,12 @@
-import { isToyEnvironment } from '../scripts/maps/mode-ui/toy-identity.js';
+import {
+  isBiliToyApp,
+  isToyHostContainer as isSharedToyHostContainer,
+  mountToyContainer,
+  requestToyLandscapeImmersive,
+} from '../scripts/maps/mode-ui/toy-container.js';
 import { getStaticRuntime } from '../shared/static-runtime.js';
+
+export { isBiliToyApp, mountToyContainer, requestToyLandscapeImmersive };
 
 /**
  * Detects whether the current match page is running inside a Bilibili Toy container
@@ -11,53 +18,16 @@ export function isToyHostContainer(
   doc = globalThis.document,
   nav = globalThis.navigator,
 ) {
-  const ua = String(nav?.userAgent || '');
   return Boolean(
-    isToyEnvironment(win, doc) ||
-    getStaticRuntime() ||
-    /\b(?:BiliApp|BiliHarmony)\b/i.test(ua),
+    isSharedToyHostContainer(win, doc, nav) ||
+    getStaticRuntime(),
   );
 }
 
-export function mountToySafeArea({
-  win = globalThis.window,
-  doc = globalThis.document,
-  nav = globalThis.navigator,
-} = {}) {
-  if (!doc?.body || !doc?.documentElement) return () => {};
-  const isToy = isToyHostContainer(win, doc, nav);
-  doc.body.classList.toggle('toy-host', isToy);
-  if (!isToy) return () => {};
-
-  const applySafeArea = (state) => {
-    const sa = state?.safeArea;
-    if (!sa || typeof sa !== 'object') return;
-    const toPx = (v) => `${Math.max(0, Math.round(Number(v) || 0))}px`;
-    const rootStyle = doc.documentElement.style;
-    rootStyle.setProperty('--toy-safe-top', toPx(sa.top));
-    rootStyle.setProperty('--toy-safe-right', toPx(sa.right));
-    rootStyle.setProperty('--toy-safe-bottom', toPx(sa.bottom));
-    rootStyle.setProperty('--toy-safe-left', toPx(sa.left));
-  };
-
-  let unsubscribe = null;
-  const sdk = win?.toy;
-  if (sdk) {
-    // `onContainerChange` and `getContainerState` are Bilibili App-only and throw on Web desktop.
-    try {
-      if (typeof sdk.onContainerChange === 'function') {
-        const off = sdk.onContainerChange((state) => applySafeArea(state));
-        if (typeof off === 'function') unsubscribe = off;
-      }
-    } catch {}
-    try {
-      if (typeof sdk.getContainerState === 'function') {
-        Promise.resolve(sdk.getContainerState()).then(applySafeArea).catch(() => {});
-      }
-    } catch {}
-  }
-
-  return () => {
-    try { unsubscribe?.(); } catch {}
-  };
+export function mountToySafeArea(options = {}) {
+  const controller = mountToyContainer({
+    ...options,
+    autoLandscapeImmersive: options.autoLandscapeImmersive ?? false,
+  });
+  return controller.dispose;
 }

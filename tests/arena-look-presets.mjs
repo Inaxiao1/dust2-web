@@ -5,6 +5,7 @@ import {
   VISUAL_STYLE_KEY,
   VISUAL_STYLE_PRESETS,
   normalizeVisualStyle,
+  defaultVisualStyle,
   getVisualStylePreset,
   getStoredVisualStyle,
   setStoredVisualStyle,
@@ -34,6 +35,30 @@ test('visual style presets default to cinematic and switch cleanly between cinem
   assert.equal(setStoredVisualStyle('cinematic'), 'cinematic');
   assert.equal(getStoredVisualStyle(), 'cinematic');
   assert.equal(VISUAL_STYLE_KEY, 'dust2.visual-style.v1');
+});
+
+test('defaultVisualStyle picks competitive on mobile and cinematic on desktop while respecting saved preferences', async () => {
+  const { preferences } = await import('../client/persistence.js');
+  const prevDev = preferences.getItem('dust2.device-type.v1');
+  const prevStyle = preferences.getItem(VISUAL_STYLE_KEY);
+  try {
+    preferences.removeItem(VISUAL_STYLE_KEY);
+    preferences.setItem('dust2.device-type.v1', 'mobile');
+    assert.equal(defaultVisualStyle(), 'competitive');
+    assert.equal(getStoredVisualStyle(), 'competitive');
+    preferences.setItem(VISUAL_STYLE_KEY, 'cinematic');
+    assert.equal(getStoredVisualStyle(), 'cinematic');
+
+    preferences.removeItem(VISUAL_STYLE_KEY);
+    preferences.setItem('dust2.device-type.v1', 'desktop');
+    assert.equal(defaultVisualStyle(), 'cinematic');
+    assert.equal(getStoredVisualStyle(), 'cinematic');
+  } finally {
+    if (prevDev === null) preferences.removeItem('dust2.device-type.v1');
+    else preferences.setItem('dust2.device-type.v1', prevDev);
+    if (prevStyle === null) preferences.removeItem(VISUAL_STYLE_KEY);
+    else preferences.setItem(VISUAL_STYLE_KEY, prevStyle);
+  }
 });
 
 test('all 9 baked maps share one RGBA8 PBR atlas and switch styles via 3 vec4 uniforms with zero recompilation', async () => {
@@ -91,7 +116,6 @@ test('cloned site-wall material variants never clobber original map uniforms whe
   const siteWallMat = mainMat.clone();
   siteWallMat.userData = { ...mainMat.userData };
   delete siteWallMat.userData.surfaceUniforms;
-  delete siteWallMat.userData.surfaceUniformsList;
   const baseCompile = mainMat.onBeforeCompile;
   siteWallMat.onBeforeCompile = (shader, renderer) => {
     baseCompile.call(siteWallMat, shader, renderer);
@@ -111,6 +135,13 @@ test('cloned site-wall material variants never clobber original map uniforms whe
   assert.equal(mainMat.userData.surfaceUniforms, mainShader.uniforms, 'cloning site-wall variant must not overwrite main material surfaceUniforms');
   assert.equal(siteWallMat.userData.surfaceUniforms, siteShader.uniforms, 'cloned site-wall variant must record its own surfaceUniforms');
   assert.equal(mainShader.uniforms.uLookA, siteShader.uniforms.uLookA, 'both main and cloned materials must share live uLookA uniform');
+
+  // Context restores and program variants should not pin prior shader tables.
+  for(let i=0;i<100;i++) mainMat.onBeforeCompile(makeShader());
+  mainMat.userData.surfaceUniforms.uHighQuality.value=1;
+  assert.equal(mainShader.uniforms.uHighQuality.value,1);
+  assert.equal(siteShader.uniforms.uHighQuality.value,0);
+  assert.equal(mainMat.userData.surfaceUniformsList,undefined);
 
   const root = new THREE.Group();
   root.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mainMat));

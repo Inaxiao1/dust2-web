@@ -16,7 +16,7 @@
   max-height:100%;
   min-height:0;
   margin:auto;
-  padding:0 var(--page-pad) max(9px,env(safe-area-inset-bottom));
+  padding:0 max(var(--page-pad),env(safe-area-inset-right,0px),var(--toy-safe-right,0px)) max(9px,env(safe-area-inset-bottom,0px),var(--toy-safe-bottom,0px)) max(var(--page-pad),env(safe-area-inset-left,0px),var(--toy-safe-left,0px));
   border:none !important;
   box-shadow:none !important;
   background:none !important;
@@ -292,7 +292,9 @@
   .arena-lobby #case-menu .case-inv-art img { width:100%; height:60px; }
 }
 @media (max-width:760px), (max-height:530px) {
-  .arena-lobby #case-menu .case-opener-backdrop { padding:6px; }
+  .arena-lobby #case-menu .case-opener-backdrop {
+    padding:max(6px,env(safe-area-inset-top,0px),var(--toy-safe-top,0px)) max(6px,env(safe-area-inset-right,0px),var(--toy-safe-right,0px)) max(6px,env(safe-area-inset-bottom,0px),var(--toy-safe-bottom,0px)) max(6px,env(safe-area-inset-left,0px),var(--toy-safe-left,0px));
+  }
   .arena-lobby #case-menu .case-opener-dialog { max-height:100%; overflow-y:auto; }
   .arena-lobby #case-menu .case-opener-head,
   .arena-lobby #case-menu .case-opener-meta,

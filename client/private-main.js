@@ -81,14 +81,15 @@ async function bootstrap(){
  const jumpDigest=await sha256Hex(JSON.stringify(jumpLinks));
  if(config.jumpLinksSha256!==jumpDigest)throw Error('私有地图跳点与服务器版本不同');
  const verifiedJSON=async(url,expected,label)=>{const r=await mapFetch(url,{cache:'no-store'});if(!r.ok)throw Error(label+'暂不可用');const bytes=await r.arrayBuffer();const hash=await sha256Hex(bytes);if(hash!==expected)throw Error(label+'与服务器版本不同');return JSON.parse(new TextDecoder().decode(bytes));};
- const [meta,nav]=await Promise.all([verifiedJSON(config.metadataUrl,config.metadataSha256,'出生与包点信息'),verifiedJSON(config.navUrl,config.navigationSha256,'导航')]);
+ const navAuditPromise=isOfflineMode&&config.navAudit?.url?verifiedJSON(config.navAudit.url,config.navAudit.sha256,'导航校验数据').catch(()=>null):Promise.resolve(null);
+ const [meta,nav,navAudit]=await Promise.all([verifiedJSON(config.metadataUrl,config.metadataSha256,'出生与包点信息'),verifiedJSON(config.navUrl,config.navigationSha256,'导航'),navAuditPromise]);
  if(meta.id!==config.id||meta.public!==false||meta.sourceSha256!==config.sourceSha256)throw Error('原始地图版本与服务器不一致');
  if(config.movementModel===PRIVATE_MOVEMENT_MODEL){
   const ladderHash=await sha256Hex(JSON.stringify(laddersForMap(meta)));
   if(ladderHash!==config.laddersSha256)throw Error('梯子数据与服务器版本不同');
  }
  const map=configurePrivateMap(meta,nav,config);
- if(isOfflineMode)globalThis.__DUST2_OFFLINE_MAP_DATA__={meta,nav};
+ if(isOfflineMode)globalThis.__DUST2_OFFLINE_MAP_DATA__={meta,nav,navAudit};
  // Resolve radars & covers from Toy-local static dir (or CDN mapBaseURL) so zero static bytes hit the game server!
  const radarBase=rt
   ? new URL('./radars/',document.baseURI)

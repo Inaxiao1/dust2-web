@@ -67,6 +67,9 @@ export function buildOfflineMapManifests(mapRoot) {
 
     const compactPath = path.join(dir, 'compact-manifest.json');
     const compact = fs.existsSync(compactPath) ? JSON.parse(fs.readFileSync(compactPath, 'utf8')) : null;
+    const navAuditPath = path.join(dir, 'compiled', 'nav-audit.json');
+    const navAuditBytes = fs.existsSync(navAuditPath) ? fs.readFileSync(navAuditPath) : null;
+    const navAuditSha256 = navAuditBytes ? sha(navAuditBytes) : null;
     const remapPath = path.join(dir, 'flat-breakables.json');
     const flatBreakableVisuals = fs.existsSync(remapPath) ? JSON.parse(fs.readFileSync(remapPath, 'utf8')) : null;
 
@@ -109,8 +112,22 @@ export function buildOfflineMapManifests(mapRoot) {
           bytes: compact.physics.bytes,
           sha256: compact.physics.sha256,
         } : null,
+        ...(compact.perf8 ? {
+          perf8Render: {
+            url: '/perf/maps/' + id + '/' + compact.perf8.path + '?v=' + compact.perf8.sha256,
+            bytes: compact.perf8.bytes,
+            sha256: compact.perf8.sha256,
+          },
+        } : {}),
       } : {}),
       ...(flatBreakableVisuals ? { flatBreakableVisuals } : {}),
+      ...(navAuditSha256 ? {
+        navAudit: {
+          url: '/perf/maps/' + id + '/nav-audit.json?v=' + navAuditSha256,
+          bytes: navAuditBytes.length,
+          sha256: navAuditSha256,
+        },
+      } : {}),
     };
   }
   return { schemaVersion: 1, maps };

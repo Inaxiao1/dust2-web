@@ -19,6 +19,35 @@ function viewportDims() {
   };
 }
 
+function readSafeInsets() {
+  if (typeof document === 'undefined' || !document.body || typeof getComputedStyle !== 'function') {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  let probe = document.getElementById('cs-safe-area-probe');
+  if (!probe) {
+    probe = document.createElement('div');
+    probe.id = 'cs-safe-area-probe';
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:0;height:0;visibility:hidden;pointer-events:none;'
+      + 'padding-top:max(0px,env(safe-area-inset-top,0px),var(--toy-safe-top,0px));'
+      + 'padding-right:max(0px,env(safe-area-inset-right,0px),var(--toy-safe-right,0px));'
+      + 'padding-bottom:max(0px,env(safe-area-inset-bottom,0px),var(--toy-safe-bottom,0px));'
+      + 'padding-left:max(0px,env(safe-area-inset-left,0px),var(--toy-safe-left,0px));';
+    document.body.append(probe);
+  }
+  const cs = getComputedStyle(probe);
+  const px = (v) => {
+    const n = Number.parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  return {
+    top: px(cs.paddingTop),
+    right: px(cs.paddingRight),
+    bottom: px(cs.paddingBottom),
+    left: px(cs.paddingLeft),
+  };
+}
+
 export function mountTouchLayout(panel, modal, touch) {
   let saved = normalizeLayout(touch.storage.readJSON(LAYOUT_KEY));
   let draft = null;
@@ -62,6 +91,7 @@ export function mountTouchLayout(panel, modal, touch) {
   function apply() {
     measure();
     const { width, height } = viewportDims();
+    const insets = readSafeInsets();
     for (const el of controls) {
       const key = idOf(el);
       const b = saved.buttons[key];
@@ -71,7 +101,7 @@ export function mountTouchLayout(panel, modal, touch) {
         el.style.setProperty('display', 'none', 'important');
         continue;
       }
-      const r = layoutRect(b, base, width, height);
+      const r = layoutRect(b, base, width, height, insets);
       for (const [k, v] of Object.entries({
         position: 'fixed',
         left: r.left + 'px',
@@ -102,6 +132,7 @@ export function mountTouchLayout(panel, modal, touch) {
       <i class="layout-crosshair-v"></i>
       <span class="layout-center-hint">中央瞄准区 · 拖动任意按键调整位置</span>
     </div>
+    <div class="layout-safe-frame" aria-hidden="true"></div>
     <div class="layout-stage"></div>
     <div class="layout-chrome">
       <header class="layout-toolbar">
@@ -151,12 +182,13 @@ export function mountTouchLayout(panel, modal, touch) {
   function draw() {
     if (!draft) return;
     const { width, height } = viewportDims();
+    const insets = readSafeInsets();
     for (const node of stage.children) {
       const key = node.dataset.id;
       const b = draft.buttons[key];
       const base = bases.get(key);
       if (!b || !base) continue;
-      const r = layoutRect(b, base, width, height);
+      const r = layoutRect(b, base, width, height, insets);
       Object.assign(node.style, {
         left: r.left + 'px',
         top: r.top + 'px',
@@ -420,6 +452,7 @@ export function mountTouchLayout(panel, modal, touch) {
   panel.addEventListener('input', (e) => {
     if (e.target.id === 'touch-size') apply();
   });
+  touch._refreshLayout = onResize;
   touch._applyCustomLayout = () => {
     saved = normalizeLayout(touch.storage.readJSON(LAYOUT_KEY));
     apply();

@@ -1,9 +1,12 @@
 import {flattenMapDocument} from './flat-map-materials.js';
 import {applyFlatMaterials} from './flat-map-renderer.js';
+import {prepareMirageFinish} from './mirage-finish-atlas.js';
 import {createFlatSiteMarkings,replaceOriginalFloorPaint} from './flat-site-markings.js';
 import {loadFlatSurfaceDetail,getMapAtmosphere} from './flat-surface-detail.js';
 import {prepareFlatSky} from './flat-sky.js';
 import {decodeCompactMapMesh,decodePackedPhysics} from './compact-map-codec.js';
+import {loadPerf8MapBundle} from './perf8-map-bundle.js';
+import {createMapLighting} from './map-lighting.js';
 import {gameGLTFLoader} from './gltf-loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {repairMapOverlays} from './map-overlays.js';
@@ -167,6 +170,7 @@ export async function swapPrivateMapRender(scene,existingResult,{highQuality=fal
   ? await buildTexturedDust2Package(config,{onProgress,signal})
   : await buildStandardCompactPackage(config,{onProgress,signal});
  signal?.throwIfAborted();
+ if(existingResult.atelier){existingResult.atelier.dispose();existingResult.atelier=null;existingResult.lighting=null;}
  if(existingResult.group){scene.remove(existingResult.group);disposeScene(existingResult.group);}
  for(const light of existingResult.lights||[])scene.remove(light);
  if(existingResult.sunTarget)scene.remove(existingResult.sunTarget);
@@ -195,13 +199,14 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
  const check=()=>signal?.throwIfAborted();
  let transport=null;
  const progress=new PrivateMapProgress((label,state)=>onProgress(label,{...state,cacheBytes:transport?.stats.cacheBytes||0}));
- let loadedRoot=null,sky=null,breakables=null,loader=null,finishAtlas=null,committed=false,firstFailure=null;
+ let loadedRoot=null,group=null,sky=null,breakables=null,loader=null,finishAtlas=null,atelier=null,lighting=null,committed=false,firstFailure=null;
  const stopFailedJob=error=>{firstFailure||=error;controller.abort(firstFailure);manager.abort();return firstFailure;};
  const failTogether=promise=>promise.catch(error=>{throw stopFailedJob(error);});
  try{
   check();
   if(!config.flatOnly&&config.mapDownloadBaseURL&&typeof DecompressionStream!=='function')throw Error('当前浏览器不支持地图分块解压，请升级 Chrome 或 Edge；安卓请更新 Android System WebView 后重试');
-  const useCompactMesh = Boolean(!useTexturedHigh && config.flatOnly && config.compactRender?.url);
+  let usePerf8Mesh = Boolean(!useTexturedHigh && config.flatOnly && config.perf8Render?.url);
+  let useCompactMesh = Boolean(!useTexturedHigh && !usePerf8Mesh && config.flatOnly && config.compactRender?.url);
   const useCompactPhysics = Boolean(config.compactPhysics?.url);
   let json = null, gltfBytes = null, gltfFile = null, files = null, root = null, duplicateImages = 0, inactiveLayoutMeshes = 0;
   let visualDefinitions = config.breakables || [];
@@ -239,7 +244,7 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
    return {mapData:MAP,positions:collision.sharedPositions,sharedChannelMask:collision.sharedChannelMask,bulletPositions:null,grenadePositions:null,mapPatches:false,group:pkg.group,sunTarget:pkg.sunTarget,finishAtlas:null,highQualityTextured:true,breakables:null,breakableCollision,lights:pkg.lights,spawn:MAP.spawns.T[0],physicsSha256:collision.physicsSha256,loadStats:{...progress.snapshot(),duplicateImages:0,transport:null}};
   }
 
-  if (!useCompactMesh) {
+  if (!useCompactMesh && !usePerf8Mesh) {
     onProgress('读取 '+MAP.name+' 原图资源清单…',{phase:'map-manifest'});
     const manifestBytes=await readPrivateResource(new URL('../render-manifest.json',config.renderUrl),{signal,maxBytes:4*1024*1024,cache:'no-store',fetcher});
     files=privateRenderManifest(JSON.parse(new TextDecoder().decode(manifestBytes)),config);
@@ -261,19 +266,21 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
     if(flat)flattenMapDocument(json,{authoredColors:config.flatOnly===true});
     duplicateImages=deduplicatePrivateImages(json,files);
     for(const name of privateRenderDependencies(json,files))progress.plan(name,transport?.bytes('raw/'+name,files.get(name).bytes)||files.get(name).bytes,(json.images||[]).some(image=>image.uri===name)?'texture':'file');
+  } else if (usePerf8Mesh) {
+    progress.plan('map.p8b', config.perf8Render.bytes, 'file');
   } else {
     progress.plan('map.mgp', config.compactRender.bytes, 'file');
   }
   const entityPolicy=privateEntities(config.id);
   if(entityPolicy&&(config.id==='de_mirage'||config.movementModel===PRIVATE_MOVEMENT_MODEL||config.breakablesSha256)){
    if(await hashBytes(new TextEncoder().encode(JSON.stringify(entityPolicy)))!==config.breakablesSha256||JSON.stringify(config.breakables)!==JSON.stringify(entityPolicy.objects)||JSON.stringify(config.initialHiddenNodeIndices)!==JSON.stringify(entityPolicy.initialHiddenNodeIndices))throw Error('可破坏物配置与当前原始地图不一致');
-   if(!useCompactMesh){
+   if(!useCompactMesh && !usePerf8Mesh){
     const visualMatches = config.flatOnly
       ? await hashBytes(gltfBytes) === (config.flatBreakableVisuals?.renderSha256 || gltfFile.sha256)
       : qualityEntityRenderMatches(entityPolicy,qualityHash,files.get('map.bin')?.sha256);
     if(!visualMatches)throw Error('可破坏物配置与当前原始地图不一致');
    }
-   if (config.flatOnly && !useCompactMesh) {
+   if (config.flatOnly && !useCompactMesh && !usePerf8Mesh) {
      visualDefinitions = config.breakables.map(definition => {
        if(definition.pane)return {...definition, proceduralPane:true, nodeNames:[], nodeIndices:[]};
        const node = config.flatBreakableVisuals?.nodesById?.[definition.id];
@@ -286,10 +293,38 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
      initialHidden = [];
    }
   }
-  const renderBytes=useCompactMesh?config.compactRender.bytes:(json.buffers||[]).reduce((n,b)=>n+b.byteLength,0),physicsBytes=MAP.physics.triangles*36;
+  const renderBytes=usePerf8Mesh?config.perf8Render.bytes:useCompactMesh?config.compactRender.bytes:(json.buffers||[]).reduce((n,b)=>n+b.byteLength,0),physicsBytes=MAP.physics.triangles*36;
   const memory=performance.memory,reason=privateMapMemoryReason({renderBytes,physicsBytes,deviceMemory:navigator.deviceMemory||0,remainingHeap:memory?memory.jsHeapSizeLimit-memory.usedJSHeapSize:Infinity});
   if(reason)throw Error(reason);
-  const meshPromise = useCompactMesh
+  const meshPromise = usePerf8Mesh
+    ? failTogether((async()=>{
+        try{
+          progress.begin('map.p8b');
+          const raw=await readPrivateResource(new URL(config.perf8Render.url,location.href),{signal,bytes:config.perf8Render.bytes,onBytes:(loaded,total)=>progress.bytes('map.p8b',loaded,total),maxBytes:64*1024*1024,fetcher});
+          progress.done('map.p8b');
+          const decoded=await loadPerf8MapBundle(raw,config.id,{compact:mobileDevice(),signal});
+          loadedRoot=decoded.scene;
+          atelier=decoded.atelier;
+          json={extras:decoded.extras};
+          return decoded.gltf;
+        }catch(err){
+          if(signal?.aborted||!config.compactRender?.url)throw err;
+          console.warn('[perf8] falling back to compact map.mgp:',err?.message||err);
+          progress.done('map.p8b');
+          usePerf8Mesh=false;
+          useCompactMesh=true;
+          atelier=null;
+          progress.plan('map.mgp',config.compactRender.bytes,'file');
+          progress.begin('map.mgp');
+          const raw=await readPrivateResource(new URL(config.compactRender.url,location.href),{signal,bytes:config.compactRender.bytes,onBytes:(loaded,total)=>progress.bytes('map.mgp',loaded,total),maxBytes:64*1024*1024,fetcher});
+          progress.done('map.mgp');
+          const decoded=decodeCompactMapMesh(raw);
+          loadedRoot=decoded.scene;
+          json={extras:decoded.extras};
+          return decoded;
+        }
+      })())
+    : useCompactMesh
     ? failTogether((async()=>{
         progress.begin('map.mgp');
         const raw=await readPrivateResource(new URL(config.compactRender.url,location.href),{signal,bytes:config.compactRender.bytes,onBytes:(loaded,total)=>progress.bytes('map.mgp',loaded,total),maxBytes:64*1024*1024,fetcher});
@@ -308,23 +343,30 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
    meshPromise,
    collisionPromise,
    failTogether(prepareFlatSky(config.id,{signal}).then(value=>{sky=value;return value;})),
+   flat && config.id==='de_mirage' && (usePerf8Mesh || json?.extras?.mirageDetailRevision>=3) ? prepareMirageFinish() : null,
   ]);
   const failed=jobs.find(job=>job.status==='rejected');if(failed)throw firstFailure||failed.reason;check();progress.finish();
-  if(useCompactMesh&&config.flatOnly&&entityPolicy&&config.breakables?.length){
+  if((useCompactMesh||usePerf8Mesh)&&config.flatOnly&&entityPolicy&&config.breakables?.length){
    const decodedNodes=jobs[0].value.parser?.json?.nodes||[];
    visualDefinitions=config.breakables.map(definition=>{
     if(definition.pane)return {...definition,proceduralPane:true,nodeNames:[],nodeIndices:[]};
-    const node=config.flatBreakableVisuals?.nodesById?.[definition.id];
-    if(!Number.isInteger(node)||decodedNodes[node]?.name!==definition.id)throw Error('极简地图的可破坏物节点与配置不一致');
-    const opened=definition.openNodeName?config.flatBreakableVisuals.nodesById?.[definition.openNodeName]:null;
-    if(definition.openNodeName&&(!Number.isInteger(opened)||decodedNodes[opened]?.name!==definition.openNodeName))throw Error('地图缺少通风百叶打开姿态');
+    const node=usePerf8Mesh
+     ? decodedNodes.findIndex(n=>n?.name===definition.id)
+     : config.flatBreakableVisuals?.nodesById?.[definition.id];
+    if(!Number.isInteger(node)||node<0||decodedNodes[node]?.name!==definition.id)throw Error('极简地图的可破坏物节点与配置不一致');
+    const opened=definition.openNodeName
+     ? (usePerf8Mesh
+       ? decodedNodes.findIndex(n=>n?.name===definition.openNodeName)
+       : config.flatBreakableVisuals?.nodesById?.[definition.openNodeName])
+     : null;
+    if(definition.openNodeName&&(!Number.isInteger(opened)||opened<0||decodedNodes[opened]?.name!==definition.openNodeName))throw Error('地图缺少通风百叶打开姿态');
     return {...definition,nodeIndices:[node],nodeNames:[definition.id],restoredNodeIndices:opened===null?[]:[opened]};
    });
    initialHidden=[];
   }
   const collision=jobs[1].value;
   const breakableCollision=new BreakableCollisionState(config.breakables||[],collision.sourceTrianglesByChannel);
-  const group=new THREE.Group();group.name=MAP.name+' · private original CS2 render';group.rotation.y=Math.PI/2;group.add(loadedRoot);group.updateMatrixWorld(true);
+  group=new THREE.Group();group.name=MAP.name+' · private original CS2 render';group.rotation.y=Math.PI/2;group.add(loadedRoot);group.updateMatrixWorld(true);
   const materials=new Set(),textures=new Set();let meshCount=0,triangles=0,outlineSegments=0;
   group.traverse(o=>{
    if(o.isLineSegments){outlineSegments+=(o.geometry.index?.count||o.geometry.attributes.position.count)/2;return;}
@@ -340,34 +382,49 @@ export async function createPrivateMapScene(scene,{onProgress=()=>{},signal,flat
    }
   });
   if(flat){
-    finishAtlas=json.extras?.surfaceMaterialVersion===1 ? await loadFlatSurfaceDetail(config.id) : null;
+    finishAtlas=!atelier && json.extras?.surfaceMaterialVersion===1 ? await loadFlatSurfaceDetail(config.id) : null;
     check();
     if(finishAtlas)textures.add(finishAtlas);
-    applyFlatMaterials(group,finishAtlas,config.id);
-    applyVisualStyleToScene(group,getStoredVisualStyle());
+    applyFlatMaterials(group,finishAtlas,config.id,atelier);
+    if(!atelier)applyVisualStyleToScene(group,getStoredVisualStyle());
     if(config.flatOnly){
       const markings=await createFlatSiteMarkings(MAP,manager);
       if(markings){
         textures.add(markings.material.map);
-        if(!useCompactMesh)replaceOriginalFloorPaint(loadedRoot,MAP,gltfFile.sha256,files.get('map.bin')?.sha256);
-        loadedRoot.add(markings);
+        if(!useCompactMesh && !usePerf8Mesh)replaceOriginalFloorPaint(loadedRoot,MAP,gltfFile.sha256,files.get('map.bin')?.sha256);
+        group.add(markings);
         markings.updateWorldMatrix(true,false);
       }
       check();
     }
   }
-  for(const texture of textures)texture.anisotropy=4;
+  for(const texture of textures)texture.anisotropy=mobileDevice()?1:4;
   group.traverse(o=>{o.matrixAutoUpdate=false;o.matrixWorldAutoUpdate=false;});
-  const lights=buildAtmosphereLights(config.id);
+  lighting=atelier?createMapLighting(atelier,scene):null;
+  const lights=lighting?[lighting.hemisphere,lighting.sun]:buildAtmosphereLights(config.id);
   check();if(config.breakables?.length)breakables=new PrivateMapBreakables({gltf:jobs[0].value,scene,definitions:visualDefinitions,initialHiddenNodeIndices:initialHidden});
   scene.add(group,...lights);
   scene.fog=null;
   sky.mount(scene);
-  group.userData.renderStats={meshCount,triangles,outlineSegments,inactiveLayoutMeshes,materials:materials.size,textures:textures.size,originalCS2Materials:!flat,style:flat?'flat':'original',lightingParityValidated:false};
-  committed=true;onProgress(MAP.name+(flat?' 标准场景已就绪':' 原始场景已就绪'));
-  return {mapData:MAP,positions:collision.sharedPositions,sharedChannelMask:collision.sharedChannelMask,bulletPositions:null,grenadePositions:null,mapPatches:false,group,sunTarget:null,finishAtlas,highQualityTextured:false,breakables,breakableCollision,lights,spawn:MAP.spawns.T[0],physicsSha256:collision.physicsSha256,loadStats:{...progress.snapshot(),duplicateImages,transport:transport?.stats||null}};
+  group.userData.renderStats={
+    atelierLayers:atelier?.a?.layers?.length||0,
+    atelierBytes:atelier?.gpuBytes||0,
+    reflectionBytes:atelier?.reflections?.bytes||0,
+    reflectionSize:atelier?.reflections?.size||0,
+    batchedTiles:atelier?.batches?.sources||0,
+    tileBatches:atelier?.batches?.count||0,
+    trimBytes:atelier?.trim?.bytes||0,
+    trimTriangles:atelier?.trim?.triangles||0,
+    detailBytes:lighting?.grounding?.userData?.bytes||0,
+    detailTriangles:lighting?.grounding?.userData?.triangles||0,
+    shadowTargetBytes:4*(lighting?.shadows?.stats?.size||0)**2,
+    mapRepairs:atelier?.repair?.stats||null,
+    meshCount,triangles,outlineSegments,inactiveLayoutMeshes,materials:materials.size,textures:textures.size,originalCS2Materials:!flat,style:atelier?'perf8':(flat?'flat':'original'),lightingParityValidated:false,
+  };
+  committed=true;onProgress(MAP.name+(atelier?' 光影场景已就绪':(flat?' 标准场景已就绪':' 原始场景已就绪')));
+  return {mapData:MAP,positions:collision.sharedPositions,sharedChannelMask:collision.sharedChannelMask,bulletPositions:null,grenadePositions:null,mapPatches:false,group,sunTarget:null,finishAtlas,atelier,lighting,highQualityTextured:false,breakables,breakableCollision,lights,spawn:MAP.spawns.T[0],physicsSha256:collision.physicsSha256,loadStats:{...progress.snapshot(),duplicateImages,transport:transport?.stats||null}};
  }finally{
   parentSignal?.removeEventListener('abort',abort);
-  if(!committed){controller.abort();manager.abort();loader?.disposePrivateTextures();breakables?.dispose();disposeScene(loadedRoot);sky?.dispose();if(finishAtlas?.userData.mapTiles)finishAtlas.dispose();}
+  if(!committed){controller.abort();manager.abort();loader?.disposePrivateTextures();breakables?.dispose();disposeScene(group||loadedRoot);atelier?.dispose();sky?.dispose();if(finishAtlas?.userData.mapTiles)finishAtlas.dispose();}
  }
 }
