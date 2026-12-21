@@ -30,10 +30,10 @@ export function earlyCaseOdds() {
 export function earlySkinIds() {
   const odds = earlyCaseOdds();
   return SKINS.filter(s => {
-    if (s.weapon === 'knife') return false;
     const req = getSkinUnlockRequirement(s.id);
     if (req.type === 'starter') return false;
     if (s.weapon === 'bizon' || req.type === 'toy_follow' || req.type === 'toy_triple') return true;
+    if (s.weapon === 'knife') return false;
     if (req.type === 'growth') return req.tier <= 2;
     return req.rarity === 'milspec' && odds.has(s.id);
   }).map(s => s.id);
@@ -59,6 +59,22 @@ export function growthOrder(choices, budget, shellBytes) {
     if (item.cost > budget || item.cost + shellBytes([...chosen, item]) > budget) continue;
     chosen.push(item);
     budget -= item.cost;
+  }
+  // Keep the earliest picks. Trade the last box finish for two smaller ones
+  // only if both belong to the same tier and fit with their updated manifest.
+  const last = chosen.at(-1);
+  if (last && odds.has(last.skin.id)) {
+    const prefix = chosen.slice(0, -1);
+    const replacements = [];
+    let free = budget + last.cost;
+    for (const item of sorted) {
+      if (chosen.includes(item) || !odds.has(item.skin.id) || rank(item)[0] !== rank(last)[0]) continue;
+      if (item.cost >= last.cost || item.cost > free) continue;
+      if (item.cost + shellBytes([...prefix, ...replacements, item]) > free) continue;
+      replacements.push(item);
+      free -= item.cost;
+      if (replacements.length === 2) return [...prefix, ...replacements];
+    }
   }
   return chosen;
 }

@@ -9,7 +9,7 @@ test('growth reserves early mastery, common drops, social finishes and all Bizon
   const keep = new Set(earlySkinIds());
   for (const s of SKINS) {
     const r = requirement(s.id);
-    if (r.type === 'starter' || s.weapon === 'knife') {
+    if (r.type === 'starter' || (s.weapon === 'knife' && !['toy_follow','toy_triple'].includes(r.type))) {
       assert.ok(!keep.has(s.id));
     } else if (s.weapon === 'bizon' || ['toy_follow','toy_triple'].includes(r.type)
         || (r.type === 'growth' && r.tier <= 2) || r.rarity === 'milspec') {
@@ -17,6 +17,17 @@ test('growth reserves early mastery, common drops, social finishes and all Bizon
     }
   }
   assert.ok(!keep.has('ak47-wild-lotus'));
+});
+
+test('growth reserves all four interaction knives and favors smaller same-tier finishes', () => {
+  const knives = earlySkinIds().map(getSkin).filter(s => s.weapon === 'knife');
+  assert.deepEqual(knives.map(s => s.id).sort(), [
+    'bayonet-vanilla', 'butterfly-vanilla', 'flip-vanilla', 'karambit-vanilla',
+  ]);
+  const large = {skin:getSkin('ssg08-fever-dream-956'), cost:305};
+  const small = {skin:getSkin('galilar-stone-cold-494'), cost:133};
+  const medium = {skin:getSkin('elite-cobalt-quartz-249'), cost:176};
+  assert.deepEqual(growthOrder([large, medium, small], 312, items=>items.length), [small, medium]);
 });
 
 test('early box chances account for repeated gifts and uniform draws within rarity', () => {
@@ -28,6 +39,16 @@ test('early box chances account for repeated gifts and uniform draws within rari
   assert.equal(odds.get(sample('case_tactical_spec')).firstLevel,3);
   assert.equal(odds.get(sample('case_cyber_neon')).firstLevel,4);
   assert.equal(odds.get(sample('case_legacy_master')).firstLevel,5);
+});
+
+test('two smaller same-tier drops can displace one bulky finish only when both fit', () => {
+  const first = {skin:getSkin('ssg08-fever-dream-956'), cost:300};
+  const next = {skin:getSkin('tec9-brother-964'), cost:150};
+  const later = {skin:getSkin('mac10-allure-965'), cost:150};
+  const higher = {skin:getSkin('galilar-sugar-rush'), cost:100};
+  const pick = limit => growthOrder([first, next, later, higher], limit, items => items.length);
+  assert.deepEqual(pick(302), [next, later]);
+  assert.deepEqual(pick(301), [first]);
 });
 
 test('starter crate outranks later restricted drops and selection includes shell costs', () => {

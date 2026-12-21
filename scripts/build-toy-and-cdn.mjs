@@ -822,6 +822,20 @@ breakdown.hotAgentsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 // Layer 5c: Fill remaining headroom (< toyLimitBytes - 200 KB for runtime-config.js) with highest-ROI skins & knives!
 layerStart = toyBytes;
 const packedSkinIds = [...starterIds];
+const keep = new Set();
+// Cost complete reward knives in the base ZIP. The remaining selection only
+// compares gun models whose animation files are already in the package.
+for (const id of growth ? earlySkinIds() : balanced ? balancedSkins : []) {
+  const skin = skinById.get(id);
+  if (!growth || skin.weapon !== 'knife') {
+    keep.add(id);
+    continue;
+  }
+  for (const asset of skin.animation ? [skin, skin.animation] : [skin]) {
+    if (!await addPublicAssetToToy(asset.model)) throw Error('Missing reward knife asset: ' + id);
+  }
+  packedSkinIds.push(id);
+}
 async function tryPackBundle(paths) {
   const rels = [...new Set(paths.filter(Boolean).map(r => r.replace(/^\/+/, '')))].filter(r => !addedPublicAssets.has(r));
   if (!rels.length) return true;
@@ -850,7 +864,7 @@ if (!maxSkins) for (const rel of HOT_OPTIONAL_VIEWMODELS) {
     if (await addPublicAssetToToy(rel, { allowGz: true, checkBudget: true })) packedOptionalViewmodels++;
   }
 }
-breakdown.optionalWeaponsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
+let optionalWeaponBytes = toyBytes - layerStart;
 
 // Layer 6: Pack cold overflow maps if any budget remains under toyLimitBytes (otherwise seamlessly streamed from CDN).
 if (!maxSkins && toyMapsMode !== 'none') {
@@ -930,7 +944,6 @@ if (maxSkins) {
   }
   const shellBytes = items => Object.entries(makeShell(withSkins(items)))
     .reduce((sum, [name, data]) => sum + entryBytes(name, data), 0);
-  const keep = new Set(growth ? earlySkinIds() : balanced ? balancedSkins : []);
   const reserved = choices.filter(({skin}) => keep.has(skin.id));
   if (reserved.length !== keep.size) throw Error('Missing a required balanced skin or animation');
   const free = budget - reserved.reduce((sum, item) => sum + item.cost, 0);
@@ -946,8 +959,9 @@ if (maxSkins) {
     packedSkinIds.push(skin.id);
   }
   runtimeConfig.bundledZstAssets = [...bundledZstAssets].sort();
-  breakdown.optionalWeaponsMB = +((toyBytes - start) / 1e6).toFixed(2);
+  optionalWeaponBytes += toyBytes - start;
 }
+breakdown.optionalWeaponsMB = +(optionalWeaponBytes / 1e6).toFixed(2);
 
 const shell = makeShell(runtimeConfig);
 const hashedRuntimeConfig = Object.keys(shell)[0];
