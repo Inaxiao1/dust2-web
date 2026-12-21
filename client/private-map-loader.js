@@ -33,7 +33,9 @@ export async function readPrivateResource(url,{signal,bytes=0,onBytes=()=>{},idl
  try{
   const response=await fetcher(url,{signal:abort.signal,cache});
   if(!response.ok||response.type==='opaque')throw Error('原图下载失败 ('+response.status+')');
-  const header=Number(response.headers.get('content-length')),compressed=!!response.headers.get('content-encoding');
+  const header=Number(response.headers.get('content-length')),compressed=!!response.headers.get('content-encoding')||response.type==='cors';
+  // CORS can expose compressed Content-Length but hide Content-Encoding.
+  // The stream below still checks decoded length and the hard byte limit.
   if(bytes&&header&&!compressed&&header!==bytes)throw Error('原图文件长度与版本清单不一致');
   const length=bytes||(!compressed&&header)||0;if(length>maxBytes)throw Error('原图文件超过安全读取预算');
   touch();onBytes(0,length);

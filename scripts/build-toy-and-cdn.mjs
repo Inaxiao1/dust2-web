@@ -12,6 +12,7 @@
  *     [--toy-limit-mb=148] \
  *     [--max-skins | --balanced | --growth] [--toy-maps=auto|none]
  */
+import { buildDelivery, gunVariant } from './cdn/delivery.mjs';
 import { earlySkinIds, growthOrder } from './toy-growth.mjs';
 import balancedSkins from './toy-balanced-skins.json' with {type:'json'};
 import { compressModelTextures } from './toy-texture-pack.mjs';
@@ -365,13 +366,19 @@ async function prepareOriginalAsset(relPath, allowCompress = true) {
 async function prepareCompressedMapFile(fullPath) {
   const rawBuf = fs.readFileSync(fullPath);
   const srcHash = sha256Hex(rawBuf);
-  const compTag = useZstd ? 'zst19w22' : 'gz9';
+  const compareLevels = useZstd && maxSkins && rawBuf.length >= 1_000_000;
+  const compTag = compareLevels ? 'zst19-21w22' : useZstd ? 'zst19w22' : 'gz9';
   const cacheKey = `map_${srcHash.slice(0, 24)}_${compTag}`;
   const wirePath = path.join(OPT_CACHE_DIR, `${cacheKey}.bin`);
   if (fs.existsSync(wirePath)) return fs.readFileSync(wirePath);
-  const buf = useZstd
+  let buf = useZstd
     ? zlib.zstdCompressSync(rawBuf, { params: ZSTD_PARAMS })
     : (fs.existsSync(fullPath + '.gz') ? fs.readFileSync(fullPath + '.gz') : zlib.gzipSync(rawBuf, { level: 9 }));
+  if (compareLevels) {
+    // Keep the mobile decoder's 4 MiB window while making room for the CDN index.
+    const smaller = zlib.zstdCompressSync(rawBuf, {params: {...ZSTD_PARAMS, [zlib.constants.ZSTD_c_compressionLevel]: 21}});
+    if (smaller.length < buf.length) buf = smaller;
+  }
   fs.writeFileSync(wirePath, buf);
   return buf;
 }
@@ -875,7 +882,8 @@ if (!maxSkins && toyMapsMode !== 'none') {
 
 // Emit offline-maps.json: full manifest for CDN, Toy manifest strips perf8Render for non-bundled overflow maps
 const fullOfflineManifests = buildOfflineMapManifests(MAPS_SRC);
-fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), Buffer.from(JSON.stringify(fullOfflineManifests), 'utf8'));
+const offlineManifestBytes = Buffer.from(JSON.stringify(fullOfflineManifests), 'utf8');
+fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), offlineManifestBytes);
 const bundledPerf8Set = new Set(bundledPerf8Maps);
 const bundledMapSet = new Set(bundledMaps);
 const toyOfflineMaps = {};
@@ -889,6 +897,19 @@ const toyOfflineManifests = { ...fullOfflineManifests, maps: toyOfflineMaps };
 const hashedOfflineMaps = writeHashedToyBuffer('offline-maps.json', Buffer.from(JSON.stringify(toyOfflineManifests), 'utf8'));
 hashedShellMap['offline-maps.json'] = hashedOfflineMaps;
 
+// Preserve the original paths. Charge the exact compressed index to the ZIP
+// budget as each candidate moves into the Toy.
+const variants = new Map();
+const gunEntries = [];
+if (balanced && useZstd) for (const rel of gunModels) {
+  if (addedPublicAssets.has(rel)) continue;
+  const prep = await prepareOptimizedAsset(rel, true);
+  if (!prep?.useZstd) throw Error('Missing CDN gun: ' + rel);
+  variants.set(rel, prep);
+  gunEntries.push([rel, gunVariant(prep)]);
+}
+const gunIndex = bundled => Object.fromEntries(gunEntries.filter(([rel]) => !bundled.has(rel)));
+
 // Emit contenthashed runtime-config-<hash>.js and finalize index.html + play.html
 const runtimeConfig = {
   gameServerOrigin: primaryGameOrigin,
@@ -899,6 +920,7 @@ const runtimeConfig = {
   bundledGzAssets: [...new Set(bundledGzAssets)].sort(),
   bundledZstAssets: [...new Set(bundledZstAssets)].sort(),
   bundledAssetMeta,
+  cdnGunMeta: gunEntries.length ? gunIndex(addedPublicAssets) : undefined,
   bundledMaps,
   bundledPerf8Maps,
   bundledPerf8Meta,
@@ -940,7 +962,8 @@ if (maxSkins) {
       paths.push(skin.model);
       if (prep.modified) meta[skin.model] = [prep.decodedBytes, prep.decodedSha256];
     }
-    return {...runtimeConfig, bundledZstAssets: paths.sort(), bundledAssetMeta: meta};
+    return {...runtimeConfig, bundledZstAssets: paths.sort(), bundledAssetMeta: meta,
+      cdnGunMeta: gunEntries.length ? gunIndex(new Set(paths)) : undefined};
   }
   const shellBytes = items => Object.entries(makeShell(withSkins(items)))
     .reduce((sum, [name, data]) => sum + entryBytes(name, data), 0);
@@ -959,6 +982,7 @@ if (maxSkins) {
     packedSkinIds.push(skin.id);
   }
   runtimeConfig.bundledZstAssets = [...bundledZstAssets].sort();
+  if (gunEntries.length) runtimeConfig.cdnGunMeta = gunIndex(addedPublicAssets);
   optionalWeaponBytes += toyBytes - start;
 }
 breakdown.optionalWeaponsMB = +(optionalWeaponBytes / 1e6).toFixed(2);
@@ -975,8 +999,8 @@ if (zip) fs.writeFileSync(TOY_OUT + '.zip', zip);
 // =========================================================================
 // PART 2: BUILD COMPLETE CDN BUNDLE (FOR R2 / TENCENT COS / ALIYUN OSS)
 // =========================================================================
-let cdnBytes = 0;
-let cdnFiles = 0;
+let cdnBytes = offlineManifestBytes.length;
+let cdnFiles = 1;
 function copyCdnFile(src, relPath) {
   const dst = path.join(CDN_OUT, relPath);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -997,7 +1021,7 @@ function copyTreeToCdn(srcDir, relPrefix, filter = null) {
 
 // 2a. All public/assets/* (excluding legacy unused Dust2 raw collision/map JSONs if unwanted? Keep complete assets/!)
 copyTreeToCdn(path.join(PUBLIC, 'assets'), 'assets', (_s, name) => !name.endsWith('.DS_Store'));
-// 2b. All 9 maps compact runtime (raw files — CDN edge automatically negotiates Brotli/Gzip with browsers!)
+// 2b. All 9 maps compact runtime (identity and precompressed representations)
 copyCdnFile(path.join(MAPS_SRC, 'catalog.json'), 'catalog.json');
 copyTreeToCdn(path.join(MAPS_SRC, 'radars'), 'radars');
 copyTreeToCdn(MODE_PREVIEWS, 'mode-previews');
@@ -1015,6 +1039,9 @@ for (const mapId of MAP_PRIORITY) {
   }
 }
 
+const delivery = buildDelivery(CDN_OUT, MAP_PRIORITY, runtimeConfig.cdnGunMeta || {}, variants);
+cdnFiles += delivery.gzipFiles + delivery.optimizedFiles;
+cdnBytes += delivery.gzipBytes + delivery.optimizedBytes;
 const uploadGuide = `# 随时随地CS · 静态资源交付清单
 
 ## Toy 前端
@@ -1035,6 +1062,7 @@ const uploadGuide = `# 随时随地CS · 静态资源交付清单
 
 \`artifacts/deploy/cdn-bundle/\` 中的资源共 ${cdnFiles} 个文件，大小为 ${(cdnBytes / 1e6).toFixed(2)} MB，统计不含本清单。
 
+- 保留原文件、同名 \`.gz\` 和 \`assets/optimized/\`。将同批 \`cdn-cache.conf\` 用于 Nginx 的 http 配置，按运维文档验证后再切换。
 - 确认 \`/assets/\` 和 \`/maps/\` 均可从预览页加载，允许所需来源的跨域读取。
 - 检查 \`GET\`、\`HEAD\` 及内容编码。只对带内容版本的路径设置长期不可变缓存。
 - 使用预览包分别验证内置地图和按需下载的资源，再检查在线建房与本地人机练习。
@@ -1072,6 +1100,7 @@ console.log(JSON.stringify({
     breakdownMB: breakdown,
   },
   cdnBundle: {
+    delivery,
     dir: path.relative(ROOT, CDN_OUT),
     files: cdnFiles,
     sizeMB: +(cdnBytes / 1e6).toFixed(2),

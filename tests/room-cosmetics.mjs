@@ -39,14 +39,14 @@ test('real preflight lists active and dropped finishes without joining, then rea
   const deps={pageURL:'https://example.test/game/',saved:async hash=>cached.has(hash),fetchAsset:async(url,options)=>{
     assert(url.pathname.startsWith('/game/assets/weapons/'));
     network.push(options.sha256);
-    options.onProgress({fromCache:false,cached:true});
+    options.onProgress({fromCache:false,cached:true,loaded:150000});
     cached.add(options.sha256);return new Response();
   }};
   // Old and migrated loadouts share a single verified model before joining.
   const result=await preloadRoomSkins([...ids,'ak47-studio-tideline'],deps);
   assert.equal(new Set(network).size,network.length);
   assert(network.includes(getSkin('m9-vanilla').animation.sha256));
-  assert(result.downloadBytes>0);
+  assert.equal(result.downloadBytes,network.length*150000);
   const repeated=await preloadRoomSkins(ids,deps);
   assert.equal(repeated.downloadBytes,0);assert.equal(repeated.cached,result.total);
   const cancelled=AbortSignal.abort();

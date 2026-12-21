@@ -6,7 +6,7 @@ import {clientAssetManifest} from './private-game-config.js';
 import {createDownloadQueue} from './download-queue.js';
 import {assetDownloadURL,fetchAssetDownload,getDownloadOrigin,initDownloadOrigin} from './download-origin.js';
 import {publicPoolAssetCacheBase,toyAppRootPathname} from '../shared/public-map-paths.js';
-import {getStaticRuntime,getBundledAssetMeta} from '../shared/static-runtime.js';
+import {getStaticRuntime,getBundledAssetMeta,getCdnGunMeta,maybeGunzipResponse} from '../shared/static-runtime.js';
 import {sha256Hex} from '../shared/sha256.js';
 const blobs=new Map(),inflight=new Map(),recentAccess=new Map(),rawManifestIndex=new Map();
 let manifestMemory=null,manifestChecked=false,persistRequested=false,orphanPruneStarted=false,budgetTrimRunning=false;
@@ -148,7 +148,7 @@ export function releaseDownloads(){for(const b of blobs.values())URL.revokeObjec
 export function useDownloadedAssets(manager=DefaultLoadingManager){manager.setURLModifier(assetURL);}
 export async function isAssetSaved(sha256,bytes,assetPath=null){
   const rel=typeof assetPath==='string'?assetPath.replace(/^\/+/,''):'';
-  const opt=rel?getBundledAssetMeta(rel):null;
+  const opt=rel?getBundledAssetMeta(rel)||getCdnGunMeta(rel):null;
   const expectedSha=(opt?.sha256||sha256||'').toLowerCase();
   const expectedBytes=opt?opt.bytes:bytes;
   if(bundled&&(await bundledManifest()).files.some(f=>f.sha256===sha256&&f.bytes===bytes))return true;
@@ -167,13 +167,19 @@ export async function isAssetSaved(sha256,bytes,assetPath=null){
 // actually present, using the same byte-count check as individual equips.
 export async function savedCatalogAssets(resources, signal){
   const expected=new Map(resources.map(item=>[item.sha256,item.bytes]));
-  const saved=new Set();
+  const saved=new Set(),aliases=new Map();
   const rt=getStaticRuntime();
   if(rt){
     for(const item of resources){
       const rel=typeof item?.model==='string'?item.model.replace(/^\/+/,''):(typeof item?.path==='string'?item.path.replace(/^\/+/,''):'');
       if(rel&&(rt.bundledAssetSet.has(rel)||rt.bundledGzAssetSet.has(rel)||rt.bundledZstAssetSet.has(rel))){
         saved.add(item.sha256);
+      }else{
+        const variant=getCdnGunMeta(rel);
+        if(variant){
+          aliases.set(variant.sha256,item.sha256);
+          expected.set(variant.sha256,variant.bytes);
+        }
       }
     }
   }
@@ -198,7 +204,7 @@ export async function savedCatalogAssets(resources, signal){
       if(signal?.aborted)return;
       const hash=key.url.slice(prefix.length);
       const hit=await cache.match(key).catch(()=>null);
-      if(hit&&Number(hit.headers.get('x-dust2-bytes'))===expected.get(hash))saved.add(hash);
+      if(hit&&Number(hit.headers.get('x-dust2-bytes'))===expected.get(hash))saved.add(aliases.get(hash)||hash);
     }
   };
   await Promise.all(Array.from({length:4},checkNext));
@@ -247,7 +253,40 @@ function createTimedSignal(parentSignal,timeoutMs,streaming=false){
   }
   return {signal:controller.signal,reset,cleanup,isTimedOut:()=>timedOut};
 }
+// Old mirrors may have only the original model. Avoid re-probing the same
+// missing object during a match. Never double the load on timeout or 429.
+const missingVariants=new Set();
+class UnusableAsset extends Error {}
 export async function fetchCachedAsset(value,options={}){
+  check(options.signal);
+  const url=absolute(value),prefix=new URL('assets/',base());
+  if(url.origin===prefix.origin&&url.pathname.startsWith(prefix.pathname)){
+    const variant=getCdnGunMeta('assets/'+url.pathname.slice(prefix.pathname.length));
+    if(variant&&!missingVariants.has(variant.sha256)){
+      // Players upgrading from a release that stored the original can use
+      // that verified copy offline, without fetching an alternate encoding.
+      if(options.sha256&&/^[a-f\d]{64}$/i.test(options.sha256)){
+        const original=await cachedByHash(await stores(),options.sha256.toLowerCase(),options);
+        if(original)return original;
+      }
+      const target=new URL('assets/optimized/'+variant.sha256+'.zst.glb',base());
+      let response;
+      try{
+        response=await fetchStoredAsset(target,{...options,...variant});
+      }catch(error){
+        check(options.signal);
+        if(!(error instanceof UnusableAsset))throw error;
+      }
+      if(response){
+        try{return await maybeGunzipResponse(response);}
+        catch{check(options.signal);}
+      }
+      missingVariants.add(variant.sha256);
+    }
+  }
+  return fetchStoredAsset(value,options);
+}
+async function fetchStoredAsset(value,options){
   check(options.signal);const installed=await bundledEntry(value);
   if(installed&&(!options.sha256||options.sha256===installed.sha256)&&(!options.bytes||options.bytes===installed.bytes)){
     const response=await fetch(absolute(value),{signal:options.signal});if(!response.ok)throw Error('本地资源损坏，请重新安装客户端。');
@@ -278,6 +317,16 @@ export async function fetchCachedAsset(value,options={}){
   const promise=readCachedAsset(value,settings);inflight.set(key,promise);
   try{return(await promise).clone();}finally{if(inflight.get(key)===promise)inflight.delete(key);}
 }
+async function cachedByHash(cache,hash,{bytes,signal,onProgress}){
+  if(!cache||!hash)return null;
+  const key=hashKey(hash),hit=await cache.assets.match(key);
+  const length=Number(hit?.headers.get('x-dust2-bytes'));
+  if(!hit||(Number.isFinite(bytes)&&length!==bytes))return null;
+  recentAccess.set(key,Date.now());
+  check(signal);
+  onProgress?.({loaded:length,total:length,fromCache:true,cached:true});
+  return hit;
+}
 async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,tier='optional',priority=false,streaming=false}={}){
   const sessionSignal=background.signal;
   check(signal);const url=absolute(value);url.hash='';
@@ -285,8 +334,8 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,t
   sha256=sha256?.toLowerCase();if(sha256)url.searchParams.set('v',sha256.slice(0,12));
   const cache=await stores();let expected=sha256;
   if(!expected&&cache){const hit=await cache.meta.match(indexKey(url));if(hit)expected=(await hit.json()).sha256;}
-  if(expected&&cache){const assetKey=hashKey(expected),hit=await cache.assets.match(assetKey),length=Number(hit?.headers.get('x-dust2-bytes'));
-    if(hit&&(!Number.isFinite(bytes)||length===bytes)){recentAccess.set(assetKey,Date.now());check(signal);onProgress?.({loaded:length,total:length,fromCache:true,cached:true});return hit;}}
+  const cached=await cachedByHash(cache,expected,{bytes,signal,onProgress});
+  if(cached)return cached;
   await ensureDownloadOrigin(signal);
   const external=tier==='optional' && assetDownloadURL(url).origin!==url.origin;
   if(external&&!signal)signal=sessionSignal;
@@ -305,20 +354,23 @@ async function readCachedAsset(value,{sha256,bytes,signal,onProgress,timeoutMs,t
   try{
     const response=await fetchAssetDownload(url,{pageURL:document.baseURI,signal:activeSignal,cache:sha256?'force-cache':'default',fetcher:(target,request)=>fetch(remoteAsset(target),request)});
     timed.reset();
-    if(!response.ok||response.type==='opaque')throw new Error(`资源下载失败 (${response.status})：${url.pathname.split('/').pop()}`);
-    if(response.headers.get('content-type')?.includes('text/html')&&!url.pathname.endsWith('.html'))throw new Error(`资源地址返回了网页：${url.pathname.split('/').pop()}`);
+    if(!response.ok||response.type==='opaque'){
+      const Failure=response.status===404||response.status===410?UnusableAsset:Error;
+      throw new Failure(`资源下载失败 (${response.status})：${url.pathname.split('/').pop()}`);
+    }
+    if(response.headers.get('content-type')?.includes('text/html')&&!url.pathname.endsWith('.html'))throw new UnusableAsset(`资源地址返回了网页：${url.pathname.split('/').pop()}`);
     const chunks=[];let received=0;const reader=response.body?.getReader();
     try{if(reader){while(true){check(activeSignal);const {done,value}=await reader.read();if(done)break;timed.reset();chunks.push(value);received+=value.byteLength;onProgress?.({loaded:received,total:bytes||received,fromCache:false,cached:false});}}
       else{const value=new Uint8Array(await response.arrayBuffer());timed.reset();chunks.push(value);received=value.byteLength;}}
     catch(error){await reader?.cancel(error).catch(()=>{});throw error;}
-    check(activeSignal);if(Number.isFinite(bytes)&&received!==bytes)throw new Error(`资源不完整：${url.pathname.split('/').pop()}，请重试`);
+    check(activeSignal);if(Number.isFinite(bytes)&&received!==bytes)throw new UnusableAsset(`资源不完整：${url.pathname.split('/').pop()}，请重试`);
     const rawBlob=new Blob(chunks);
     const rawBuf=await rawBlob.arrayBuffer();
     const head=new Uint8Array(rawBuf,0,Math.min(12,rawBuf.byteLength));
     const isMp4Audio=head.length>=8&&head[4]===0x66&&head[5]===0x74&&head[6]===0x79&&head[7]===0x70;
     const contentType=isMp4Audio?'audio/mp4':(response.headers.get('content-type')||'application/octet-stream');
     const blob=new Blob([rawBuf],{type:contentType}),actual=await digest(rawBuf);
-    check(activeSignal);if(sha256&&actual!==sha256)throw new Error(`资源校验失败：${url.pathname.split('/').pop()}，请重试`);
+    check(activeSignal);if(sha256&&actual!==sha256)throw new UnusableAsset(`资源校验失败：${url.pathname.split('/').pop()}，请重试`);
     const nowTs=Date.now();
     const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('transfer-encoding');headers.set('content-length',String(received));if(isMp4Audio)headers.set('content-type','audio/mp4');
     headers.set('x-dust2-sha256',actual);headers.set('x-dust2-bytes',String(received));headers.set('x-dust2-asset-url',normalizedAssetURL(url).href);

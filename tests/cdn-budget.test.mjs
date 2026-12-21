@@ -125,3 +125,33 @@ test('aborting a live response closes its origin stream and frees the priority s
   assert.equal(status.cancelled,1);
   assert.equal(status.completed,1);
 });
+
+test('mirror negotiates precompressed bytes, accounts for the wire size and uses identity for ranges',async t=>{
+  const {gzipSync}=await import('node:zlib');
+  const data=Buffer.alloc(150000,41),gzip=gzipSync(data);
+  const originPort=await listen(createServer((req,res)=>{
+    const useGzip=req.headers['accept-encoding']==='gzip';
+    const payload=useGzip?gzip:data;
+    if(useGzip)res.setHeader('Content-Encoding','gzip');
+    res.setHeader('Content-Length',payload.length);
+    res.end(payload);
+  }),t);
+  const port=await listen(createBudgetServer({bytesPerSecond:625000,originPort}),t);
+  const base='http://127.0.0.1:'+port;
+  const url=base+'/cs2-cdn/maps/de_train/render/map.mgp';
+  const response=await fetch(url,{headers:{'Accept-Encoding':'br, gzip;q=0.5'}});
+  assert.equal(response.headers.get('vary'),'Accept-Encoding');
+  assert.equal(response.headers.get('content-encoding'),'gzip');
+  assert.equal(+response.headers.get('content-length'),gzip.length);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),data);
+  for(const headers of [
+    {'Accept-Encoding':'br, gzip;q=0.000'},
+    {'Accept-Encoding':'gzip',Range:'bytes=10-18'},
+    {'Accept-Encoding':'identity'},
+  ]){
+    const head=await fetch(url,{headers,method:'HEAD'});
+    assert.equal(head.headers.get('content-encoding'),null);
+    assert.equal(+head.headers.get('content-length'),data.length);
+  }
+  assert.equal((await fetch(base+'/status').then(r=>r.json())).bytes,gzip.length);
+});

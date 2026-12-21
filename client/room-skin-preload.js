@@ -109,16 +109,16 @@ export async function preloadRoomSkins(ids,{signal,onProgress=()=>{},saved=isAss
       try {
         if (ephemeral.has(item.sha256) || await saved(item.sha256,item.bytes,item.model)) stats.cached++;
         else {
-          let persistent = false,fromCache = false;
+          let persistent = false,fromCache = false,downloadBytes = item.bytes;
           const response = await fetchAsset(new URL(item.model,pageURL), {
             signal:controller.signal,sha256:item.sha256,bytes:item.bytes,
             ...(timeoutMs>0?{timeoutMs}:{}),
-            onProgress:p => {persistent=p.cached; fromCache=p.fromCache;},
+            onProgress:p => {persistent=p.cached; fromCache=p.fromCache; downloadBytes=p.loaded??item.bytes;},
           });
           if (!response.ok) throw new Error('房间外观资源下载失败');
           controller.signal.throwIfAborted();
           if (!persistent) remember(item,response);
-          if (fromCache) stats.cached++; else stats.downloadBytes += item.bytes;
+          if (fromCache) stats.cached++; else stats.downloadBytes += downloadBytes;
         }
       } catch (error) {
         if (signal?.aborted || !tolerateFailures) throw error;

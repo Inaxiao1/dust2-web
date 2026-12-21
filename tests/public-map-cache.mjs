@@ -22,7 +22,8 @@ class MemoryStorage {
 }
 let sequence=0;
 async function assetFixture(t){
- const names=['document','caches','navigator','fetch','__DUST2_PORTABLE__','__DUST2_PRIVATE_MAP__'];
+ const nativeFetch=globalThis.fetch;
+ const names=['document','caches','navigator','fetch','__DUST2_PORTABLE__','__DUST2_PRIVATE_MAP__','__CS2_STATIC_RUNTIME__'];
  const before=names.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
  t.after(()=>{for(const [name,descriptor]of before)if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];});
  const caches=new MemoryStorage(),requests=[],routes=new Map();
@@ -31,6 +32,7 @@ async function assetFixture(t){
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true}});
  globalThis.fetch=async(value,options={})=>{
   options.signal?.throwIfAborted();const url=new URL(urlKey(value));
+  if(url.protocol==='data:')return nativeFetch(url); // Embedded Zstd decoder.
   if(url.pathname.endsWith('/download-config.json'))return new Response('',{status:404});
   requests.push(url.href);const body=routes.get(url.pathname);if(body===undefined)throw new TypeError('Network request was not permitted');return new Response(body);
  };
@@ -251,4 +253,56 @@ test('QuotaExceededError triggers LRU eviction of oldest optional assets and ret
  assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+newSkinHash),true,'new skin saved');
  assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+oldOptHash),false,'optional entry evicted first');
  assert.equal(stableCache.entries.has('https://www.bilibilitoy.com/toy/anytime-cs/__asset_cache__/sha256/'+baseCoreHash),true,'base tier entry preserved over optional entry');
+});
+
+test('Toy gun variants are cached by wire hash, decoded for play and counted in the original inventory', async t=>{
+ const {zstdCompressSync}=await import('node:zlib');
+ const f=await assetFixture(t),api=await f.load();
+ const model='assets/weapons/test.glb',body='optimized weapon',wire=zstdCompressSync(body);
+ const asset={model,sha256:sha('original'),bytes:8};
+ const name='/assets/optimized/'+sha(wire)+'.zst.glb';
+ globalThis.__CS2_STATIC_RUNTIME__={gameServerOrigin:'https://cache.test',assetBaseURL:'https://cdn.test/assets/',cdnGunMeta:{[model]:[wire.length,sha(wire)]}};
+ f.routes.set(name,wire);
+ for(let pass=0;pass<2;pass++){
+  const response=await api.fetchCachedAsset(model,asset);
+  assert.equal(await response.text(),body);
+  assert.equal(await api.isAssetSaved(asset.sha256,asset.bytes,model),true);
+  assert.ok((await api.savedCatalogAssets([asset])).has(asset.sha256));
+ }
+ assert.deepEqual(f.requests,['https://cdn.test'+name+'?v='+sha(wire).slice(0,12)]);
+ const cache=await f.caches.open('dust2-assets-v1:/');
+ const stored=await cache.match('https://cache.test/__asset_cache__/sha256/'+sha(wire));
+ assert.deepEqual(Buffer.from(await stored.arrayBuffer()),wire);
+ const old=await f.load();
+ await cache.put('https://cache.test/__asset_cache__/sha256/'+asset.sha256,new Response('original',{headers:{'x-dust2-bytes':'8'}}));
+ assert.equal(await(await old.fetchCachedAsset(model,asset)).text(),'original');
+ assert.equal(f.requests.length,1);
+});
+
+test('missing or corrupt gun variants fall back once, busy mirrors and cancellation do not trigger a second transfer',async t=>{
+ const f=await assetFixture(t);
+ const model='assets/weapons/extra.glb',asset={sha256:sha('original'),bytes:8};
+ for(const mode of [429,'abort',404,'bad']){
+  const api=await f.load(),hash=sha(String(mode)),calls=[];
+  globalThis.__CS2_STATIC_RUNTIME__={gameServerOrigin:'https://cache.test',assetBaseURL:'https://cdn.test/assets/',cdnGunMeta:{[model]:[3,hash]}};
+  const controller=new AbortController();
+  globalThis.fetch=async url=>{
+   calls.push(url.pathname);
+   if(url.pathname==='/'+model)return new Response('original');
+   if(mode==='abort'){controller.abort();throw controller.signal.reason;}
+   if(mode==='bad')return new Response('xyz');
+   return new Response(null,{status:mode});
+  };
+  const request=api.fetchCachedAsset(model,{...asset,signal:controller.signal});
+  if(mode===429||mode==='abort'){
+   await assert.rejects(request,mode===429?/429/:{name:'AbortError'});
+   assert.equal(calls.length,1);
+  }else{
+   assert.equal(await(await request).text(),'original');
+   assert.deepEqual(calls,['/assets/optimized/'+hash+'.zst.glb','/'+model]);
+   const cache=await f.caches.open('dust2-assets-v1:/');
+   assert.ok(!await cache.match('https://cache.test/__asset_cache__/sha256/'+hash));
+   await cache.delete('https://cache.test/__asset_cache__/sha256/'+asset.sha256);
+  }
+ }
 });

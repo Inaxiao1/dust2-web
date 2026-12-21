@@ -37,7 +37,10 @@ node scripts/build-toy-and-cdn.mjs \
 | 输出目录 | 内容与检查方法 |
 | --- | --- |
 | `artifacts/deploy/toy-package/` | 大厅、战局、带哈希的配置文件和内置素材。查看输出的 `toyPackage.bundledMaps` 和 `hashedShellFiles`。 |
-| `artifacts/deploy/cdn-bundle/` | 地图与媒体资源镜像。`UPLOAD-GUIDE.md` 记录本次构建体积和检查步骤。 |
+| `artifacts/deploy/cdn-bundle/` | 地图、媒体原件、按需枪模与预压缩副本。`UPLOAD-GUIDE.md` 记录本次构建体积和检查步骤。 |
+| `artifacts/deploy/cdn-cache.conf` | 同批生成的 Nginx 缓存规则，保留在站点目录外。每次更新资源时同步替换。 |
+
+`--growth` 和 `--balanced` 的 Zstd 构建会给包外枪模生成独立地址，`cdnBundle.delivery` 记录文件数、原始与优化体积。Toy 配置中 `cdnGunMeta` 按模型原路径记录压缩后的长度与 SHA-256。每次尝试加入皮肤时都重算该索引的 ZIP 占用。所有模式都校验九张地图的 `.mgp`、`.p8b` 和 `.vidx`，生成地图及旧枪模的 gzip 副本。打包完成后按[镜像部署步骤](OPERATIONS.md)检查文件和 HTTP 响应。
 
 [发行声明生成脚本](../../scripts/release-notices.mjs)从项目许可证、第三方声明、依赖包和本地许可原文生成 `dist/NOTICE.txt`。网页构建还会保留独立的 `LICENSE.md` 和 `THIRD-PARTY-NOTICES.md`。Toy 和 CDN 构建会在清理旧目录前校验三份文件，并分别复制到包根目录。更换库、字体或素材时同步核对版权人和许可版本，更新 [第三方声明](../../THIRD-PARTY-NOTICES.md) 及脚本的条目。验收时在「设置 → 版权与许可」展开 MIT 和第三方说明，确认手机上可以滚动查看全文。
 

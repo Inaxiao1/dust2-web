@@ -103,6 +103,7 @@ export function getStaticRuntime() {
     bundledGzAssetSet,
     bundledZstAssetSet,
     bundledAssetMeta,
+    cdnGunMeta: Object.freeze(raw.cdnGunMeta || {}),
     bundledMapSet,
     bundledPerf8MapSet,
     bundledPerf8Meta,
@@ -280,7 +281,19 @@ export function getBundledAssetMeta(assetRelPath) {
   const rt = getStaticRuntime();
   if (!rt) return null;
   const clean = String(assetRelPath || '').replace(/^\/+/, '');
-  const entry = rt.bundledAssetMeta?.[clean];
+  return readAssetMeta(rt.bundledAssetMeta?.[clean]);
+}
+
+// Only the external variant is verified and cached in compressed form.
+export function getCdnGunMeta(clean) {
+  const rt = getStaticRuntime();
+  if (!rt || !clean.startsWith('assets/weapons/') || !clean.endsWith('.glb') ||
+      rt.bundledAssetSet.has(clean) || rt.bundledGzAssetSet.has(clean) ||
+      rt.bundledZstAssetSet.has(clean) || !getEffectiveCdnBases().assetBaseURL) return null;
+  return readAssetMeta(rt.cdnGunMeta[clean]);
+}
+
+function readAssetMeta(entry) {
   if (!Array.isArray(entry) || entry.length < 2) return null;
   const bytes = Number(entry[0]);
   const sha256 = typeof entry[1] === 'string' ? entry[1].toLowerCase() : '';

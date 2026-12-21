@@ -53,6 +53,16 @@
 
 后续分批启用时先记录节点池版本与各机现行限速值，备份限速程序、路由程序和服务配置。每次仅从全部路由入口摘除一个镜像，确认其余节点容量充足并等待旧下载排空。首次升级可检查本机 13259 的已建立连接数。替换该镜像的 `cdn-budget.mjs` 后保留原带宽配置，只重启限速服务。复核状态、Range、ETag、CORS、探测文件和带宽，再用更高版本号恢复分配。镜像稳定后逐入口更新 `cdn-router.mjs` 并确认健康状态和负载。异常时先摘除问题镜像，恢复备份和旧限速值，验收后再接流量。无需重启对战进程。客户端变更单独走 Toy 预览和审核。
 
+### CDN 文件压缩与缓存（本地候选版）
+
+1. 同一次构建保留 `artifacts/deploy/cdn-bundle/`、`cdn-cache.conf` 和对应 Toy 包。每台镜像使用新的独立目录，核对可用空间。保留旧目录供回退。完整同步原件、同名 `.gz`、`assets/optimized/` 和每张图的 `render/map.p8b`、`render/map.mgp`。在镜像目录调用 [verifyCdnMap](../../scripts/cdn/delivery.mjs) 逐图核对清单。不要原地覆盖旧目录或只同步差异文件中的原件，过期的 gzip 副本会导致校验失败。
+2. 按上节逐台摘除并排空。确认 Nginx 支持 `http_gzip_static_module`。将同批 `cdn-cache.conf` 放在站点外，在 `http` 中引入一次。如果原配置已设置 `map_hash_bucket_size` 或 `map_hash_max_size`，合并全局数值以避免重复声明。本地 2541 条资源规则用 512 和 8192。只对本批路径与内容版本匹配的请求使用一年强缓存。未带版本、版本不符、探测文件及目录清单继续校验。
+3. 共享限速镜像同时更新 [回源配置](../../ops/cdn-nb-origin.nginx.conf)、[限速服务](../../ops/cdn-budget.mjs) 和 [对外入口](../../ops/cdn-nb.nginx.conf)。单连接限速的镜像使用 [直接读取文件的模板](../../ops/cdn-mirror.nginx.conf)。替换 `__CDN_ROOT__` 为新目录的真实绝对路径。两种入口默认处理 `/cs2-cdn/`。只有独立 CDN 域名使用根路径时才在该域名的 `server` 中额外引入 [根路径别名](../../ops/cdn-root.nginx.conf)，防止占用游戏站点的静态资源路径。保留原有带宽预算。
+4. 先执行 `nginx -t`，通过后加载配置。用两张包外地图实测 gzip、原件、带版本及错版本请求，检查响应头 `Vary: Accept-Encoding`、跨域可读的 `Content-Encoding`、ETag 和 304。范围请求应返回原件的 206 字节区间。下载并解压后与原件核对 SHA-256。确认两项探测、限速、旧枪模与新版压缩枪模都正常再恢复分流。全部镜像验收后，客户端另走预览和审核。
+5. 若出现错误，重新摘除该镜像，成套恢复上版目录、缓存规则、Nginx 和限速程序，复验后再接入。新客户端遇到旧镜像缺少优化枪模会回退原路径。已发出的长期缓存不能靠服务端回滚清掉，修正内容必须更换内容版本。
+
+实测收益、缓存被清理后的差异及复测方式见[本地验证记录](../validation/cdn-delivery.md)。
+
 ### 宁波 CDN 镜像
 
 宁波的 HTTPS 入口只将 `/cs2-cdn/` 下的资源交给[共享限速服务](../../ops/cdn-budget.mjs)。单实例 `cs2-cdn-budget.service` 监听本机 13259，向仅监听本机 13260 的 [Nginx 静态站点](../../ops/cdn-nb-origin.nginx.conf)取文件。[服务单元](../../ops/cdn-budget.service)中的 `CDN_BYTES_PER_SECOND=1250000` 限制所有响应体合计约 10 Mbps，协议开销另计。不要增加限速进程副本，避免叠加额度。[公网入口](../../ops/cdn-nb.nginx.conf)关闭代理缓冲以减少突发发送。游戏连接走独立路由。

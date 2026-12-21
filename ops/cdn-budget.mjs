@@ -80,6 +80,13 @@ export function createScheduler({bytesPerSecond, slots, clock = () => performanc
   return {open,status};
 }
 
+function acceptsGzip(value) {
+  return (value || '').split(',').some(token => {
+    const match = /^\s*gzip\s*(?:;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*)?$/i.exec(token);
+    return match && (match[1] === undefined || Number(match[1]) > 0);
+  });
+}
+
 export function createBudgetServer({bytesPerSecond = 1250000,
   slots = Math.max(1,Math.min(32,Math.round(bytesPerSecond / 312500))), originPort = 13260} = {}) {
   const scheduler = createScheduler({bytesPerSecond, slots});
@@ -96,14 +103,19 @@ export function createBudgetServer({bytesPerSecond = 1250000,
     for (const key of ['range','if-range','if-none-match','if-modified-since']) {
       if (req.headers[key]) headers[key] = req.headers[key];
     }
+    // Ask for precompressed bytes only on full transfers. Byte offsets on
+    // resume must always describe the identity representation.
+    if (!headers.range && !headers['if-range'] && acceptsGzip(req.headers['accept-encoding'])) {
+      headers['accept-encoding'] = 'gzip';
+    }
     const cancelled = new AbortController();
     let job;
     res.on('close', () => { job?.close(res.writableFinished); cancelled.abort(); });
     const upstream = get({hostname:'127.0.0.1',port:originPort,path:req.url,method:req.method,
       headers,signal:cancelled.signal}, async response => {
       try {
-        const out = {};
-        for (const key of ['content-type','content-length','content-range','accept-ranges','etag','last-modified']) {
+        const out = {vary:'Accept-Encoding'};
+        for (const key of ['content-type','content-length','content-range','accept-ranges','etag','last-modified','content-encoding','vary']) {
           if (response.headers[key]) out[key] = response.headers[key];
         }
         if (PROBES.has(req.url)) {
