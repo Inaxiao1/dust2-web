@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from '../client/resource-lifecycle.js';
 import { PlayerModel, Effects, ViewWeapon } from '../client/models.js';
+import { Effects as ShotEffects } from '../client/shot-effects.js';
 import { registerDefaultSkin } from '../client/skin-assets.js';
 import { GameAudio } from '../client/audio.js';
 
@@ -127,6 +128,41 @@ test('viewmodel disposal handles inactive cached rigs and their flash resources'
   assert.equal(cache.size, 0);
   assert.equal(camera.children.length, 0);
   assert.equal(view.active, null);
+});
+
+test('a new or recycled tracer gets a visible first frame after a 100 ms stall', () => {
+  const scene = new THREE.Scene();
+  const effects = new ShotEffects(scene);
+  const start = { x: 0, y: 1, z: 0 }, end = { x: 1, y: 1, z: 5 };
+  for (let pass = 0; pass < 2; pass++) {
+    effects.shot(start, end, true, { weapon: 'ak47', shooterId: String(pass) });
+    effects.update(.1);
+    assert.equal(scene.children.length, 1);
+    const tracer = scene.children[0];
+    assert.equal(tracer.material.opacity, .8);
+    effects.update(.04);
+    assert.ok(tracer.material.opacity > 0 && tracer.material.opacity < .8);
+    effects.update(.05);
+    assert.equal(scene.children.length, 0);
+    assert.equal(effects.pool.length, 1);
+  }
+  effects.dispose();
+});
+
+test('first-frame protection keeps regular and suppressed weapon tracer frequencies', () => {
+  const scene = new THREE.Scene();
+  const effects = new ShotEffects(scene);
+  const start = { x: 0, y: 1, z: 0 }, end = { x: 1, y: 1, z: 5 };
+  for (const expected of [1, 1, 1, 2]) {
+    effects.shot(start, end, true, { weapon: 'ak47' });
+    assert.equal(scene.children.length, expected);
+  }
+  effects.clear();
+  for (const weapon of ['usp', 'm4a1', 'mp5sd']) {
+    effects.shot(start, end, true, { weapon, shooterId: weapon });
+  }
+  assert.equal(scene.children.length, 0);
+  effects.dispose();
 });
 
 test('effect cleanup removes transient allocations and preserves reusable impact geometry', () => {

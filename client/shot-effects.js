@@ -10,7 +10,8 @@ export class Effects{
   const length=a.distanceTo(b);item.obj.geometry=impact?this.impactGeo:this.geometry;item.obj.position.copy(a).lerp(b,.5);
   item.obj.scale.set(impact?1:sniper?.009:.006,impact?1:Math.max(.001,length),impact?1:sniper?.009:.006);
   if(!impact)item.obj.quaternion.setFromUnitVectors(up,b.clone().sub(a).normalize());else item.obj.quaternion.identity();
-  item.life=item.max=impact?.12:sniper?.16:.085;item.obj.material.opacity=impact?.95:.8;this.scene.add(item.obj);this.items.push(item);
+  item.life=item.max=impact?.12:sniper?.16:.085;item.fresh=true;
+  item.obj.material.opacity=impact?.95:.8;this.scene.add(item.obj);this.items.push(item);
  }
  shot(origin,end,own=false,{weapon='ak47',shooterId='local',muzzle=null,hitWorld=false,segments=[]}={}){
   const now=performance.now(),previous=this.counts.get(shooterId),count=!previous||now-previous.time>350?0:previous.count+1;
@@ -21,7 +22,16 @@ export class Effects{
   for(const segment of segments.slice(0,4)){const p=new THREE.Vector3(segment.exit.x,segment.exit.y,segment.exit.z);this.spawn(p,p,{impact:true});}
  }
  recycle(item){item.obj.removeFromParent();this.pool.push(item);}
- update(dt){for(let i=this.items.length-1;i>=0;i--){const e=this.items[i];e.life-=dt;if(e.life<=0){this.items.splice(i,1);this.recycle(e);}else e.obj.material.opacity=.8*e.life/e.max;}}
+ update(dt){
+  for(let i=this.items.length-1;i>=0;i--){
+   const e=this.items[i];
+   // The game updates before drawing. A slow previous frame can outlast a new tracer.
+   if(e.fresh){e.fresh=false;continue;}
+   e.life-=dt;
+   if(e.life<=0){this.items.splice(i,1);this.recycle(e);}
+   else e.obj.material.opacity=.8*e.life/e.max;
+  }
+ }
  clear(){for(const e of this.items)this.recycle(e);this.items.length=0;this.counts.clear();}
  dispose(){this.clear();for(const e of this.pool)e.obj.material.dispose();this.pool.length=0;this.geometry.dispose();this.impactGeo.dispose();}
 }

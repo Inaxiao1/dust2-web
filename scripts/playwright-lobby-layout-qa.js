@@ -46,6 +46,55 @@ async (page) => {
       await insets.evaluate(el => el.remove());
     }
   }
+  async function checkLandscapeSettings() {
+    await page.locator('.lobby-topbar [data-hub="settings"]').click();
+    await page.locator('#settings-menu .config-card').waitFor();
+    const insets = await page.addStyleTag({content: ':root {}'});
+    try {
+      // The host can resize the safe area without changing the viewport or the nav content.
+      for (const [width,height,top,side,bottom] of [
+        [912,420,54,68,20], [912,420,0,68,20], [912,420,54,68,20],
+        [852,393,54,59,21], [812,375,54,50,21], [667,375,0,0,0], [568,320,0,0,0],
+      ]) {
+        await page.setViewportSize({width,height});
+        const failures = await insets.evaluate(async (style, [top,side,bottom]) => {
+          style.textContent = `:root { --toy-safe-top:${top}px!important; --toy-safe-bottom:${bottom}px!important;
+            --toy-safe-left:${side}px!important; --toy-safe-right:${side}px!important; }`;
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const menu = document.querySelector('#settings-menu');
+          const bar = document.querySelector('.lobby-topbar').getBoundingClientRect();
+          const scroll = menu.querySelector('.config-scroll');
+          const bounds = scroll.getBoundingClientRect();
+          const issues = [];
+          if (Math.abs(menu.getBoundingClientRect().top - bar.bottom) > 1) issues.push('gap below nav');
+          if (scroll.scrollWidth > scroll.clientWidth + 1) issues.push('horizontal overflow');
+          const buttons = menu.querySelectorAll('#cs-device-type-row .tac-opt, #cs-orientation-row:not([hidden]) .tac-opt');
+          if (!buttons.length) issues.push('missing device controls');
+          for (const button of buttons) {
+            const r = button.getBoundingClientRect();
+            if (r.top < bounds.top - 1 || r.bottom > Math.min(innerHeight - bottom, bounds.bottom) + 1 ||
+                r.left < side - 1 || r.right > innerWidth - side + 1 ||
+                !button.contains(document.elementFromPoint(r.left + r.width/2, r.top + r.height/2))) {
+              issues.push(button.textContent.trim());
+            }
+          }
+          return issues;
+        }, [top,side,bottom]);
+        if (failures.length) problems.push(['landscape settings',width,height,top,failures]);
+      }
+      const panel = page.locator('#settings-menu .config-scroll');
+      const scrolled = await panel.evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop > 1;
+      });
+      if (!scrolled) problems.push(['settings panel did not scroll']);
+      await page.locator('#settings-menu [data-tab="mouse"]').click();
+      if (await panel.evaluate(el => el.scrollTop > 1)) problems.push(['settings tab retained scroll offset']);
+    } finally {
+      await insets.evaluate(el => el.remove());
+      await page.locator('#close-settings').click();
+    }
+  }
   async function check(name, selectors, minimums = {}) {
     for (const [width,height] of sizes) {
       await page.setViewportSize({ width, height });
@@ -73,6 +122,7 @@ async (page) => {
   try {
     await page.locator('.stage-map-tile.active').waitFor();
     await checkLandscapeNav();
+    await checkLandscapeSettings();
     await check('home', ['#quickJoinBtn','#reportNavBtn','#mailNavBtn','#progNavTab'], {'.directory-list':80});
     await page.locator('#mailNavBtn').click();
     await page.locator('.mail-reader-pane').waitFor();

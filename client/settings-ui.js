@@ -150,7 +150,7 @@ export function mountSettings({
               </select>
             </label>
             <label class="config-row" id="cs-device-type-row">
-              <span><strong>设备类型</strong><small>触屏笔记本、平板接键鼠或自动识别不准时，可直接手动锁定设备类型</small></span>
+              <span><strong>设备类型</strong><small>识别不准或外接键鼠时，可手动选择操作模式。</small></span>
               <select id="cs-device-type" aria-label="设备类型">
                 <option value="auto">自动识别</option>
                 <option value="desktop">电脑键鼠</option>
@@ -367,6 +367,7 @@ export function mountSettings({
   function activateTab(name) {
     modal.querySelectorAll('.config-tabs [data-tab]').forEach(b => b.classList.toggle('selected', b.dataset.tab === name));
     modal.querySelectorAll('.config-scroll [data-panel]').forEach(p => { p.hidden = p.dataset.panel !== name; });
+    select('.config-scroll').scrollTop = 0;
     if (name === 'notices') {
       const panel = select('[data-panel="notices"]');
       if (!panel.querySelector('details')) {
@@ -380,7 +381,6 @@ export function mountSettings({
           panel.append(item);
         }
       }
-      select('.config-scroll').scrollTop = 0;
     }
     if (name === 'crosshair') {
       preview.refreshLayout();

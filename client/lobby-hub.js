@@ -299,10 +299,12 @@ function createHub(toyContainer) {
         menu.element.dataset.lobbyPage = name;
         observer.observe(menu.element, { attributes:true, attributeFilter:['hidden'] });
       }
-      new ResizeObserver(() => {
-        document.body.style.setProperty('--hub-top', bar.offsetHeight + 'px');
-      }).observe(bar);
-      document.body.style.setProperty('--hub-top', bar.offsetHeight + 'px');
+      // Toy can change only the top padding while the tab content stays the same size.
+      const syncHubTop = () => {
+        document.body.style.setProperty('--hub-top', bar.getBoundingClientRect().bottom + 'px');
+      };
+      new ResizeObserver(syncHubTop).observe(bar, { box: 'border-box' });
+      syncHubTop();
     }
 
     // Click backdrop outside modal card to close cleanly
