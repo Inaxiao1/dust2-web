@@ -748,7 +748,6 @@
 #settings-menu .crosshair-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 #settings-menu .toggle-tile { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, 0.14); background: #1a282f; font-size: 13px; color: #eff2ed; cursor: pointer; }
 #settings-menu .crosshair-footer-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 12px; color: #8ca0a8; }
-#settings-menu .settings-source { color: #85bfd9; font-size: 12px; text-decoration: none; }
 #settings-menu .audio-actions-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 #settings-menu #music-status { margin-top: 10px; color: #dfc68e; }
 

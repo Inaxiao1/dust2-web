@@ -350,7 +350,7 @@ export function mountSettings({
           <div id="crosshair-fields" class="crosshair-fields"></div>
           <div class="crosshair-footer-note">
             <span>当前基准：donk · 2026-09-06（Spirit vs MOUZ · Nuke）</span>
-            <a class="settings-source" href="https://totalcsgo.com/crosshairs/donk" target="_blank" rel="noreferrer">查看比赛准星来源 ↗</a>
+            <small>准星来源 · Total CS 比赛记录</small>
           </div>
         </section>
       </div>

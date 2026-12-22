@@ -38,10 +38,14 @@ const assetUrl = (assetRel) => {
   return './' + clean;
 };
 const toLocalMatchUrl = (rawUrl) => {
-  if (!RT || typeof rawUrl !== 'string') return rawUrl;
-  const u = new URL(rawUrl, location.href);
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  let u;
+  try { u = new URL(rawUrl, location.href); } catch { return null; }
+  if (!['http:', 'https:'].includes(u.protocol)) return null;
+  const local = u.origin === location.origin ? u.href : null;
+  if (!RT) return local;
   const m = /^\/perf\/(quality\/)?play\/(de_[a-z0-9_]+)\/$/.exec(u.pathname);
-  if (!m) return rawUrl;
+  if (!m) return local;
   const q = new URLSearchParams(u.search);
   q.set('map', m[2]);
   if (m[1]) q.set('quality', '1');
@@ -1609,12 +1613,13 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
         playerUid: toyIdentity.uid || '',
       }).catch(() => null);
       if (changed()) return;
-      if (ticket?.joinUrl) {
+      const ticketPath = toLocalMatchUrl(ticket?.joinUrl);
+      if (ticketPath) {
         stageJoinTicket(ticket);
         const modeKey = ticket.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
         const targetUrl = ticket.action === 'create'
-          ? ensureWinTargetParam(toLocalMatchUrl(ticket.joinUrl), QUICK_JOIN_TARGETS[modeKey])
-          : toLocalMatchUrl(ticket.joinUrl);
+          ? ensureWinTargetParam(ticketPath, QUICK_JOIN_TARGETS[modeKey])
+          : ticketPath;
         location.assign(targetUrl);
         return;
       }
@@ -1627,11 +1632,12 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       renderQuickJoinUI(fresh);
       return;
     }
-    if (fresh?.joinUrl) {
+    const freshPath = toLocalMatchUrl(fresh?.joinUrl);
+    if (freshPath) {
       const modeKey = fresh.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
       const targetUrl = fresh.action === 'create'
-        ? ensureWinTargetParam(toLocalMatchUrl(fresh.joinUrl), QUICK_JOIN_TARGETS[modeKey])
-        : toLocalMatchUrl(fresh.joinUrl);
+        ? ensureWinTargetParam(freshPath, QUICK_JOIN_TARGETS[modeKey])
+        : freshPath;
       location.assign(targetUrl);
       return;
     }

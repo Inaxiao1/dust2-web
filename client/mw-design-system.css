@@ -809,7 +809,6 @@
   background: var(--mw-accent) !important;
   color: #0b0d10 !important;
 }
-#settings-menu .settings-source { color: var(--mw-accent-soft) !important; }
 
 /* ----------------------------------------------------------------------------
  * 6. In-Match Tabbed Pause Menu (#pause-menu) — Unified with Out-of-Game Settings

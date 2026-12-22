@@ -89,7 +89,6 @@ export function wrapAngleRad(rad) {
 
 export const DONK_CROSSHAIR_SOURCE = Object.freeze({
   player: 'donk', date: '2026-09-06', match: 'Spirit vs MOUZ', map: 'Nuke',
-  url: 'https://totalcsgo.com/crosshairs/donk',
   code: 'CSGO-VeUo2-qw76k-xJeKX-izb9a-GVOAK',
   note: 'Total CS per-match record, not a claim of an official or permanently latest player setting.',
 });
