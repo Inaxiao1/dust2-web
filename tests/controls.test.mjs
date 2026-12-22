@@ -143,6 +143,27 @@ test('crouch defaults to web-safe KeyC plus ControlLeft, migrates legacy Ctrl-on
   preserved.controls.destroy();
 });
 
+test('leaving an unlocked iframe cancels mouse actions without throwing or releasing keys', () => {
+  const { controls, target, callbacks, press, release } = setup();
+  controls.setBinding('altFire', 'KeyK', { slot: 1 });
+  press('KeyW');
+  event(target, 'mousedown', { button: 0 });
+  event(target, 'mousedown', { button: 2 });
+  press('KeyK');
+  controls.cancelMouseButtons();
+  assert.equal(controls.down('fire'), false);
+  assert.equal(controls.consume('fire'), false);
+  assert.equal(controls.down('altFire'), true);
+  assert.equal(controls.down('forward'), true);
+  assert.deepEqual(callbacks.filter(c => !c.pressed).map(c => [c.action, c.source]), [['fire', 'clear']]);
+  controls.cancelMouseButtons();
+  event(target, 'mouseup', { button: 0 });
+  assert.equal(callbacks.filter(c => !c.pressed).length, 1);
+  release('KeyK');
+  assert.equal(controls.down('altFire'), false);
+  controls.destroy();
+});
+
 test('reconcileMouseButtons releases stuck mouse buttons without affecting keyboard binds', () => {
   const { controls, target, press, release } = setup();
   controls.setBinding('fire', 'KeyK', { slot: 1 });

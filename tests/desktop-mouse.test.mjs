@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { UnlockedMouseLook, bindResumeInput } from '../client/desktop-mouse.js';
+
+test('resume preserves WebKit taps, real mouse clicks, pen and keyboard across successive gestures', () => {
+  const button = new EventTarget(), seen = [];
+  bindResumeInput(button, type => seen.push(type));
+  const fire = (type, pointerType) => button.dispatchEvent(Object.assign(new Event(type), { pointerType }));
+  fire('pointerdown', 'touch');
+  fire('touchstart');
+  fire('click', 'mouse');
+  fire('click');
+  fire('pointerdown', 'mouse');
+  fire('click', 'mouse');
+  fire('pointerdown', 'pen');
+  fire('click');
+  fire('touchstart');
+  fire('click');
+  fire('pointerdown', 'touch');
+  fire('pointercancel');
+  fire('click', 'mouse');
+  assert.deepEqual(seen, ['touch', '', 'mouse', 'pen', 'touch', 'mouse']);
+});
+
+test('free look uses ordinary relative motion and never applies the initial cursor position', () => {
+  const look = new UnlockedMouseLook();
+  look.move(451, 340, 900, 600);
+  assert.deepEqual([look.dx, look.dy], [0, 0]);
+  look.move(470, 326, 900, 600);
+  assert.deepEqual([look.dx, look.dy], [19, -14]);
+  assert.equal(look.edgeDelta(900, 1 / 60), 0);
+  look.move(160, 340, 900, 600);
+  assert.deepEqual([look.dx, look.dy], [0, 0]);
+  look.move(166, 345, 900, 600);
+  assert.deepEqual([look.dx, look.dy], [6, 5]);
+});
+
+test('a lost exit notice after a fast outward movement is bounded and cleared by the next sample', () => {
+  const look = new UnlockedMouseLook();
+  for (const [x, y, dx, dy] of [[875, 300, 43, 0], [8, 300, -20, 0], [450, 584, 0, 21], [450, 7, 0, -13]]) {
+    look.move(x - dx, y - dy, 900, 600, 80);
+    look.move(x, y, 900, 600, 100, 1);
+    assert.equal(look.missedExit(440), false);
+    assert.equal(look.missedExit(450), true);
+    look.move(x - 1, y, 900, 600, 451);
+    assert.equal(look.missedExit(5000), false);
+  }
+  look.move(896, 300, 900, 600, 5600);
+  assert.equal(look.missedExit(6400), false);
+  assert.equal(look.missedExit(6500), true);
+  look.confirmInside();
+  assert.equal(look.missedExit(6501), false);
+  look.reset();
+  assert.equal(look.missedExit(6600), false);
+});
+
+test('normal stops, small adjustments, exact screen edges and standalone play never time out', () => {
+  const look = new UnlockedMouseLook();
+  for (const [from, to] of [[530, 625], [889, 894], [840, 899], [50, 0], [20, 1], [888, 859]]) {
+    look.move(from, 300, 900, 600, 50);
+    look.move(to, 300, 900, 600, 60);
+    assert.equal(look.missedExit(360000), false);
+  }
+  look.move(880, 320, 900, 600);
+  look.move(895, 320, 900, 600);
+  assert.equal(look.missedExit(360000), false);
+  look.move(420, 40, 900, 600, 400);
+  look.move(420, 8, 900, 600, 500);
+  assert.equal(look.missedExit(360000), false);
+});
+
+test('edge turning is symmetric, increases smoothly, and stops in the middle', () => {
+  const look = new UnlockedMouseLook();
+  for (const width of [360, 640, 900, 1280, 2560]) {
+    const at = x => {
+      look.move(x, 130, width, 400);
+      return look.edgeDelta(width, 0.01);
+    };
+    assert.equal(at(0), -6.5);
+    assert.equal(at(width - 1), 6.5);
+    assert.equal(at(width - 0.1), 6.5);
+    for (const inset of [1, 6, 14, 23]) {
+      assert.equal(at(inset), -at(width - 1 - inset));
+      assert.ok(at(inset) < at(inset + 1));
+    }
+    assert.equal(at(width / 2), 0);
+    assert.equal(at(width * 0.1), 0);
+  }
+  look.move(854, 10, 900, 600);
+  assert.ok(look.edgeDelta(900, 0.01) > 0, 'small iframe has room to start turning before the cursor exits');
+});
+
+test('edge turning has no yaw limit, scales with time, and caps delayed frames', () => {
+  const look = new UnlockedMouseLook();
+  look.move(899, 150, 900, 600);
+  for (const hz of [30, 60, 120, 240]) {
+    let total = 0;
+    for (let frame = 0; frame < hz * 10; frame++) total += look.edgeDelta(900, 1 / hz);
+    assert.ok(Math.abs(total - 6500) < 1e-7);
+  }
+  assert.equal(look.edgeDelta(900, 3), 32.5);
+  assert.equal(look.edgeDelta(900, -1), 0);
+  assert.equal(look.edgeDelta(900, 0), 0);
+});
+
+test('exiting any side or losing focus stops rotation and rebases the first returning sample', () => {
+  const look = new UnlockedMouseLook();
+  for (const [x, y] of [[-1, 80], [900, 80], [894, -1], [894, 600], [NaN, 80]]) {
+    look.move(895, 80, 900, 600);
+    assert.ok(look.edgeDelta(900, 0.01) > 0);
+    look.move(x, y, 900, 600);
+    assert.equal(look.outside, true);
+    assert.equal(look.edgeDelta(900, 0.01), 0);
+    look.move(770, 20, 900, 600);
+    assert.equal(look.outside, false);
+    assert.deepEqual([look.dx, look.dy], [0, 0]);
+  }
+  look.move(0, 50, 900, 600);
+  look.reset();
+  assert.equal(look.edgeDelta(900, 0.01), 0);
+  look.move(43, 16, 900, 600);
+  assert.deepEqual([look.dx, look.dy], [0, 0]);
+});

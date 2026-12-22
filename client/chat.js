@@ -40,12 +40,14 @@ export class GameChat {
     this.log = this.element.querySelector('.chat-log');
     this.keyHandler = e => {
       if (!this.opened) return;
-      if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(); return; }
+      // GameControls also listens on window in capture phase. Consuming a
+      // quick command must not pause the game or select a weapon as it closes.
+      if (e.code === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); this.close(); return; }
       if (e.code === 'Tab') { e.preventDefault(); this.setChannel(this.channel === 'all' ? 'team' : 'all'); return; }
       const digit = /^Digit([1-6])$/.exec(e.code);
       if (digit) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         const text = QUICK_COMMS[Number(digit[1]) - 1];
         if (text) { this.send({ type: 'chat', channel: this.channel, text }); this.close(); }
       }

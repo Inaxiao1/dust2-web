@@ -114,11 +114,12 @@ export class GameControls {
     if(this.held.has(action))return;
     this.held.add(action);this._edge(action);this.onAction(action,{pressed:true,source:token,event});
   }
-  _release(token, event) {
+  _release(token, event, source = token) {
     const action = this.sources.get(token); if (!action) return;
     this.sources.delete(token);
     if ([...this.sources.values()].includes(action)) return;
-    this.held.delete(action); this.onAction(action, { pressed: false, source: token, event });
+    if (source === 'clear') this.edges.delete(action);
+    this.held.delete(action); this.onAction(action, { pressed: false, source, event });
   }
   _keyDown(event) {
     if (this.requireTrusted && event?.isTrusted === false) { this.onUntrusted?.('keydown'); return; }
@@ -164,6 +165,11 @@ export class GameControls {
     }
     this._edge(action); this.onAction(action, { pressed: true, source: token, event });
     if (!this.held.has(action)) this.onAction(action, { pressed: false, source: token, event });
+  }
+  // Leaving the iframe is a cancellation, not a deliberate grenade release.
+  // Other sources holding the same action (keyboard or touch) remain active.
+  cancelMouseButtons() {
+    for (const [token] of MOUSE_BUTTON_BITS) this._release(token, null, 'clear');
   }
   /**
    * Release any tracked Mouse0..Mouse4 bindings whose `MouseEvent.buttons` bit is already 0

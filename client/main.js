@@ -18,6 +18,7 @@ import {normalizeVideo,viewportSize} from '../shared/video-settings.js';
 import {TouchControls,mountTouchSettings} from './touch-controls.js';
 import {shouldTryUnadjustedPointerLock,shouldTryPointerRawUpdate} from '../shared/touch-input.js';
 import {PointerLockLookFilter} from '../shared/pointer-lock-filter.js';
+import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery} from './desktop-mouse.js';
 import {mountLobby} from './lobby.js';
 import {preferences} from './persistence.js';
 import {MatchAudio,mountMusicSettings} from './match-audio.js';
@@ -343,12 +344,21 @@ let utilityId='hegrenade';
 let pendingBurstMode=null,lastGlockTrigger=null;
 let zoomLevel=0, resumeZoom=0, zoomResumeAt=0, lastSlot=2, jumpId=0, reloadId=0;
 let touchControls=null,touchPlaying=false,mobileShell=null;
-let dragMousePlaying=false,dragLookActive=false,dragButton=-1,dragMoved=false,dragStartAt=0,dragStartX=0,dragStartY=0,lastDragX=0,lastDragY=0,lastHoverX=null,lastHoverY=null;
-let preferDragLook=false,autoFullscreenDenied=false,pointerLockConsecutiveFailures=0,lastResumeTouchAt=-Infinity,lastPointerUnlockAt=-Infinity,lastProgrammaticUnlockAt=-Infinity,escCooldownTimer=0,lastResumePointerType='';
-let touchEntryGuardUntil=0,fullscreenTransitionUntil=0,pointerLockRequestUntil=0,motionPromptActive=false,pointerLockAttemptSeq=0;
+let dragMousePlaying=false,preferDragLook=false,autoFullscreenDenied=false,pointerLockConsecutiveFailures=0;
+let lastPointerUnlockAt=-Infinity,escCooldownTimer=0;
+let touchEntryGuardUntil=0,fullscreenTransitionUntil=0,motionPromptActive=false;
+let pendingLock=null,wasPointerLocked=false,releasingPointer=false;
+const unlockedLook=new UnlockedMouseLook();
+const mouseRecovery=mountMouseRecovery(resumeMouseControl);
+const mouseStats={locks:0,losses:0,failures:0,lastFailure:null,lastLoss:null,moves:0,zeroMoves:0,applied:0,edgeFrames:0,frameExits:0,edgeTimeouts:0};
+let lastMouseMoveAt=null,lastMouseAppliedAt=null;
 const inEmbeddedIframe=(()=>{try{return globalThis.self!==globalThis.top;}catch{return true;}})();
+const crossOriginFrame=inEmbeddedIframe&&(()=>{
+  try{return Array.from(location.ancestorOrigins||[]).some(origin=>origin!==location.origin);}
+  catch{return false;}
+})();
 const platformUnadjustedEligible=shouldTryUnadjustedPointerLock(globalThis.navigator?.userAgent||'',{inIframe:inEmbeddedIframe});
-let unadjustedLockSupported=platformUnadjustedEligible,unadjustedLockVerified=false,activeLockMode='none',pendingLockAttemptMode='standard';
+let unadjustedLockSupported=platformUnadjustedEligible,unadjustedLockVerified=false,activeLockMode='none';
 const pointerRawUpdateSupported=typeof document!=='undefined'&&'onpointerrawupdate' in document&&Boolean(globalThis.isSecureContext);
 const platformRawUpdateEligible=shouldTryPointerRawUpdate(globalThis.navigator?.userAgent||'',{secureContext:Boolean(globalThis.isSecureContext),supported:pointerRawUpdateSupported});
 let rawUpdateActiveUntil=-Infinity,rawUpdateEventsSeen=0;
@@ -373,14 +383,38 @@ function requestElementPointerLock(el,options){
 function exitDocumentPointerLock(){
   (document.exitPointerLock||document.webkitExitPointerLock||document.mozExitPointerLock)?.call(document);
 }
+function cancelMouseResume(){
+  pendingLock=null;
+  mouseRecovery.button.hidden=true;
+  mouseRecovery.outside.hidden=true;
+  fullscreenTransitionUntil=0;
+}
 function releasePointerLockSafely(){
-  if(getPointerLockElement()===canvas){
-    lastProgrammaticUnlockAt=performance.now();
+  cancelMouseResume();
+  if(getPointerLockElement()===canvas&&!releasingPointer){
+    releasingPointer=true;
     exitDocumentPointerLock();
   }
+  reconcilePointerRelease();
+}
+function reconcilePointerRelease(){
+  // The DOM owner can clear synchronously but pointerlockchange is queued.
+  // If a menu reopens and closes in that interval both events may observe
+  // the *new* lock. Settle the release before starting another request.
+  if((wasPointerLocked||releasingPointer)&&getPointerLockElement()!==canvas)handlePointerLockChange();
 }
 function getMouseTelemetry(){
+  const now=performance.now();
   return {
+    ...mouseStats,
+    locked:getPointerLockElement()===canvas,
+    requesting:Boolean(pendingLock),
+    recoveryVisible:!mouseRecovery.button.hidden,
+    outside:unlockedLook.outside,
+    rawMoves:rawUpdateEventsSeen,
+    lastMoveMsAgo:lastMouseMoveAt===null?null:Math.round(now-lastMouseMoveAt),
+    lastAppliedMsAgo:lastMouseAppliedAt===null?null:Math.round(now-lastMouseAppliedAt),
+    dropsByReason:{...pointerLockFilter.byReason},
     platformRawSupported:platformUnadjustedEligible,
     rawActive:activeLockMode==='raw',
     rawVerified:unadjustedLockVerified,
@@ -394,19 +428,19 @@ function getMouseTelemetry(){
 }
 function exitDragFallback(){
   dragMousePlaying=false;
-  dragLookActive=false;
-  dragButton=-1;
-  dragMoved=false;
-  lastHoverX=null;
-  lastHoverY=null;
+  if(activeLockMode==='drag')activeLockMode='none';
+  unlockedLook.reset();
+  mouseRecovery.outside.hidden=true;
   document.body.classList.remove('drag-look-active');
 }
 const mobileAim=new MobileAim({storage:preferences,raycast:raycastWorld});
-const chat=new GameChat({send,onOpen:()=>{clearGameInput();exitDragFallback();sendInput(currentInput());$('scoreboard').hidden=true;releasePointerLockSafely();},onClose:()=>lockPointer({allowFallbackResume:true,fromEscape:true})});
+const chat=new GameChat({send,onOpen:()=>{clearGameInput();exitDragFallback();sendInput(currentInput());$('scoreboard').hidden=true;releasePointerLockSafely();},onClose:()=>lockPointer({allowFallbackResume:true})});
 const crosshair=new Crosshair($('crosshair'),{settings:crosshairSettings,getViewport:()=>viewport});
 const clientIntegrity=createClientIntegrity();
 let sessionInputKey=null;
 const controls=new GameControls({target:window,storage:preferences,enabled:(action,event)=>{
+  // GameControls handles mousedown in the capture phase, before the button or canvas.
+  if(event?.type==='mousedown'&&(pendingLock||!mouseRecovery.button.hidden||releasingPointer))return false;
   if(!connected||$('loadout-menu')?.hidden===false||$('touch-layout-editor')?.hidden===false||$('settings-menu')?.hidden===false||$('skin-menu')?.hidden===false||$('offline-menu')?.hidden===false||$('agent-menu')?.hidden===false||$('room-menu')?.hidden===false||$('progression-menu')?.hidden===false||$('case-menu')?.hidden===false)return false;
   if(chat.opened)return false;
   if(['chatAll','chatTeam'].includes(action))return $('buy-menu').hidden;
@@ -605,20 +639,8 @@ $('desktop-fullscreen-btn')?.addEventListener('click',async()=>{
     hud.toast('已退出全屏模式 · 推荐按 C 蹲下防误关');
     return;
   }
-  fullscreenTransitionUntil=performance.now()+1200;
-  const res=await shortcutGuard.enterFullscreenLock();
-  if(res.ok){
-    if(connected&&snapshot?.match?.status!=='ended'){
-      closeBattleOverlays();
-      clearGameInput();
-      focusGameCanvas();
-      setPauseMenuState(false);
-    }
-    hud.toast(res.keyboardLocked
-      ? '已进入全屏并锁定 Ctrl+W · 点击画面任意位置即可锁定鼠标'
-      : '已进入全屏模式 · 点击画面任意位置即可锁定鼠标');
-  }else{
-    hud.toast('浏览器未允许全屏 · 推荐按 C 蹲下防误关');
+  if(connected&&snapshot?.match?.status!=='ended'&&!touchControls?.enabled){
+    await lockPointer({fullscreen:true});
   }
 });
 audio.setVolume(volume);$('volume').value=volume;$('vol-value').textContent=`${Math.round(volume*100)}%`;syncPauseSensitivityUI();syncPauseVisualUI();
@@ -730,7 +752,7 @@ function sendInput(input){
 }
 function cancelRevolverPrepare(){revolverTrigger.reset();viewWeapon?.prepareRevolver(false);audio.cancelChannel('revolver-prepare');}
 function clearGameInput(){touchControls?.clear();mobileAim.clear();controls.clear();mouseFire=false;pendingFirePress=false;pendingAltFirePress=false;shotPrediction.triggered=false;cancelRevolverPrepare();}
-function inputCaptured(){return getPointerLockElement()===canvas||dragMousePlaying||!!(touchControls?.enabled&&touchPlaying);}
+function inputCaptured(){return (wasPointerLocked&&!releasingPointer&&getPointerLockElement()===canvas)||dragMousePlaying||!!(touchControls?.enabled&&touchPlaying);}
 function battleSurfaceOpen(){return connected&&!chat.opened&&!contextLost&&!document.hidden&&!['menu','pause-menu','buy-menu','room-menu','settings-menu','skin-menu','loadout-menu','agent-menu','offline-menu','progression-menu','case-menu','touch-layout-editor'].some(id=>$(id)?.hidden===false);}
 function gameSurfaceActive(){return battleSurfaceOpen()&&inputCaptured();}
 function controlsEnabled(){return gameSurfaceActive()&&self?.alive&&combatPhase(snapshot?.round?.phase);}
@@ -791,10 +813,10 @@ function controlAction(action,{pressed,event,source}){
   if(action==='drop'){if(equipmentControlsEnabled())send({type:'dropWeapon'});return;}
   if(action==='buy'){toggleBuy();return;}
   if(action==='menu'){
-    if(!$('buy-menu').hidden){toggleBuy({fromEscape:true});return;}
+    if(!$('buy-menu').hidden){toggleBuy();return;}
     if(!$('pause-menu').hidden){
       if($('pause-menu').dataset.entry==='first')return;
-      if(performance.now()-lastPointerUnlockAt>180)void lockPointer({allowFallbackResume:true,fromEscape:true});
+      if(performance.now()-lastPointerUnlockAt>180)void lockPointer({allowFallbackResume:true});
       return;
     }
     $('scoreboard').hidden=true;
@@ -1353,7 +1375,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){if(data.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();rejected=true;intentionalLeave=true;activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
       if(data.code==='CHAT_REJECTED')chat.error(data.message);if(data.code==='TEAM_GEAR_REJECTED')shop.message(data.message);if(data.code?.startsWith('BOT_DIFFICULTY'))botSettings.settle();if(data.code?.startsWith('AGENT'))pendingAgentEquip?.reject(data.message);if(data.code?.startsWith('SKIN'))pendingSkinEquip?.reject(data.message);if(data.code?.startsWith('LOADOUT'))pendingLoadout?.reject(data.message);if(/^(BUY|REFUND)/.test(data.code||''))shop.result({ok:false,message:data.message});hud.toast(data.message||'操作未完成');$('menu-status').textContent=data.message||'服务器拒绝连接';if(!connected||data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){rejected=true;clearConnectTimers();loadError(new Error(data.message||'服务器拒绝连接'));settle(null);activeSocket.close();}}
   });
-  socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;loading=false;mouseFire=false;$('start-button').disabled=false;$('join-button').disabled=false;if(rejected||intentionalLeave)return;
+  socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;releasePointerLockSafely();exitDragFallback();loading=false;mouseFire=false;$('start-button').disabled=false;$('join-button').disabled=false;if(rejected||intentionalLeave)return;
     const canAutoReconnect=(wasConnected||isResuming)&&event.code!==1000&&activeResumeToken&&room&&activeReconnectGraceMs>0&&reconnectAttempts<4;
     if(canAutoReconnect){
       const delayMs=Math.min(6000,1000*(2**reconnectAttempts));
@@ -1698,17 +1720,12 @@ function startEscCooldownHint(){
   tick();
   escCooldownTimer=setInterval(tick,120);
 }
-async function requestCanvasPointerLock({fastTimeout=false}={}){
+async function requestCanvasPointerLock(attempt,{fastTimeout=false}={}){
   const plainTimeout=fastTimeout?300:1200;
   if(rawInputEnabled&&unadjustedLockSupported){
-    pendingLockAttemptMode='raw';
+    attempt.mode='raw';
     const rawRes=await trySinglePointerLock({unadjustedMovement:true},300);
-    if(rawRes.ok){
-      unadjustedLockVerified=true;
-      activeLockMode='raw';
-      settingsUI.syncMouse();
-      return rawRes;
-    }
+    if(rawRes.ok||pendingLock!==attempt)return rawRes;
     // Chrome rejects pointer lock with SecurityError ("exited the lock") during its ~1.3s Esc cooldown.
     // Never permanently downgrade raw input on a transient Esc cooldown.
     if(/exited the lock/i.test(rawRes.message||'')){
@@ -1716,11 +1733,11 @@ async function requestCanvasPointerLock({fastTimeout=false}={}){
     }
     const explicitUnsupported=rawRes.errorName==='NotSupportedError'||rawRes.errorName==='TypeError';
     const rawSecurityErr=rawRes.errorName==='SecurityError';
-    pendingLockAttemptMode='standard';
+    attempt.mode='standard';
     const plainRes=await trySinglePointerLock(null,plainTimeout);
+    if(pendingLock!==attempt)return plainRes;
     if(plainRes.ok){
       unadjustedLockSupported=false;
-      activeLockMode='standard';
       settingsUI.syncMouse();
       return plainRes;
     }
@@ -1737,15 +1754,26 @@ async function requestCanvasPointerLock({fastTimeout=false}={}){
     }
     return plainRes;
   }
-  pendingLockAttemptMode='standard';
-  const plainRes=await trySinglePointerLock(null,plainTimeout);
-  if(plainRes.ok){
-    activeLockMode='standard';
-    settingsUI.syncMouse();
-  }
-  return plainRes;
+  return trySinglePointerLock(null,plainTimeout);
 }
-function enterDragFallback(){
+document.addEventListener('fullscreenchange',()=>{
+  // Permission UI can delay the actual transition beyond the original click.
+  if(!touchControls?.enabled&&shortcutGuard.isFullscreen()&&(pendingLock||wasPointerLocked||dragMousePlaying)){
+    fullscreenTransitionUntil=performance.now()+1200;
+  }
+});
+function requestDesktopFullscreen(explicit=false){
+  if(mobileDevice()||touchControls?.enabled||shortcutGuard.isFullscreen())return;
+  if(!explicit&&(!shortcutGuard.autoFullscreen||!shortcutGuard.isFullscreenSupported()||autoFullscreenDenied))return;
+  fullscreenTransitionUntil=performance.now()+1200;
+  void shortcutGuard.enterFullscreenLock().then(result=>{
+    if(result.ok)return;
+    fullscreenTransitionUntil=0;
+    if(result.reason==='denied'||result.reason==='unsupported')autoFullscreenDenied=true;
+    if(explicit&&connected)hud.toast('浏览器未允许全屏 · 推荐按 C 蹲下防误关');
+  }).catch(()=>{fullscreenTransitionUntil=0;});
+}
+function enterDragFallback({fullscreen=false,autoFullscreen=false}={}){
   if(contextLost){
     recovery.hidden=false;
     const msg='显卡画面恢复中，请稍候或点击重新载入。';
@@ -1761,14 +1789,11 @@ function enterDragFallback(){
     return;
   }
   preferDragLook=true;
+  cancelMouseResume();
   dragMousePlaying=true;
   activeLockMode='drag';
   clearEscCooldownHint();
-  dragLookActive=false;
-  dragButton=-1;
-  dragMoved=false;
-  lastHoverX=null;
-  lastHoverY=null;
+  unlockedLook.reset();
   touchPlaying=false;
   document.body.classList.add('drag-look-active');
   focusGameCanvas();
@@ -1778,18 +1803,24 @@ function enterDragFallback(){
   setPauseMenuState(false);
   syncTouchSurface();
   void audio.start().catch(()=>{});
-  if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()&&shortcutGuard.isFullscreenSupported()&&!autoFullscreenDenied){
-    fullscreenTransitionUntil=performance.now()+1200;
-    void shortcutGuard.enterFullscreenLock().then(fsRes=>{
-      if(fsRes&&!fsRes.ok&&(fsRes.reason==='denied'||fsRes.reason==='unsupported'))autoFullscreenDenied=true;
-    }).catch(()=>{});
-  }
+  if(fullscreen||autoFullscreen)requestDesktopFullscreen(fullscreen);
   hud.toast('浏览器限制鼠标锁定 · 鼠标停在画面左右边缘可持续转向，向内移即停止 · 左键开火 · 右键开镜');
 }
-async function lockPointer(arg=null){
-  const isDomEvent=Boolean(arg&&(typeof arg.preventDefault==='function'||typeof arg.pointerType==='string'));
-  const allowFallbackResume=Boolean(!isDomEvent&&arg?.allowFallbackResume);
-  const fromEscape=Boolean(!isDomEvent&&arg?.fromEscape);
+function offerMouseRecovery(){
+  if(!battleSurfaceOpen()||snapshot?.match?.status==='ended'||touchControls?.enabled||dragMousePlaying||getPointerLockElement()===canvas)return;
+  clearEscCooldownHint();
+  setPauseEntryHint('',{showFallback:false});
+  if($('pause-menu').dataset.entry==='first')setPauseMenuState(false);
+  mouseRecovery.button.hidden=false;
+}
+function resumeMouseControl(){
+  if(!pendingLock&&battleSurfaceOpen()&&!touchControls?.enabled&&!dragMousePlaying&&getPointerLockElement()!==canvas){
+    void lockPointer({recovering:true});
+  }
+}
+async function lockPointer({pointerType='',allowFallbackResume=false,fullscreen=false,autoFullscreen=false,recovering=false}={}){
+  if(pendingLock)return;
+  reconcilePointerRelease();
   if(contextLost){
     recovery.hidden=false;
     const msg='显卡画面恢复中，请稍候或点击重新载入。';
@@ -1804,20 +1835,15 @@ async function lockPointer(arg=null){
     hud.toast(msg);
     return;
   }
-  const eventPointerType=isDomEvent?String(arg.pointerType||lastResumePointerType||''):'';
-  const isMouseClick=eventPointerType==='mouse'||(isDomEvent&&arg.type==='mousedown'&&performance.now()-lastResumeTouchAt>800);
-  const isRecentTouchTap=(
-    eventPointerType==='touch'||eventPointerType==='pen'||
-    (!isMouseClick&&performance.now()-lastResumeTouchAt<1500)
-  );
   const lacksPointerLock=!supportsElementPointerLock(canvas);
-  if(isMouseClick&&!lacksPointerLock&&touchControls?.enabled&&touchControls?.settings?.mode==='auto'){
+  if(pointerType==='mouse'&&!lacksPointerLock&&touchControls?.enabled&&touchControls?.settings?.mode==='auto'){
     touchControls.disableForMouseInteraction();
-  }else if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(isRecentTouchTap||lacksPointerLock)){
+  }else if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(pointerType==='touch'||pointerType==='pen')){
     touchControls.enableForTouchInteraction();
   }
   if(touchControls?.enabled){
     const audioStart=audio.start();
+    cancelMouseResume();
     exitDragFallback();
     touchEntryGuardUntil=performance.now()+2600;
     focusGameCanvas();
@@ -1841,64 +1867,64 @@ async function lockPointer(arg=null){
     }
     return;
   }
-  if(allowFallbackResume&&preferDragLook){
-    enterDragFallback();
-    return;
-  }
-  if(lacksPointerLock){
-    enterDragFallback();
+  if((allowFallbackResume&&preferDragLook)||lacksPointerLock){
+    enterDragFallback({fullscreen,autoFullscreen});
     return;
   }
   exitDragFallback();
-  const attemptId=++pointerLockAttemptSeq;
-  // Hide menus synchronously BEFORE requesting pointer lock so pointerGuard never sees an open menu
-  // and never cancels a freshly acquired lock; keep requestCanvasPointerLock 100% synchronous inside
-  // the click gesture so Pointer Lock never loses transient user activation.
   closeBattleOverlays();
   clearGameInput();
-  pointerLockRequestUntil=performance.now()+800;
-  const lockPromise=requestCanvasPointerLock({fastTimeout:preferDragLook});
   focusGameCanvas();
+  const attempt={mode:'standard'};
+  pendingLock=attempt;
+  // Fullscreen consumes the click's user activation. Request the pointer first,
+  // in the same gesture, and leave activation available for a possible raw retry.
+  const lockPromise=requestCanvasPointerLock(attempt,{fastTimeout:preferDragLook});
+  const requestFull=fullscreen||autoFullscreen;
+  const waitForRaw=requestFull&&attempt.mode==='raw';
+  if(requestFull&&!waitForRaw)requestDesktopFullscreen(fullscreen);
   void audio.start().catch(()=>{});
   const lockRes=await lockPromise;
-  if(attemptId!==pointerLockAttemptSeq)return;
-  if(!lockRes.ok&&getPointerLockElement()!==canvas){
-    if(!connected||contextLost||snapshot?.match?.status==='ended')return;
-    const escCooldown=(performance.now()-lastPointerUnlockAt<1800)||/exited the lock/i.test(lockRes.message||'');
-    if(!escCooldown&&!lockRes.unadjustedFallbackRetry&&!allowFallbackResume){
-      pointerLockConsecutiveFailures++;
-      if(pointerLockConsecutiveFailures>=2||preferDragLook){
-        enterDragFallback();
-        return;
-      }
-    }
-    if(fromEscape&&!escCooldown){
-      $('pause-menu').hidden=true;
-      hud.toast('已返回战局 · 点击画面任意位置锁定鼠标');
-      return;
-    }
-    $('pause-menu').hidden=false;
-    const msg=escCooldown
-      ? '刚按 Esc 退出鼠标锁定，浏览器需冷却约 1 秒，请稍等片刻再点击。'
-      : allowFallbackResume
-        ? '请点击「进入战场」或直接点击游戏画面重新锁定鼠标。'
-        : lockRes.unadjustedFallbackRetry
-          ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」；如仍无法锁定，可点下方自由视角进入。'
-          : '当前浏览器或平台限制了鼠标锁定。再点一次将自动以自由视角进入，或点击下方按钮立即进入。';
-    setPauseEntryHint(msg,{showFallback:!escCooldown||preferDragLook});
-    hud.toast(msg);
+  if(pendingLock!==attempt)return;
+  if(!battleSurfaceOpen()||touchControls?.enabled||snapshot?.match?.status==='ended'){
+    releasePointerLockSafely();
     return;
   }
-  pointerLockConsecutiveFailures=0;
-  preferDragLook=false;
-  setPauseEntryHint('',{showFallback:false});
-  setPauseMenuState(false);
-  if(!mobileDevice()&&!touchControls?.enabled&&shortcutGuard.autoFullscreen&&!shortcutGuard.isFullscreen()&&shortcutGuard.isFullscreenSupported()&&!autoFullscreenDenied){
-    fullscreenTransitionUntil=performance.now()+1200;
-    void shortcutGuard.enterFullscreenLock().then(fsRes=>{
-      if(fsRes&&!fsRes.ok&&(fsRes.reason==='denied'||fsRes.reason==='unsupported'))autoFullscreenDenied=true;
-    }).catch(()=>{});
+  // A successful promise can arrive after the browser has already released
+  // the lock. Only the current DOM lock owner can enable gameplay.
+  if(getPointerLockElement()===canvas){
+    handlePointerLockChange();
+    pendingLock=null;
+    if(waitForRaw)requestDesktopFullscreen(fullscreen);
+    return;
   }
+  pendingLock=null;
+  if(lockRes.ok){
+    if(wasPointerLocked)handlePointerLockChange();
+    else offerMouseRecovery();
+    return;
+  }
+  mouseStats.failures++;
+  mouseStats.lastFailure=lockRes.errorName||lockRes.reason;
+  const escCooldown=(performance.now()-lastPointerUnlockAt<1800)||/exited the lock/i.test(lockRes.message||'');
+  if(!escCooldown&&!lockRes.unadjustedFallbackRetry&&!allowFallbackResume){
+    pointerLockConsecutiveFailures++;
+    if(pointerLockConsecutiveFailures>=2||preferDragLook){
+      enterDragFallback();
+      return;
+    }
+  }
+  if(recovering||allowFallbackResume||fullscreen){
+    offerMouseRecovery();
+    return;
+  }
+  $('pause-menu').hidden=false;
+  const msg=escCooldown
+    ? '刚按 Esc 退出鼠标锁定，浏览器需冷却约 1 秒，请稍等片刻再点击。'
+    : lockRes.unadjustedFallbackRetry
+      ? '已切换兼容鼠标锁定模式，请再点一次「进入战场」。'
+      : '当前浏览器或平台限制了鼠标锁定。再点一次将自动以自由视角进入，或点击下方按钮立即进入。';
+  setPauseEntryHint(msg,{showFallback:!escCooldown||preferDragLook});
 }
 function releaseMatchResources(){
   cancelBackgroundDownloads();
@@ -1930,7 +1956,7 @@ function showMenu(){
   releaseMatchResources();
   if(document.visibilityState==='visible'&&audio.ctx?.state==='running')matchAudio.play('menu');
 }
-function toggleBuy({fromEscape=false}={}){if(!connected)return;if(!self?.alive&&$('buy-menu').hidden){hud.toast('阵亡时无法购买，重生或下一回合后可打开商店。');return;}if($('buy-menu').hidden){$('buy-menu').hidden=false;$('pause-menu').hidden=true;mouseFire=false;resetScope();exitDragFallback();clearGameInput();shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot?.round,time:snapshot?.time});releasePointerLockSafely();$('close-buy').focus();}else{$('buy-menu').hidden=true;lockPointer({allowFallbackResume:true,fromEscape});}}
+function toggleBuy(){if(!connected)return;if(!self?.alive&&$('buy-menu').hidden){hud.toast('阵亡时无法购买，重生或下一回合后可打开商店。');return;}if($('buy-menu').hidden){$('buy-menu').hidden=false;$('pause-menu').hidden=true;mouseFire=false;resetScope();exitDragFallback();clearGameInput();shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot?.round,time:snapshot?.time});releasePointerLockSafely();$('close-buy').focus();}else{$('buy-menu').hidden=true;lockPointer({allowFallbackResume:true});}}
 
 async function invite(){if(!room)return;if(connection.offline){hud.toast('当前是本机练习；与朋友对战请使用“在线联机”启动入口');return;}let url=new URL(location.href);url.searchParams.set('room',room);if(inviteBase){url=new URL(inviteBase);url.searchParams.set('room',room);}try{await navigator.clipboard.writeText(url.href);hud.toast('邀请链接已复制，发送给朋友即可加入');}catch{hud.toast(`房间 ${room} · ${url.href}`);}}
 function syncPauseVisualUI(){
@@ -2054,10 +2080,8 @@ for(const id of ['menu-progression','game-progression']) if($(id))$(id).onclick=
 for(const id of ['menu-cases','game-cases']) if($(id))$(id).onclick=()=>openHomePanel('cases');
 $('menu-skins').onclick=()=>armory.open();$('game-loadout').onclick=()=>armory.open();$('game-skins').onclick=()=>skins.open();$('menu-offline').onclick=()=>offlineMenu.open();
 $('game-settings').addEventListener('click',()=>settingsUI.open('video'));$('menu-settings').addEventListener('click',()=>settingsUI.open());
-$('resume-button').addEventListener('pointerdown',e=>{lastResumePointerType=String(e.pointerType||'');if(e.pointerType==='touch'||e.pointerType==='pen')lastResumeTouchAt=performance.now();else if(e.pointerType==='mouse'&&performance.now()-lastResumeTouchAt>800)lastResumeTouchAt=-Infinity;});
-$('resume-button').addEventListener('touchstart',()=>{lastResumePointerType='touch';lastResumeTouchAt=performance.now();},{passive:true});
-$('resume-button').addEventListener('click',lockPointer);
-fallbackResumeButton.addEventListener('click',enterDragFallback);
+bindResumeInput($('resume-button'),pointerType=>lockPointer({pointerType,autoFullscreen:true}));
+fallbackResumeButton.addEventListener('click',()=>enterDragFallback({autoFullscreen:true}));
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
 $('leave-button').addEventListener('click',()=>{
   if(snapshot)syncRecentMatchPlayers(snapshot,true);
@@ -2073,25 +2097,33 @@ $('sensitivity').addEventListener('change',e=>{if(!applySensitivity(e.target.val
 $('sensitivity-range')?.addEventListener('input',e=>{if(applySensitivity(e.target.value))settingsUI.syncMouse();});
 $('volume').addEventListener('input',e=>{applyVolume(e.target.value);});
 $('pause-visual-style')?.addEventListener('change',e=>setVisualStyle(e.target.value));
-let wasPointerLocked=false;
-const handlePointerLockChange=()=>{
+function handlePointerLockChange(event){
   const locked=getPointerLockElement()===canvas;
+  if(!locked)document.body.classList.remove('mouse-captured');
+  if(locked&&!wasPointerLocked&&(!pendingLock||!battleSurfaceOpen()||touchControls?.enabled||snapshot?.match?.status==='ended')){
+    // A timed-out/cancelled request may complete after a different menu opened.
+    releasePointerLockSafely();
+    return;
+  }
+  const intentional=releasingPointer;
+  if(!locked)releasingPointer=false;
+  if(locked===wasPointerLocked)return;
   const now=performance.now();
+  wasPointerLocked=locked;
   rawUpdateActiveUntil=-Infinity;
   pointerLockFilter.onLockChange(locked,now);
-  const justUnlocked=wasPointerLocked&&!locked;
-  if(justUnlocked)lastPointerUnlockAt=now;
-  wasPointerLocked=locked;
-  document.body.classList.toggle('mouse-captured',locked);
   if(locked){
+    document.body.classList.add('mouse-captured');
+    mouseRecovery.button.hidden=true;
+    mouseStats.locks++;
     clearEscCooldownHint();
     pointerLockConsecutiveFailures=0;
-    activeLockMode=pendingLockAttemptMode==='raw'?'raw':'standard';
+    activeLockMode=pendingLock.mode;
+    if(activeLockMode==='raw')unadjustedLockVerified=true;
     exitDragFallback();
     preferDragLook=false;
     setPauseEntryHint('',{showFallback:false});
     setPauseMenuState(false);
-    $('pause-menu').hidden=true;
     settingsUI.syncMouse();
     return;
   }
@@ -2099,16 +2131,23 @@ const handlePointerLockChange=()=>{
   settingsUI.syncMouse();
   if(touchControls?.enabled){syncTouchSurface();return;}
   if(dragMousePlaying)return;
-  clearGameInput();mouseFire=false;resetScope();
-  if(connected&&$('buy-menu').hidden&&roomMenu.element.hidden&&!chat.opened&&snapshot?.match?.status!=='ended'){
-    if(now<fullscreenTransitionUntil){
-      hud.toast('全屏切换完成，点击画面任意位置即可锁定鼠标');
-      return;
-    }
-    $('pause-menu').hidden=false;
-    if(justUnlocked&&!document.hidden&&now-lastProgrammaticUnlockAt>150)startEscCooldownHint();
+  clearGameInput();
+  resetScope();
+  if(intentional||!battleSurfaceOpen()||snapshot?.match?.status==='ended')return;
+  const switching=now<fullscreenTransitionUntil;
+  fullscreenTransitionUntil=0;
+  pendingLock=null;
+  mouseStats.losses++;
+  mouseStats.lastLoss=switching?'fullscreen':!event?'missed-change':'unlock';
+  if(switching||!event){
+    offerMouseRecovery();
+    return;
   }
-};
+  // Browsers can consume Esc without sending keydown to the game.
+  lastPointerUnlockAt=now;
+  $('pause-menu').hidden=false;
+  startEscCooldownHint();
+}
 for(const ev of ['pointerlockchange','webkitpointerlockchange','mozpointerlockchange']){
   document.addEventListener(ev,handlePointerLockChange);
 }
@@ -2130,15 +2169,23 @@ function applyMouseLookDelta(dx,dy,scale=1){
   lookPitch=THREE.MathUtils.clamp(lookPitch+(invertY?pitchDelta:-pitchDelta),-1.48,1.48);
 }
 function handleLockedMouseDelta(dx,dy,now){
+  if(!wasPointerLocked||releasingPointer)return;
+  if(dx===0&&dy===0){mouseStats.zeroMoves++;return;}
+  lastMouseMoveAt=now;
+  mouseStats.moves++;
+  if(!self?.alive)return;
   if(!spikeFilterEnabled){
     applyMouseLookDelta(dx,dy,1);
-    return;
+  }else{
+    pointerFilterOpts.viewportWidth=cachedViewportW;
+    pointerFilterOpts.viewportHeight=cachedViewportH;
+    pointerFilterOpts.degPerCount=mouseRadiansPerCount(sensitivity,'yaw',zoomFov(),zoomSensitivity)*(180/Math.PI);
+    const filtered=pointerLockFilter.filter(dx,dy,now,pointerFilterOpts,pointerFilterOut);
+    if(filtered.dropped)return;
+    applyMouseLookDelta(filtered.dx,filtered.dy,1);
   }
-  pointerFilterOpts.viewportWidth=cachedViewportW;
-  pointerFilterOpts.viewportHeight=cachedViewportH;
-  pointerFilterOpts.degPerCount=mouseRadiansPerCount(sensitivity,'yaw',zoomFov(),zoomSensitivity)*(180/Math.PI);
-  const filtered=pointerLockFilter.filter(dx,dy,now,pointerFilterOpts,pointerFilterOut);
-  if(!filtered.dropped)applyMouseLookDelta(filtered.dx,filtered.dy,1);
+  mouseStats.applied++;
+  lastMouseAppliedAt=now;
 }
 if(pointerRawUpdateSupported){
   document.addEventListener('pointerrawupdate',e=>{
@@ -2156,11 +2203,13 @@ if(pointerRawUpdateSupported){
 canvas.addEventListener('mousedown',e=>{
   if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
   if(connected&&!touchControls?.enabled&&!dragMousePlaying&&getPointerLockElement()!==canvas&&battleSurfaceOpen()&&e.button===0){
-    void lockPointer(e);
+    e.preventDefault();
+    resumeMouseControl();
     return;
   }
   if(!dragMousePlaying||getPointerLockElement()===canvas||!gameSurfaceActive())return;
-  lastHoverX=e.clientX;lastHoverY=e.clientY;
+  unlockedLook.move(e.clientX,e.clientY,innerWidth,innerHeight);
+  mouseRecovery.outside.hidden=true;
   if(e.button===1)e.preventDefault();
 });
 document.addEventListener('mousemove',e=>{
@@ -2173,30 +2222,52 @@ document.addEventListener('mousemove',e=>{
     return;
   }
   if(!dragMousePlaying||!gameSurfaceActive())return;
-  if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
-  if(lastHoverX===null||lastHoverY===null){
-    lastHoverX=e.clientX;lastHoverY=e.clientY;
+  if(e.clientX<0||e.clientX>=innerWidth||e.clientY<0||e.clientY>=innerHeight){
+    leaveMouseFrame();
     return;
   }
-  const dx=e.clientX-lastHoverX,dy=e.clientY-lastHoverY;
-  lastHoverX=e.clientX;lastHoverY=e.clientY;
-  // Ignore large single-event jumps when the cursor re-enters from outside the window edge.
-  if(Math.hypot(dx,dy)>220)return;
-  applyMouseLookDelta(dx,dy,1.35);
+  if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
+  const now=performance.now();
+  mouseStats.moves++;
+  lastMouseMoveAt=now;
+  if(unlockedLook.outside)mouseRecovery.outside.hidden=true;
+  unlockedLook.move(e.clientX,e.clientY,innerWidth,innerHeight,crossOriginFrame?now:Infinity,e.buttons);
+  if(self?.alive&&(unlockedLook.dx||unlockedLook.dy)){
+    applyMouseLookDelta(unlockedLook.dx,unlockedLook.dy,1.35);
+    mouseStats.applied++;
+    lastMouseAppliedAt=now;
+  }
 });
-// Without pointer lock the OS stops sending deltas at the screen boundary.
-// Only keep turning while the cursor stays inside the game near a side.
-function updateEdgeLook(dt){
-  if(lastHoverX===null||!gameSurfaceActive()||getPointerLockElement()||!self?.alive)return;
-  const band=Math.min(40,innerWidth*.04);
-  const distance=Math.min(lastHoverX,innerWidth-1-lastHoverX);
-  if(distance>=band||distance<0)return;
-  const strength=1-distance/band;
-  const direction=lastHoverX<innerWidth/2?-1:1;
-  applyMouseLookDelta(direction*strength*strength*650*dt,0,1.35);
+function updateEdgeLook(dt,now){
+  if(unlockedLook.missedExit(now)&&!shortcutGuard.isFullscreen()){
+    leaveMouseFrame(true);
+    return;
+  }
+  const dx=unlockedLook.edgeDelta(innerWidth,dt);
+  if(!dx||!gameSurfaceActive()||getPointerLockElement()||!self?.alive)return;
+  applyMouseLookDelta(dx,0,1.35);
+  mouseStats.edgeFrames++;
+  lastMouseAppliedAt=now;
 }
-document.addEventListener('mouseleave',()=>{lastHoverX=null;lastHoverY=null;});
-window.addEventListener('mouseout',e=>{if(!e.relatedTarget){lastHoverX=null;lastHoverY=null;}});
+function leaveMouseFrame(timedOut=false){
+  if(!dragMousePlaying||unlockedLook.outside||getPointerLockElement())return;
+  unlockedLook.reset(true);
+  controls.cancelMouseButtons();
+  if(timedOut)mouseStats.edgeTimeouts++;
+  else mouseStats.frameExits++;
+  if(battleSurfaceOpen()){
+    mouseRecovery.outside.textContent=timedOut?'移动鼠标继续转向':'移回画面继续转向';
+    mouseRecovery.outside.hidden=false;
+  }
+}
+document.addEventListener('mouseleave',()=>leaveMouseFrame());
+document.addEventListener('mouseup',e=>{
+  if(dragMousePlaying&&e.isTrusted&&!e.buttons&&e.clientX>=0&&e.clientX<innerWidth&&e.clientY>=0&&e.clientY<innerHeight){
+    unlockedLook.confirmInside();
+  }
+});
+window.addEventListener('mouseout',e=>{if(!e.relatedTarget)leaveMouseFrame();});
+window.addEventListener('pointercancel',e=>{if(e.pointerType==='mouse')leaveMouseFrame();});
 document.addEventListener('contextmenu',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
 document.addEventListener('auxclick',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
 document.addEventListener('mousedown',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
@@ -2224,15 +2295,17 @@ window.addEventListener('blur',()=>{
   // Do not force-release an active or in-flight pointer lock on transient iframe/OS toast/fullscreen blur;
   // if the user genuinely switched windows, the browser fires pointerlockchange itself.
   const now=performance.now();
-  if(!document.hidden&&(getPointerLockElement()===canvas||now<fullscreenTransitionUntil||now<pointerLockRequestUntil)){
+  if(!document.hidden&&(getPointerLockElement()===canvas||now<fullscreenTransitionUntil||pendingLock)){
+    if(dragMousePlaying)leaveMouseFrame();
     clearGameInput();mouseFire=false;
     return;
   }
-  suspendInput();mouseFire=false;resetScope();exitDocumentPointerLock();document.body.classList.remove('mouse-captured');
+  suspendInput();mouseFire=false;resetScope();releasePointerLockSafely();document.body.classList.remove('mouse-captured');
   if(connected&&snapshot?.match?.status!=='ended')$('pause-menu').hidden=false;
   syncTouchSurface();
 });
 function resizeViewport(){
+ if(dragMousePlaying)unlockedLook.reset(unlockedLook.outside);
  const width=Math.max(1,Math.round(globalThis.visualViewport?.width||innerWidth)),height=Math.max(1,Math.round(globalThis.visualViewport?.height||innerHeight));
  cachedViewportW=Math.max(320,width);cachedViewportH=Math.max(240,height);
  document.body.style.setProperty('--app-height',height+'px');
@@ -2269,7 +2342,7 @@ window.addEventListener('resize',onViewportResize);
 window.addEventListener('orientationchange',()=>{clearTimeout(orientationResizeTimer);onViewportResize();orientationResizeTimer=setTimeout(onViewportResize,180);});
 globalThis.visualViewport?.addEventListener?.('resize',resizeViewport);resizeViewport();
 function syncTouchSurface(){touchControls?.setActive(touchPlaying&&gameSurfaceActive()&&snapshot?.match?.status!=='ended');}
-document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}else void audio.ensureRunning();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();releasePointerLockSafely();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}else void audio.ensureRunning();});
 export function joinDirectoryRoom({code,mode,quickJoin=false,autoSwitch=false}, directoryNavigation=false){
   selectedWinTarget=null;
   $('room-code').value=code;
@@ -2323,7 +2396,13 @@ function frame(now){
   const cpuStart=performance.now(),renderPlayers=remotePlayers.sample(now);
   fixed+=dt;networkAcc+=dt;hudAcc+=dt;pingAcc+=dt;
   recoil=Math.max(0,recoil-dt*.15);
-  if(dragMousePlaying)updateEdgeLook(dt);
+  // Some embedded browsers miss the change event. Reconcile the real lock
+  // and restore a usable action if a late grant was rejected after a timeout.
+  if(!touchControls.enabled){
+    reconcilePointerRelease();
+    if(!wasPointerLocked&&!pendingLock&&!releasingPointer&&!dragMousePlaying&&mouseRecovery.button.hidden&&$('pause-menu').hidden)offerMouseRecovery();
+  }
+  if(dragMousePlaying)updateEdgeLook(dt,now);
   const mobileLook=mobileAim.update({now,dt,enabled:controlsEnabled(),touch:touchControls.enabled,self,players:renderPlayers,weapon:getWeapon(self.weapon),zoom:zoomLevel,fov:zoomFov(),yaw:lookYaw,pitch:lookPitch,origin:eyePosition(self),smokes:snapshot.smokes||[],blind:utilityEffects.flashRemaining>0,snapshotAge:now-lastSnapshotAt,firing:mouseFire||pendingFirePress,recoil});lookYaw=mobileLook.yaw;lookPitch=mobileLook.pitch;
   const input=currentInput();
   while(fixed>=1/60){if(self.alive){if(movementSupported)movementPrediction.step(self,input,['live','ended'].includes(snapshot.round.phase));else if(['live','ended'].includes(snapshot.round.phase))stepPlayer(self,input,1/60);}localShoot(input,1/60);fixed-=1/60;}
@@ -2410,7 +2489,7 @@ setInterval(()=>{if(loaded&&!contextLost)diagnostics.sample(resourceMetrics());}
 window.addEventListener('error',event=>diagnostics.event('javascript-error',{message:String(event.message).slice(0,300)}));
 window.addEventListener('unhandledrejection',event=>diagnostics.event('unhandled-rejection',{message:String(event.reason?.message||event.reason).slice(0,300)}));
 window.addEventListener('pagehide',event=>{if(snapshot)syncRecentMatchPlayers(snapshot,true);if(!event.persisted){clearInterval(memoryGuardTimer);mapResultCache?.atelier?.dispose?.();}diagnostics.event('page-hide',{persisted:event.persisted});});
-for(const parent of [$('pause-menu').querySelector('.pause-actions'),$('menu').querySelector('footer')||$('menu').querySelector('.utility-row')||$('menu').querySelector('main')]){const button=document.createElement('button');button.textContent='导出运行诊断';button.className='diagnostics-button';button.onclick=()=>diagnostics.download();parent.append(button);}
+for(const parent of [$('pause-menu').querySelector('.pause-actions'),$('menu').querySelector('footer')||$('menu').querySelector('.utility-row')||$('menu').querySelector('main')]){const button=document.createElement('button');button.textContent='导出运行诊断';button.className='diagnostics-button';button.onclick=()=>{if(loaded&&!contextLost)diagnostics.sample(resourceMetrics());diagnostics.download();};parent.append(button);}
 pauseTabs=mountPauseTabs({pauseMenu:$('pause-menu'),settingsUI});
 const recovery=document.createElement('div');recovery.id='graphics-recovery';recovery.className='overlay';recovery.hidden=true;recovery.innerHTML='<section class="pause-card"><div class="eyebrow">DUST II / GRAPHICS</div><h2>正在恢复游戏画面</h2><p>浏览器中断了 3D 渲染，正在等待显卡恢复。若长时间没有恢复，可重新载入；已缓存的资源会继续复用。</p><button class="primary-button" id="reload-graphics">重新载入游戏</button><button id="graphics-report">导出运行诊断</button></section>';document.body.append(recovery);
 $('reload-graphics').onclick=()=>location.reload();$('graphics-report').onclick=()=>diagnostics.download();
@@ -2419,7 +2498,7 @@ canvas.addEventListener('webglcontextlost',event=>{
   contextLost=true;
   recovery.hidden=false;
   if(mobileDevice())reducedBuffer=true;
-  clearGameInput();exitDragFallback();mouseFire=false;resetScope();document.exitPointerLock?.();
+  clearGameInput();exitDragFallback();mouseFire=false;resetScope();releasePointerLockSafely();
   // Do not query a lost WebGL context while trying to show the recovery UI.
   diagnostics.event('webgl-context-lost',{width:canvas.width,height:canvas.height,reducedBuffer});
 });

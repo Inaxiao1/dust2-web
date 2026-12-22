@@ -784,6 +784,40 @@
 body.drag-look-active #game-canvas {
   cursor: crosshair;
 }
+#mouse-recovery, #mouse-outside {
+  position: fixed;
+  z-index: 24;
+  top: 43%;
+  right: max(14px, env(safe-area-inset-right, 0px), var(--toy-safe-right, 0px));
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 36vw;
+  min-height: 40px;
+  padding: 9px 13px;
+  color: #ffda87;
+  background: rgba(13, 23, 34, .96);
+  border: 1px solid rgba(252, 196, 85, .55);
+  border-left: 3px solid #ffc455;
+  border-radius: 2px;
+  box-shadow: 0 3px 12px #0004;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: .04em;
+  cursor: pointer;
+}
+#mouse-recovery svg { flex: none; width: 18px; height: 18px; }
+#mouse-recovery:hover, #mouse-recovery:focus-visible {
+  color: #fff3d5;
+  background: #283746;
+  border-color: #ffc455;
+}
+#mouse-outside { pointer-events: none; font-size: 12px; color: #eef3f8; }
+#mouse-recovery[hidden], #mouse-outside[hidden] { display: none; }
 .pause-device-row {
   display: flex;
   align-items: center;
