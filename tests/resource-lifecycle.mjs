@@ -9,6 +9,10 @@ import { PlayerModel, Effects, ViewWeapon } from '../client/models.js';
 import { Effects as ShotEffects } from '../client/shot-effects.js';
 import { registerDefaultSkin } from '../client/skin-assets.js';
 import { GameAudio } from '../client/audio.js';
+import { createWeaponLighting } from '../client/weapon-lighting.js';
+import { muzzleOffset, placeDroppedWeapon, prepareWeaponBounds } from '../client/weapon-bounds.js';
+import { DEFAULT_SKINS } from '../shared/skins.js';
+import { DEFAULT_GLOVE_ID } from '../shared/gloves.js';
 
 function countDisposals(resource) {
   const count = { value: 0 };
@@ -89,6 +93,92 @@ test('removed player instances release active and cached weapons plus their own 
   assert.deepEqual(sharedDisposals.map(count => count.value), [0, 0, 0]);
 });
 
+test('remote loadouts keep real reserves and release replaced weapon skeletons once', () => {
+  const source = skeletalAsset();
+  for (const weapon of ['ak47', 'awp', 'pistol', 'knife']) registerDefaultSkin(weapon, source);
+  const actor = new PlayerModel('T', new THREE.Scene(), undefined, { weaponId: 'ak47' });
+  const rifle = actor.weaponSpec;
+  const skeleton = rifle.visual.getObjectByProperty('isSkinnedMesh', true).skeleton;
+  skeleton.computeBoneTexture();
+  const disposed = countDisposals(skeleton.boneTexture);
+  const shared = countDisposals(source.mesh.material.map);
+  const initial = ['ak47', 'pistol', 'knife'];
+  actor.setWeapon('pistol', undefined, initial);
+  const pistol = actor.weaponSpec;
+  actor.setWeapon('ak47', undefined, initial);
+  assert.equal(actor.weaponSpec, rifle);
+  assert.equal(disposed.value, 0);
+  actor.setWeapon('awp', undefined, ['awp', 'pistol', 'knife']);
+  assert.equal(disposed.value, 1);
+  assert.equal(actor.weaponCache.size, 2);
+  actor.setWeapon('pistol', undefined, ['awp', 'pistol', 'knife']);
+  assert.equal(actor.weaponSpec, pistol);
+  actor.pruneWeapons([]);
+  assert.deepEqual([...actor.weaponCache.values()], [pistol]);
+  actor.dispose();
+  assert.equal(disposed.value, 1);
+  assert.equal(shared.value, 0);
+});
+
+function animatedActor() {
+  const model = new THREE.Group();
+  const clips = (names, axis) => new Map(names.map(name => [name, new THREE.AnimationClip(name, 1, [
+    new THREE.NumberKeyframeTrack('.position[' + axis + ']', [0, 1], [0, 1])
+  ])]));
+  return Object.assign(Object.create(PlayerModel.prototype), {
+    model, mixer: new THREE.AnimationMixer(model), actions: {}, upperActions: {}, fadingActions: new Set(),
+    clips: {
+      body: clips(['idle', 'run', 'crouch', 'death'], 'x'),
+      upper: clips(['pullpin', 'throw', 'crouchThrow', 'crouchIdle'], 'y')
+    }
+  });
+}
+
+test('rapid pose reuse, deaths and respawns leave only the current animation scheduled', () => {
+  const actor = animatedActor();
+  for (let round = 0; round < 20; round++) {
+    actor.animate('idle');
+    actor.advanceAnimations(.25);
+    for (const pose of ['run', 'idle', 'crouch', 'run', 'crouch', 'idle']) {
+      actor.animate(pose);
+      actor.advanceAnimations(.04);
+    }
+    actor.advanceAnimations(.25);
+    assert.equal(actor.mixer.stats.actions.inUse, 1);
+    assert.equal(actor.mixer.stats.controlInterpolants.inUse, 0);
+    assert.equal(actor.actions.idle.isRunning(), true);
+    assert.equal(actor.actions.idle.getEffectiveWeight(), 1);
+    actor.animate('death');
+    actor.advanceAnimations(1.2);
+    assert.equal(actor.actions.death.paused, true);
+    assert.equal(actor.model.position.x, 1);
+    assert.equal(actor.mixer.stats.actions.inUse, 1);
+    assert.equal(actor.fadingActions.size, 0);
+  }
+});
+
+test('grenade transitions release overlay actions without stopping the body', () => {
+  const actor = animatedActor();
+  actor.weaponId = 'flashbang';
+  actor.animate('run');
+  actor.advanceAnimations(.2);
+  actor.updateGrenadePose({ alive: true, weapon: actor.weaponId, grenadeState: { state: 'primed' } }, .01);
+  actor.advanceAnimations(1.1);
+  assert.equal(actor.upperActions.pullpin.paused, true);
+  actor.throwGrenade();
+  actor.advanceAnimations(.1);
+  assert.equal(actor.upperActions.throw.isRunning(), true);
+  assert.equal(actor.mixer.stats.actions.inUse, 2);
+  actor.grenadePose('crouchIdle');
+  actor.advanceAnimations(.02);
+  actor.updateGrenadePose({ alive: true, weapon: 'ak47' }, .01);
+  actor.advanceAnimations(.3);
+  assert.equal(actor.fadingActions.size, 0);
+  assert.equal(actor.mixer.stats.actions.inUse, 1);
+  assert.equal(actor.mixer.stats.controlInterpolants.inUse, 0);
+  assert.equal(actor.actions.run.isRunning(), true);
+});
+
 test('instance animation disposal releases mixer actions and property bindings', () => {
   const root = new THREE.Group();
   const mixer = new THREE.AnimationMixer(root);
@@ -100,6 +190,51 @@ test('instance animation disposal releases mixer actions and property bindings',
   disposeInstanceAnimation(mixer, root);
   assert.equal(mixer.stats.actions.total, 0);
   assert.equal(mixer.stats.bindings.total, 0);
+});
+
+test('returning to the active rig while a replacement loads restores visibility', () => {
+  const active = { actionName: 'reload' };
+  const view = Object.assign(Object.create(ViewWeapon.prototype), {
+    id:'ak47', skinId:DEFAULT_SKINS.ak47, agentId:'ct-sas', gloveId:DEFAULT_GLOVE_ID,
+    active, rig:{visible:false}, waiting:true
+  });
+  view.set('ak47', DEFAULT_SKINS.ak47, 'ct-sas', DEFAULT_GLOVE_ID);
+  assert.equal(view.rig.visible, true);
+  assert.equal(view.waiting, false);
+  assert.equal(view.active, active);
+  assert.equal(view.active.actionName, 'reload');
+});
+
+test('scope preparation uses both lighting setups without adding a visible object', () => {
+  const scene = new THREE.Scene(), gunScene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(), gunCamera = new THREE.PerspectiveCamera();
+  const calls = [];
+  const renderer = { compile(root, camera, target) {
+    const mesh = root.getObjectByProperty('isSkinnedMesh', true);
+    assert.ok(mesh.geometry.attributes.position && mesh.geometry.attributes.normal);
+    assert.equal(mesh.material.transparent, true);
+    assert.equal(mesh.material.side, THREE.DoubleSide);
+    calls.push({ mesh, camera, target, muzzle:!!root.getObjectByProperty('isPointLight', true) });
+  }};
+  const lighting = createWeaponLighting(renderer, gunScene, false);
+  const children = gunScene.children.slice();
+  lighting.prepareScopeLens(scene,camera,gunCamera);
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].target,scene);
+  assert.equal(calls[0].camera,camera);
+  assert.equal(calls[0].muzzle,false);
+  assert.equal(calls[1].target,gunScene);
+  assert.equal(calls[1].camera,gunCamera);
+  assert.equal(calls[1].muzzle,true);
+  assert.equal(calls[1].mesh,calls[0].mesh);
+  assert.equal(calls[0].mesh.parent,null);
+  assert.equal(scene.children.length,0);
+  assert.deepEqual(gunScene.children,children);
+  const disposed = countDisposals(calls[0].mesh.material);
+  const geometry = countDisposals(calls[0].mesh.geometry);
+  lighting.dispose();
+  assert.equal(disposed.value,1);
+  assert.equal(geometry.value,1);
 });
 
 test('viewmodel disposal handles inactive cached rigs and their flash resources', () => {
@@ -203,24 +338,127 @@ test('audio cancellation disconnects immediately even when onended is delayed', 
   assert.equal(disconnected, 2);
 });
 
-test('real multi-primitive character, AWP and arm clones release every independent skeleton texture', async () => {
-  // Keep the shipped meshes, bones, skin bindings and animation data. Remove
-  // only image/material references so this Node test needs no browser/GPU.
-  async function loadSkeletonFixture(relative) {
-    const original = await readFile(new URL(relative, import.meta.url));
-    const originalJSONLength = original.readUInt32LE(12);
-    const gltf = JSON.parse(original.toString('utf8', 20, 20 + originalJSONLength));
-    gltf.materials = gltf.materials?.map(() => ({}));
-    delete gltf.textures;delete gltf.images;
-    let json = Buffer.from(JSON.stringify(gltf));
-    json = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 32)]);
-    const binaryChunk = original.subarray(20 + originalJSONLength);
-    const header = Buffer.from(original.subarray(0, 20));
-    header.writeUInt32LE(20 + json.length + binaryChunk.length, 8);
-    header.writeUInt32LE(json.length, 12);
-    const buffer = Buffer.concat([header, json, binaryChunk]);
-    return new GLTFLoader().parseAsync(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength), '');
+// Keep the shipped meshes, bones, skin bindings and animation data. Remove
+// only image/material references so this Node test needs no browser/GPU.
+async function loadSkeletonFixture(relative) {
+  const original = await readFile(new URL(relative, import.meta.url));
+  const originalJSONLength = original.readUInt32LE(12);
+  const gltf = JSON.parse(original.toString('utf8', 20, 20 + originalJSONLength));
+  gltf.materials = gltf.materials?.map(() => ({}));
+  delete gltf.textures;delete gltf.images;
+  let json = Buffer.from(JSON.stringify(gltf));
+  json = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 32)]);
+  const binaryChunk = original.subarray(20 + originalJSONLength);
+  const header = Buffer.from(original.subarray(0, 20));
+  header.writeUInt32LE(20 + json.length + binaryChunk.length, 8);
+  header.writeUInt32LE(json.length, 12);
+  const buffer = Buffer.concat([header, json, binaryChunk]);
+  return new GLTFLoader().parseAsync(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength), '');
+}
+
+test('AUG material splits enclose every vertex at the screen edge, even after a bone moves', async () => {
+  const source = await loadSkeletonFixture('../public/assets/weapons/cs2-loadout/aug-akihabara-accept.glb');
+  const weapon = clone(source.scene);
+  const original = source.scene.getObjectByProperty('isSkinnedMesh', true);
+  prepareWeaponBounds(weapon);
+  assert.equal(original.computeBoundingSphere, THREE.SkinnedMesh.prototype.computeBoundingSphere);
+  let parts = 0;
+  const vertex = new THREE.Vector3();
+  const first = weapon.getObjectByProperty('isSkinnedMesh', true);
+  for (const side of [-1,1]) {
+    weapon.position.set(side*12,2,-12);
+    weapon.rotation.set(.15,.9*side,.1);
+    first.skeleton.bones[1].rotateZ(.31);
+    weapon.updateMatrixWorld(true);
+    weapon.traverse(mesh=>{
+      if(!mesh.isSkinnedMesh)return;
+      parts++;
+      // The optimized sphere should not call Three's vertex-by-vertex skinning.
+      const read = mesh.getVertexPosition;
+      mesh.getVertexPosition = ()=>assert.fail('unexpected vertex skinning during rigid bounds calculation');
+      mesh.computeBoundingSphere();
+      mesh.getVertexPosition = read;
+      const sphere = mesh.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
+      let maxOutside = -Infinity;
+      for(let i=0;i<mesh.geometry.attributes.position.count;i++){
+        mesh.getVertexPosition(i,vertex).applyMatrix4(mesh.matrixWorld);
+        maxOutside = Math.max(maxOutside,sphere.distanceToPoint(vertex));
+      }
+      assert.ok(maxOutside<1e-6,'a rendered vertex must never be culled before its mesh');
+    });
   }
+  assert.ok(parts>=8);
+});
+
+test('blended skin weights keep the original bounding sphere calculation', () => {
+  const source = skeletalAsset();
+  const mesh = source.mesh;
+  const weights = mesh.geometry.attributes.skinWeight;
+  weights.setXYZW(0,.5,.5,0,0);
+  const next = new THREE.Bone();
+  mesh.add(next);
+  mesh.bind(new THREE.Skeleton([mesh.skeleton.bones[0],next]));
+  mesh.geometry.attributes.skinIndex.setXYZW(0,0,1,0,0);
+  next.position.set(1,2,3);
+  source.scene.updateMatrixWorld(true);
+  mesh.computeBoundingSphere();
+  const expected = mesh.boundingSphere.clone();
+  prepareWeaponBounds(source.scene);
+  mesh.boundingSphere=null;
+  mesh.computeBoundingSphere();
+  assert.ok(mesh.boundingSphere.equals(expected));
+});
+
+test('reused weapon measurements preserve the original muzzle, centre and drop height', async () => {
+  for (const skin of ['cs2-skins/awp-gungnir', 'cs2-skins/ak47-wild-lotus', 'cs2-loadout/aug-akihabara-accept']) {
+    const source = await loadSkeletonFixture('../public/assets/weapons/' + skin + '.glb');
+    const view = () => {
+      const root = clone(source.scene);
+      const norm = root.getObjectByName('normalization');
+      if (norm) {
+        norm.matrixAutoUpdate = true;
+        norm.position.set(0,0,0);
+        norm.scale.setScalar(1);
+        norm.quaternion.identity();
+        norm.updateMatrix();
+      }
+      return root;
+    };
+    const weapon = view();
+    weapon.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(weapon);
+    const muzzle = new THREE.Vector3((box.min.x+box.max.x)*.5, box.min.y+box.getSize(new THREE.Vector3()).y*.70, box.max.z+.025);
+    (weapon.getObjectByName('weapon') || weapon).worldToLocal(muzzle);
+    const drop = clone(source.scene);
+    drop.updateMatrixWorld(true);
+    drop.traverse(node=>{if(node.isSkinnedMesh){node.skeleton.update();node.computeBoundingBox();}});
+    drop.position.sub(new THREE.Box3().setFromObject(drop).getCenter(new THREE.Vector3()));
+    const reference = new THREE.Group();
+    reference.add(drop);
+    reference.rotation.z = Math.PI/2;
+    reference.updateMatrixWorld(true);
+    const height = new THREE.Box3().setFromObject(reference).getSize(new THREE.Vector3()).y*.5-.08+.006;
+    for (let i=0;i<3;i++) {
+      const fresh = view(), content = clone(source.scene), group = new THREE.Group();
+      let scans=0;
+      for(const root of [fresh,content])root.traverse(node=>{
+        if(!node.isSkinnedMesh)return;
+        const compute=node.computeBoundingBox.bind(node);
+        node.computeBoundingBox=()=>{scans++;compute();};
+      });
+      const result = muzzleOffset(source,fresh,fresh.getObjectByName('weapon') || fresh);
+      assert.ok(result.distanceTo(muzzle)<1e-8);
+      result.set(8,9,10);
+      assert.equal(placeDroppedWeapon(source,content,group),height);
+      assert.ok(drop.position.distanceTo(content.position)<1e-8);
+      assert.equal(group.rotation.z,Math.PI/2);
+      assert.equal(scans,i===0?2:0,'only one vertex scan per coordinate space and source');
+      content.position.set(8,9,10);
+    }
+  }
+});
+
+test('real multi-primitive character, AWP and arm clones release every independent skeleton texture', async () => {
   const fixtures = [
     ['../public/assets/characters-cs2/ct-sas.glb', 5],
     ['../public/assets/characters-cs2/t-phoenix.glb', 5],

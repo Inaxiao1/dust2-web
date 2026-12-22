@@ -7,6 +7,20 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
  * even a correctly baked finish appear darker than the scene around it.
  */
 export function createWeaponLighting(renderer,weaponScene,enabled=true){
+ let scopeLens=null;
+ function prepareScopeLens(worldScene,worldCamera,weaponCamera){
+  // AUG/SG lenses are skinned, transparent and double-sided. Queue both
+  // passes before map warmup, independent of which loadout appears first.
+  // This mesh is only compiled, never attached to either rendered scene.
+  scopeLens??=new THREE.SkinnedMesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({
+   transparent:true,depthWrite:false,side:THREE.DoubleSide
+  }));
+  renderer.compile(scopeLens,worldCamera,worldScene);
+  const rig=new THREE.Group();
+  // The gun rig includes one muzzle light even when its intensity is zero.
+  rig.add(scopeLens,new THREE.PointLight(0xffbf78,0,1.5));
+  try{renderer.compile(rig,weaponCamera,weaponScene);}finally{scopeLens.removeFromParent();}
+ }
  const sky=new THREE.HemisphereLight(0xd5e9ff,0x99805f,2.15),sun=new THREE.DirectionalLight(0xfff0d7,3.3);
  sky.name='viewmodel-sky';sun.name='viewmodel-sun';weaponScene.add(sky,sun,sun.target);
  const inverseView=new THREE.Quaternion(),direction=new THREE.Vector3(),position=new THREE.Vector3(),target=new THREE.Vector3();let environment=null,sourceScene=null,worldSky=null,worldSun=null;
@@ -40,6 +54,11 @@ export function createWeaponLighting(renderer,weaponScene,enabled=true){
   sky.position.set(0,1,0).applyQuaternion(inverseView).multiplyScalar(10);
   weaponScene.environmentRotation.setFromQuaternion(inverseView);
  }
- function dispose(){sky.removeFromParent();sun.removeFromParent();sun.target.removeFromParent();if(weaponScene.environment===environment?.texture)weaponScene.environment=null;environment?.dispose();environment=null;}
- rebuild();return {update,rebuild,setEnabled,dispose,sky,sun};
+ function dispose(){
+  scopeLens?.geometry.dispose();scopeLens?.material.dispose();scopeLens=null;
+  sky.removeFromParent();sun.removeFromParent();sun.target.removeFromParent();
+  if(weaponScene.environment===environment?.texture)weaponScene.environment=null;
+  environment?.dispose();environment=null;
+ }
+ rebuild();return {update,rebuild,setEnabled,prepareScopeLens,dispose,sky,sun};
 }

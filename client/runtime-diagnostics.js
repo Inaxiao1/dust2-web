@@ -1,5 +1,29 @@
 import {nativeHost} from './native-host.js';
 const KEY = 'dust2.runtime-diagnostics.v1';
+
+// Received snapshot spacing includes scheduling delays on the client. It is
+// useful alongside frame stalls and ping, not a measurement of network RTT.
+export function matchTimings(frames, intervals, actors, round) {
+  const sorted = values => values.sort((a,b)=>a-b);
+  const percentile = (values, ratio) => Math.round((values[Math.ceil(values.length * ratio)-1] || 0)*100)/100;
+  const times = sorted(frames.map(sample=>sample.frame));
+  const p95 = key => percentile(sorted(frames.map(sample=>sample[key])), .95);
+  const arrivals = sorted(intervals.slice());
+  let scheduledActions=0, fadingActions=0, remoteWeapons=0;
+  for(const actor of actors){
+    scheduledActions+=actor.mixer?.stats.actions.inUse || 0;
+    fadingActions+=actor.fadingActions.size;
+    remoteWeapons+=actor.weaponCache.size;
+  }
+  return {
+    round, samples:times.length, frameP95Ms:percentile(times,.95), frameP99Ms:percentile(times,.99),
+    frameMaxMs:percentile(times,1), framesOver50Ms:times.filter(ms=>ms>50).length,
+    cpuP95Ms:p95('cpu'), actorsP95Ms:p95('actors'), renderSubmitP95Ms:p95('render'),
+    snapshotIntervals:arrivals.length, snapshotGapP95Ms:percentile(arrivals,.95),
+    snapshotGapMaxMs:percentile(arrivals,1), scheduledActions, fadingActions, remoteWeapons
+  };
+}
+
 /** Bounded, local-only evidence survives a reload; no player names or room codes. */
 export class RuntimeDiagnostics {
   constructor(storage = null) {

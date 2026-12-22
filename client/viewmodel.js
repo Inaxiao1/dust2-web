@@ -15,6 +15,7 @@ import {loadAgentArms,loadedAgentArms,requestAgentArms,retainAgentArms,releaseAg
 import {DEFAULT_GLOVE_ID,normalizeGloveId} from '../shared/gloves.js';
 import {loadedGlove,requestGlove,applyGloveToArms} from './glove-assets.js';
 import {playWeaponAction,beginWeaponInspect,cancelWeaponInspect} from './viewmodel-animation.js';
+import {muzzleOffset,prepareWeaponBounds} from './weapon-bounds.js';
 
 const loader = gameGLTFLoader();
 let animationSource;
@@ -75,6 +76,7 @@ export class ViewWeapon {
     if(!armSource)throw new Error(`Missing original first-person agent arms: ${agentId}`);
     const root = new THREE.Group(), arms = clone(armSource.scene), weapon = clone(source.scene), mount = new THREE.Group();
     const disposeGlove = applyGloveToArms(arms, gloveId);
+    prepareWeaponBounds(weapon);
     // World models have a convenience wrapper. First-person animation needs
     // the unmodified authored coordinates inside it, never a Box3 recenter.
     const normalization = weapon.getObjectByName('normalization');
@@ -103,11 +105,12 @@ export class ViewWeapon {
     const family=getSkin(skinId)?.animationFamily||id;
     for (const original of (getSkin(skinId)?.animation?source:family===id?animationSource:source).animations) {
       if (!original.name.startsWith(`${family}/`)) continue;
-      const clip = original.clone();
-      clip.tracks = clip.tracks.filter(track => names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
+      // Each mixer owns its playback state. The authored keyframe arrays are
+      // read-only and can be shared when switching spectator targets.
+      const tracks = original.tracks.filter(track => names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
       // Authored static idle poses have a single frame; Three's repeat loop
       // requires a positive duration, otherwise modulo zero produces NaN.
-      clip.duration = Math.max(.1, clip.duration);
+      const clip = new THREE.AnimationClip(original.name,Math.max(.1,original.duration),tracks,original.blendMode);
       actions[original.name.split('/')[1]] = mixer.clipAction(clip);
     }
     const wpn = arms.getObjectByName('wpn');
@@ -123,11 +126,8 @@ export class ViewWeapon {
 
     // The flash lives on the weapon's original bone so it follows recoil and
     // equip motion. It adds no substitute geometry to the real arms or gun.
-    weapon.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(weapon), size = bounds.getSize(new THREE.Vector3());
-    const muzzle = new THREE.Vector3((bounds.min.x+bounds.max.x)*.5, bounds.min.y+size.y*.70, bounds.max.z+.025);
     const anchor = weapon.getObjectByName('weapon') || weapon;
-    anchor.worldToLocal(muzzle);
+    const muzzle = muzzleOffset(source,weapon,anchor);
     const flash = new THREE.Mesh(new THREE.ConeGeometry(.014,.075,7), new THREE.MeshBasicMaterial({color:0xffd99a,transparent:true,opacity:.9,depthWrite:false}));
     flash.position.copy(muzzle); flash.rotation.z = -Math.PI/2; flash.visible = false;
     anchor.add(flash);
@@ -145,10 +145,15 @@ export class ViewWeapon {
   set(id,skinId,agentId=this.agentId||'ct-sas',gloveId=this.gloveId||DEFAULT_GLOVE_ID) {
     if (!WEAPONS[id]&&!UTILITY_IDS.includes(id)&&id!=='c4') {this.group.visible=false;return;}
     if(UTILITY_IDS.includes(id)||id==='c4')skinId=id;else if(getSkin(skinId)?.weapon!==id)skinId=STARTER_SKINS[id]||DEFAULT_SKINS[id];
-    if(!getAgent(agentId))agentId='ct-sas';requestAgentArms(agentId);
+    if(!getAgent(agentId))agentId='ct-sas';
+    const wantedGlove=normalizeGloveId(gloveId);
+    if(this.active&&id===this.id&&skinId===this.skinId&&agentId===this.agentId&&wantedGlove===this.gloveId){
+      this.waiting=false;this.rig.visible=true;return;
+    }
+    requestAgentArms(agentId);
     const fallback=DEFAULT_AGENT_IDS[getAgent(agentId).team];requestAgentArms(fallback);
     const visibleAgent=loadedAgentArms(agentId)?agentId:fallback;
-    const wantedGlove=normalizeGloveId(gloveId);requestGlove(wantedGlove);
+    requestGlove(wantedGlove);
     const visibleGlove=loadedGlove(wantedGlove)?wantedGlove:DEFAULT_GLOVE_ID;
     requestSkin(skinId,{priority:true});
     const fallbackSkin=resolveFallbackSkin(skinId,id);

@@ -21,6 +21,7 @@ function fixture({download=async()=>{},privateMap=false,map=async()=>({positions
   loadModels:async()=>{},loadAgent:async()=>{},agentsUI:{loadout:{T:'t-phoenix',CT:'ct-sas'}},
   skins:{loadout:{}},armory:{loadout:null},startingPistolForTeam,primary:'ak47',loadSkin:async()=>{},$:()=>element,
   initPhysics:()=>{},viewWeapon:{},applyQuality:()=>{},scene:{},gunScene:{},gunCamera:{},
+  isOfflineLocal:false,weaponLighting:{prepareScopeLens:()=>{}},resetMatchTiming:()=>{},
   renderer:{compileAsync:async()=>{}},camera:{position:{set:()=>{}}},
   MAP:{spawns:{T:[{x:0,y:0,z:0}],CT:[{x:0,y:0,z:0}]}},
   releaseDownloads:()=>events.push('released')
@@ -52,6 +53,17 @@ test('sample preparation waits for successful base prefetch',async()=>{
  const gate=deferred(),f=fixture({download:()=>gate.promise}),ready=f.run();
  await Promise.resolve();assert.deepEqual(f.events,[]);gate.resolve();await ready;
  assert.deepEqual(f.events,['audio-samples','released']);
+});
+
+test('only online preparation queues scope shaders and does not repeat them on resume',async()=>{
+ for(const local of [true,false]){
+  const f=fixture(),order=[];
+  f.context.isOfflineLocal=local;
+  f.context.weaponLighting.prepareScopeLens=()=>order.push('scope');
+  f.context.renderer.compileAsync=async scene=>order.push(scene===f.context.scene?'map':'view');
+  await f.run();await f.run();
+  assert.deepEqual(order,local?['map','view']:['scope','map','view']);
+ }
 });
 
 test('cancelled original-map preparation releases downloads without starting audio',async()=>{

@@ -11,6 +11,7 @@ import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
 import { STARTER_SKINS } from '../shared/progression.js';
 import { registerDefaultSkin, loadedSkin, requestSkin, resolveFallbackSkin, retainSkin, releaseSkin } from './skin-assets.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
+import { prepareWeaponBounds } from './weapon-bounds.js';
 import { floorHeight } from '../shared/physics.js';
 export { ViewWeapon } from './viewmodel.js';
 
@@ -48,6 +49,7 @@ function updateWorldGrips(bindings){
 export class PlayerModel{
   constructor(team,scene,agentId,{weaponId,skinId}={}){
     this.group=new THREE.Group();this.team=team;scene.add(this.group);this.current='';this.dead=false;this.ownedResources=new Set();this.disposed=false;
+    this.fadingActions=new Set();
     this.agentId=agentId||(team==='CT'?'ct-sas':'t-phoenix');const source=loadedPlayerAsset(this.agentId)||library[team==='CT'?'swat':'hoodie'];
     if(source){this.model=clone(source.scene);this.nativeAgent=!!source.scene.userData.cs2DefaultAgent;this.model.rotation.y=Math.PI;this.group.add(this.model);this.mixer=new THREE.AnimationMixer(this.model);this.clips=playerAnimationClips(source);this.actions={};this.model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}if(/pistol/i.test(o.name))o.visible=false;});this.animate(this.nativeAgent?'rifle/idle':'Idle_Gun_Pointing');}
     else{this.model=new THREE.Group();this.group.add(this.model);const torso=box(.55,.7,.33,team==='CT'?0x3c5662:0x967746);torso.position.y=1.04;this.model.add(torso);const head=new THREE.Mesh(new THREE.SphereGeometry(.2,12,10),new THREE.MeshStandardMaterial({color:0xa78b70}));head.position.y=1.61;this.model.add(head);for(const x of [-.15,.15]){const leg=box(.2,.7,.2,0x344036);leg.position.set(x,.35,0);this.model.add(leg);}this.model.traverse(o=>{if(o.isMesh){this.ownedResources.add(o.geometry);for(const material of [].concat(o.material))this.ownedResources.add(material);}});}
@@ -62,9 +64,10 @@ export class PlayerModel{
     if(this.arms.R?.Wrist){const q=this.arms.R.Wrist.getWorldQuaternion(new THREE.Quaternion());this.handReference.R=q;this.handReference.L=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),Math.PI).multiply(q);}
     this.setWeapon(weaponId||(team==='CT'?'m4a1':'ak47'),skinId);
   }
-  setWeapon(id,skinId){
+  setWeapon(id,skinId,inventory){
     id=WEAPONS[id]||UTILITY_IDS.includes(id)||id==='c4'?id:'knife';
     if(UTILITY_IDS.includes(id)||id==='c4')skinId=id;else if(getSkin(skinId)?.weapon!==id)skinId=STARTER_SKINS[id]||DEFAULT_SKINS[id];
+    if(this.weaponSpec&&id===this.weaponId&&skinId===this.skinId)return;
     requestSkin(skinId);
     const fallbackSkin=resolveFallbackSkin(skinId,id);
     if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
@@ -80,11 +83,31 @@ export class PlayerModel{
         if(id==='knife'){part(.033,.014,.19,0xb8bfb5,0,0,-.045);part(.045,.032,.09,0x30392e,0,0,.095);part(.085,.021,.015,0x65705b,0,0,.045);}
         else{part(.055,.065,spec.length*.48,0x31382f,0,0,.01);part(.022,.022,spec.length*.36,0x222923,0,.017,-spec.length*.32);part(.035,.10,.045,0x383d31,...spec.grip);}
       }
-      if(!this.nativeAgent)visual.position.set(...spec.grip).multiplyScalar(-1);visual.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});retainSkin(visibleSkin);this.weaponCache.set(cacheKey,{...spec,visual,resources,skinId:visibleSkin,worldGrips:worldGripBindings(visual,this.arms)});
+      prepareWeaponBounds(visual);
+      if(!this.nativeAgent)visual.position.set(...spec.grip).multiplyScalar(-1);visual.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});retainSkin(visibleSkin);this.weaponCache.set(cacheKey,{...spec,visual,resources,weaponId:id,skinId:visibleSkin,worldGrips:worldGripBindings(visual,this.arms)});
     }
     this.weaponSpec=this.weaponCache.get(cacheKey);this.gun.add(this.weaponSpec.visual);
     this.weaponCache.delete(cacheKey);this.weaponCache.set(cacheKey,this.weaponSpec);
-    while(this.weaponCache.size>4){const key=this.weaponCache.keys().next().value,item=this.weaponCache.get(key);this.weaponCache.delete(key);disposeInstanceSkeletons(item.visual);item.visual.removeFromParent();item.resources.forEach(r=>r.dispose());releaseSkin(item.skinId);}
+    this.pruneWeapons(inventory);
+  }
+  pruneWeapons(inventory){
+    // A replacement gun can share the slot or even the model of a dropped
+    // one. Keep the held instance and real reserves, not every prior finish.
+    for(const [key,item] of this.weaponCache){
+      if(item===this.weaponSpec)continue;
+      if(item.weaponId===this.weaponId||(Array.isArray(inventory)&&!inventory.includes(item.weaponId)))this.removeWeapon(key,item);
+    }
+    while(this.weaponCache.size>4){
+      const [key,item]=this.weaponCache.entries().next().value;
+      this.removeWeapon(key,item);
+    }
+  }
+  removeWeapon(key,item,skeletons){
+    this.weaponCache.delete(key);
+    disposeInstanceSkeletons(item.visual,skeletons);
+    item.visual.removeFromParent();
+    item.resources.forEach(r=>r.dispose());
+    releaseSkin(item.skinId);
   }
   solveArm(side,target,handQuaternion){
     const arm=this.arms[side];if(!arm?.UpperArm||!arm.LowerArm||!arm.Wrist)return;
@@ -101,7 +124,7 @@ export class PlayerModel{
     if(handQuaternion)wrist.quaternion.copy(wrist.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(handQuaternion));wrist.updateWorldMatrix(false,true);
   }
   updateWeapon(p){
-    this.gun.visible=Boolean(p.alive);if(!p.alive)return;this.setWeapon(p.weapon||'ak47',p.skinId);if(!this.gun.visible||!this.weaponSpec)return;
+    this.gun.visible=Boolean(p.alive);if(!p.alive)return;this.setWeapon(p.weapon||'ak47',p.skinId,p.inventory);if(!this.gun.visible||!this.weaponSpec)return;
     if(this.nativeAgent&&this.nativeWeaponAnchor){
       this.group.updateWorldMatrix(true,true);
       const anchor=this.nativeWeaponAnchor.matrixWorld.clone();
@@ -133,11 +156,43 @@ export class PlayerModel{
     }else this.gun.position.copy(grip);
     updateWorldGrips(this.weaponSpec.worldGrips);
   }
-  animate(name){if(!this.actions||this.current===name)return;const clip=this.clips.body.get(name)||this.clips.body.get('Idle_Gun')||this.clips.body.values().next().value;if(!clip)return;const action=this.actions[clip.name]??=this.mixer.clipAction(clip);for(const a of Object.values(this.actions))if(a!==action)a.fadeOut(.16);action.reset().fadeIn(.16);if(name==='Death'||name==='death'){action.setLoop(THREE.LoopOnce,1);action.clampWhenFinished=true;}else action.setLoop(THREE.LoopRepeat,Infinity);action.play();this.current=name;}
+  transitionPose(previous,action,duration){
+    // fadeOut disables an action, but Three keeps scheduling it until stop().
+    // Only fade the outgoing pose. Rapid turns can reuse a still-fading pose.
+    if(previous&&previous!==action){
+      const weight=previous.getEffectiveWeight();
+      if(previous.enabled&&weight>0){
+        previous.stopFading().setEffectiveWeight(weight).fadeOut(duration);
+        this.fadingActions.add(previous);
+      }else previous.stop();
+    }
+    this.fadingActions.delete(action);
+    action.reset().setEffectiveWeight(1).fadeIn(duration);
+  }
+  advanceAnimations(dt){
+    this.mixer.update(dt);
+    // Stop after mixer.update, never mutate the active list during iteration.
+    for(const action of this.fadingActions){
+      if(action.enabled&&action.getEffectiveWeight()>0)continue;
+      action.stop();
+      this.fadingActions.delete(action);
+    }
+  }
+  animate(name){
+    if(!this.actions||this.current===name)return;
+    const clip=this.clips.body.get(name)||this.clips.body.get('Idle_Gun')||this.clips.body.values().next().value;
+    if(!clip)return;
+    const action=this.actions[clip.name]??=this.mixer.clipAction(clip);
+    this.transitionPose(this.bodyAction,action,.16);
+    const death=name==='Death'||name==='death';
+    action.setLoop(death?THREE.LoopOnce:THREE.LoopRepeat,death?1:Infinity);
+    action.clampWhenFinished=death;action.play();
+    this.bodyAction=action;this.current=name;
+  }
   grenadePose(name,once=false,force=false){
     const clip=this.clips?.upper.get(name);if(!clip||this.upperName===name&&!force)return;const action=this.upperActions[name]??=this.mixer.clipAction(clip);
-    for(const a of Object.values(this.upperActions))if(a!==action)a.fadeOut(.08);
-    action.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).fadeIn(.08).setLoop(once?THREE.LoopOnce:THREE.LoopRepeat,once?1:Infinity);action.clampWhenFinished=once;action.play();this.upperName=name;
+    this.transitionPose(this.upperActions[this.upperName],action,.08);
+    action.setEffectiveTimeScale(1).setLoop(once?THREE.LoopOnce:THREE.LoopRepeat,once?1:Infinity);action.clampWhenFinished=once;action.play();this.upperName=name;
   }
   throwGrenade(mode='full'){
     if(!UTILITY_IDS.includes(this.weaponId))return;
@@ -146,7 +201,10 @@ export class PlayerModel{
   updateGrenadePose(p,dt){
     this.crouched=!!p.crouch;
     if(!p.alive||!UTILITY_IDS.includes(p.weapon)){
-      if(this.upperName)for(const action of Object.values(this.upperActions))action.stop();this.upperName='';this.throwRemaining=0;return;
+      if(this.upperName)for(const action of Object.values(this.upperActions)){
+        this.fadingActions.delete(action);action.stop();
+      }
+      this.upperName='';this.throwRemaining=0;return;
     }
     this.throwRemaining=Math.max(0,(this.throwRemaining||0)-dt);if(this.throwRemaining)return;
     const primed=p.grenadeState?.state==='primed';this.grenadePose(p.crouch?(primed?'crouchPullpin':'crouchIdle'):(primed?'pullpin':'idle'),primed);
@@ -159,7 +217,7 @@ export class PlayerModel{
     if(!stateChanged&&this.animationElapsed<1/animationRate)return;
     dt=this.animationElapsed;this.animationElapsed=0;
     if(this.aimRestQuaternion&&this.nativeAimBone){this.nativeAimBone.quaternion.copy(this.aimRestQuaternion);this.aimRestQuaternion=null;}
-    this.dead=!p.alive;const moving=Math.hypot(p.vx,p.vz)>.7;let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');if(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0))animation='lower/'+animation;this.animate(animation);this.updateGrenadePose(p,dt);if(this.mixer)this.mixer.update(dt);
+    this.dead=!p.alive;const moving=Math.hypot(p.vx,p.vz)>.7;let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');if(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0))animation='lower/'+animation;this.animate(animation);this.updateGrenadePose(p,dt);if(this.mixer)this.advanceAnimations(dt);
     this.updateCorpseGroundFit(p,dt);
     if(!this.nativeAgent)this.model.scale.y=THREE.MathUtils.lerp(this.model.scale.y,p.crouch?.66:1,Math.min(1,dt*16));
     this.ring.visible=p.alive;this.updateWeapon(p);
@@ -202,16 +260,13 @@ export class PlayerModel{
   dispose(){
     if(this.disposed)return;this.disposed=true;this.group.removeFromParent();
     disposeInstanceAnimation(this.mixer,this.model);
+    this.fadingActions.clear();this.bodyAction=null;
     const skeletons=disposeInstanceSkeletons(this.model);
-    for(const item of this.weaponCache.values()){
-      disposeInstanceSkeletons(item.visual,skeletons);
-      for(const resource of item.resources)resource.dispose();
-      item.visual.removeFromParent();
-      releaseSkin(item.skinId);
-    }
+    for(const [key,item] of this.weaponCache)this.removeWeapon(key,item,skeletons);
+    this.weaponSpec=null;
     for(const resource of this.ownedResources)resource.dispose();
-    this.ownedResources.clear();this.weaponCache.clear();this.group.clear();this.gun.clear();
-    this.actions={};this.arms={};this.supportFingers=[];this.weaponSpec=null;this.mixer=null;
+    this.ownedResources.clear();this.group.clear();this.gun.clear();
+    this.actions={};this.upperActions={};this.upperName='';this.arms={};this.supportFingers=[];this.mixer=null;
   }
 }
 

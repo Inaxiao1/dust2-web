@@ -4,6 +4,7 @@ import {loadedSkin,loadSkin,requestSkin,isSkinLocallyBundled,resolveFallbackSkin
 import {getWeapon} from '../shared/weapons.js';
 import {getSkin} from '../shared/skins.js';
 import {disposeInstanceSkeletons} from './resource-lifecycle.js';
+import {placeDroppedWeapon,prepareWeaponBounds} from './weapon-bounds.js';
 import {raycastWorld} from '../shared/physics.js';
 export class DroppedWeapons{
  constructor(scene){this.scene=scene;this.items=new Map();this.pending=new Map();this.retry=new Map();this.drops=[];this.hint=document.createElement('div');this.hint.id='pickup-prompt';this.hint.hidden=true;this.hint.style.cssText='position:fixed;left:50%;top:60%;transform:translateX(-50%);padding:10px 18px;background:#111b24c9;color:#ecf2f4;border-bottom:2px solid #cbd8df;font:15px sans-serif;pointer-events:none;z-index:8';document.body.append(this.hint);}
@@ -30,13 +31,10 @@ export class DroppedWeapons{
       this.pending.set(d.skinId,task);
     }
     if(!item&&source&&this.items.size<12){
-      const content=clone(source.scene),group=new THREE.Group();content.updateMatrixWorld(true);
-      content.traverse(o=>{if(o.isSkinnedMesh){o.skeleton.update();o.computeBoundingBox();}});
-      const box=new THREE.Box3().setFromObject(content);content.position.sub(box.getCenter(new THREE.Vector3()));
-      // Exported weapon geometry is already in metres. Lay its authored +Y
-      // thickness sideways, retaining actual rifle/pistol dimensions.
-      group.add(content);group.rotation.set(0,0,Math.PI/2);group.updateMatrixWorld(true);const laid=new THREE.Box3().setFromObject(group),height=laid.getSize(new THREE.Vector3()).y;
-      this.scene.add(group);retainSkin(renderSkinId);item={group,skinId:renderSkinId,heightOffset:height*.5-.08+.006};this.items.set(d.id,item);
+      const content=clone(source.scene),group=new THREE.Group();
+      prepareWeaponBounds(content);
+      const heightOffset=placeDroppedWeapon(source,content,group);
+      this.scene.add(group);retainSkin(renderSkinId);item={group,skinId:renderSkinId,heightOffset};this.items.set(d.id,item);
     }
    }
    // Follow every authoritative physics snapshot. Previously the visual was

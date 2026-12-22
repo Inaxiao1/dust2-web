@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MatchView, canWatchBomb } from '../client/match-view.js';
-import { RuntimeDiagnostics, disconnectMessage } from '../client/runtime-diagnostics.js';
+import { RuntimeDiagnostics, disconnectMessage, matchTimings } from '../client/runtime-diagnostics.js';
 
 test('death and respawn edges occur once; deathmatch keeps the death camera', () => {
   const view = new MatchView(), player = {id:'self', team:'T', alive:true};
@@ -25,6 +25,26 @@ test('defuse waits for death camera, observes only living teammates and follows 
   a.alive=false;assert.equal(view.update(player,snapshot,2100).spectating,null);
   view.reset();assert.equal(view.targetId,null);
 });
+test('match timings distinguish rare long frames from gaps between game updates',()=>{
+  const frames=Array.from({length:100},(_,index)=>({frame:index===0?180:16.7,cpu:3,actors:1,render:2}));
+  const arrivals=[110,66,67,68];
+  const actor={mixer:{stats:{actions:{inUse:2}}},fadingActions:new Set(['run']),weaponCache:new Map([['a',1],['b',2]])};
+  const stats=matchTimings(frames,arrivals,[actor],4);
+  assert.equal(stats.round,4);
+  assert.equal(stats.frameP99Ms,16.7);
+  assert.equal(stats.frameMaxMs,180);
+  assert.equal(stats.framesOver50Ms,1);
+  assert.equal(stats.snapshotGapMaxMs,110);
+  assert.equal(stats.scheduledActions,2);
+  assert.equal(stats.fadingActions,1);
+  assert.equal(stats.remoteWeapons,2);
+  assert.deepEqual(arrivals,[110,66,67,68]);
+  assert.equal(frames[0].frame,180);
+  const empty=matchTimings([],[],[],1);
+  assert.equal(empty.frameP95Ms,0);
+  assert.equal(empty.snapshotGapP95Ms,0);
+});
+
 test('diagnostic history is bounded and previous reload data does not recursively grow', () => {
   let stored;const storage={getItem:()=>stored,setItem:(_,value)=>{stored=value;}};
   const d=new RuntimeDiagnostics(storage);
