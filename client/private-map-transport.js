@@ -1,3 +1,4 @@
+import {getCacheStorage} from './cache-storage.js';
 import {readPrivateResource} from './private-map-loader.js';
 import {validateMapTransport,transportBytes,transportObjectName} from '../scripts/maps/transport-schema.mjs';
 import {sha256Hex} from '../shared/sha256.js';
@@ -16,7 +17,7 @@ export async function inflateMapBlock(bytes,chunk,{signal}={}){
  * Quota/private-mode failures disable writes, never delete unrelated caches or
  * make a playable map fail. Large decoded map.bin is never cached or cloned. */
 export class PrivateMapTransport{
- constructor(manifest,{identity,baseURL,signal,cacheStorage=globalThis.caches,fetcher=fetch}={}){
+ constructor(manifest,{identity,baseURL,signal,cacheStorage=getCacheStorage(),fetcher=fetch}={}){
   this.files=validateMapTransport(manifest,identity);this.base=new URL(baseURL);this.signal=signal;this.fetcher=fetcher;this.cacheStorage=cacheStorage;this.cachePromise=null;this.writeEnabled=true;
   this.stats={networkBytes:0,cacheBytes:0,cacheHits:0,verifiedBlocks:0,cacheWriteFailures:0};
  }

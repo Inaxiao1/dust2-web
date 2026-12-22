@@ -58,6 +58,19 @@ test('the old root SHA key remains readable from Dust II and Mirage without a do
  assert.deepEqual(await f.caches.keys(),['dust2-assets-v1:/','dust2-meta-v1:/']);
 });
 
+test('embedded browser denying the CacheStorage getter can still load assets',async t=>{
+ const f=await assetFixture(t),body='uncached model',hash=sha(body);
+ f.routes.set('/assets/shared.bin',body);
+ Object.defineProperty(globalThis,'caches',{configurable:true,get(){
+  throw new DOMException('The operation is insecure.','SecurityError');
+ }});
+ const api=await f.load();
+ const response=await api.fetchCachedAsset('assets/shared.bin',{sha256:hash,bytes:body.length});
+ assert.equal(await response.text(),body);
+ assert.equal(await api.isAssetSaved(hash,body.length),false);
+ assert.equal(f.requests.length,1);
+});
+
 test('new root shared assets are saved once and reused from a different map URL',async t=>{
  const f=await assetFixture(t),body='same hands and gunfire',hash=sha(body);f.routes.set('/assets/shared.bin',body);
  const first=await f.load();assert.equal(await(await first.fetchCachedAsset('assets/shared.bin',{sha256:hash,bytes:body.length})).text(),body);

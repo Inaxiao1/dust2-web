@@ -1783,7 +1783,7 @@ function enterDragFallback(){
       if(fsRes&&!fsRes.ok&&(fsRes.reason==='denied'||fsRes.reason==='unsupported'))autoFullscreenDenied=true;
     }).catch(()=>{});
   }
-  hud.toast('当前环境限制鼠标锁定，已启用无锁自由视角：移动鼠标直接转向 · 左键开火 · 右键开镜 · 移出边缘再划回即可继续');
+  hud.toast('浏览器限制鼠标锁定 · 鼠标停在画面左右边缘可持续转向，向内移即停止 · 左键开火 · 右键开镜');
 }
 async function lockPointer(arg=null){
   const isDomEvent=Boolean(arg&&(typeof arg.preventDefault==='function'||typeof arg.pointerType==='string'));
@@ -2183,6 +2183,17 @@ document.addEventListener('mousemove',e=>{
   if(Math.hypot(dx,dy)>220)return;
   applyMouseLookDelta(dx,dy,1.35);
 });
+// Without pointer lock the OS stops sending deltas at the screen boundary.
+// Only keep turning while the cursor stays inside the game near a side.
+function updateEdgeLook(dt){
+  if(lastHoverX===null||!gameSurfaceActive()||getPointerLockElement()||!self?.alive)return;
+  const band=Math.min(40,innerWidth*.04);
+  const distance=Math.min(lastHoverX,innerWidth-1-lastHoverX);
+  if(distance>=band||distance<0)return;
+  const strength=1-distance/band;
+  const direction=lastHoverX<innerWidth/2?-1:1;
+  applyMouseLookDelta(direction*strength*strength*650*dt,0,1.35);
+}
 document.addEventListener('mouseleave',()=>{lastHoverX=null;lastHoverY=null;});
 window.addEventListener('mouseout',e=>{if(!e.relatedTarget){lastHoverX=null;lastHoverY=null;}});
 document.addEventListener('contextmenu',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
@@ -2311,6 +2322,7 @@ function frame(now){
   const cpuStart=performance.now(),renderPlayers=remotePlayers.sample(now);
   fixed+=dt;networkAcc+=dt;hudAcc+=dt;pingAcc+=dt;
   recoil=Math.max(0,recoil-dt*.15);
+  if(dragMousePlaying)updateEdgeLook(dt);
   const mobileLook=mobileAim.update({now,dt,enabled:controlsEnabled(),touch:touchControls.enabled,self,players:renderPlayers,weapon:getWeapon(self.weapon),zoom:zoomLevel,fov:zoomFov(),yaw:lookYaw,pitch:lookPitch,origin:eyePosition(self),smokes:snapshot.smokes||[],blind:utilityEffects.flashRemaining>0,snapshotAge:now-lastSnapshotAt,firing:mouseFire||pendingFirePress,recoil});lookYaw=mobileLook.yaw;lookPitch=mobileLook.pitch;
   const input=currentInput();
   while(fixed>=1/60){if(self.alive){if(movementSupported)movementPrediction.step(self,input,['live','ended'].includes(snapshot.round.phase));else if(['live','ended'].includes(snapshot.round.phase))stepPlayer(self,input,1/60);}localShoot(input,1/60);fixed-=1/60;}

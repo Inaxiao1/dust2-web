@@ -1,3 +1,4 @@
+import {getCacheStorage} from './cache-storage.js';
 import {getStaticRuntime,resolveStaticMapFile,maybeGunzipResponse} from '../shared/static-runtime.js';
 import {sha256Hex} from '../shared/sha256.js';
 
@@ -95,7 +96,7 @@ async function evictOldestMapEntries(cache,targetFreeBytes,protectKey){
  return freed;
 }
 
-export function privateMapFetcher(config,{fetcher=fetch,cachesApi=globalThis.caches}={}) {
+export function privateMapFetcher(config,{fetcher=fetch,cachesApi=getCacheStorage()}={}) {
  return async(value,options={})=>{
   const original=new URL(value),remote=privateMapDownloadURL(original,config);
   const rt=getStaticRuntime();

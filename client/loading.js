@@ -1,3 +1,4 @@
+import {getCacheStorage} from './cache-storage.js';
 import {bundled,bundledEntry,bundledManifest,remoteAsset} from './bundled-assets.js';
 import {cutoutImagePaths,flatMatchManifest} from './flat-map-materials.js';
 import {assetManifestName} from './device-profile.js';
@@ -8,6 +9,7 @@ import {assetDownloadURL,fetchAssetDownload,getDownloadOrigin,initDownloadOrigin
 import {publicPoolAssetCacheBase,toyAppRootPathname} from '../shared/public-map-paths.js';
 import {getStaticRuntime,getBundledAssetMeta,getCdnGunMeta,maybeGunzipResponse} from '../shared/static-runtime.js';
 import {sha256Hex} from '../shared/sha256.js';
+const caches=getCacheStorage();
 const blobs=new Map(),inflight=new Map(),recentAccess=new Map(),rawManifestIndex=new Map();
 let manifestMemory=null,manifestChecked=false,persistRequested=false,orphanPruneStarted=false,budgetTrimRunning=false;
 const MAPS_CACHE_NAME='dust2-maps-v1';
@@ -50,13 +52,13 @@ const check=signal=>{if(signal?.aborted)throw signal.reason||new DOMException('å
 const digest=data=>sha256Hex(data);
 const changed=()=>{if(typeof window!=='undefined'&&typeof CustomEvent!=='undefined')window.dispatchEvent(new CustomEvent('dust2-cache-change'));};
 async function pruneOrphanedToyCaches(){
-  if(orphanPruneStarted||!globalThis.caches?.keys)return;
+  if(orphanPruneStarted||!caches?.keys)return;
   orphanPruneStarted=true;
   try{
     const toyRoot=toyAppRootPathname(base().pathname);
     if(!toyRoot||cacheBase().pathname!==toyRoot)return;
     const active=cacheNames();
-    const allNames=await globalThis.caches.keys();
+    const allNames=await caches.keys();
     const stale=allNames.filter(name=>{
       if(name===active.assets||name===active.meta)return false;
       for(const prefix of ['dust2-assets-v1:','dust2-meta-v1:']){
@@ -64,17 +66,17 @@ async function pruneOrphanedToyCaches(){
       }
       return false;
     });
-    if(stale.length)await Promise.all(stale.map(name=>globalThis.caches.delete(name).catch(()=>false)));
+    if(stale.length)await Promise.all(stale.map(name=>caches.delete(name).catch(()=>false)));
   }catch{}
 }
 async function evictLruEntries(targetFreeBytes,protectKeys=new Set(),{includeBase=false}={}){
-  if(!globalThis.caches)return 0;
+  if(!caches)return 0;
   let freed=0;
   const active=cacheNames();
   const candidates=[];
   const collect=async(storeName,tierBias)=>{
     try{
-      const store=await globalThis.caches.open(storeName);
+      const store=await caches.open(storeName);
       if(!store?.keys||!store?.delete)return;
       const keys=await store.keys();
       for(const req of keys){
@@ -109,7 +111,7 @@ async function evictLruEntries(targetFreeBytes,protectKeys=new Set(),{includeBas
   return freed;
 }
 async function enforceCacheBudget(protectKeys=new Set()){
-  if(budgetTrimRunning||!globalThis.caches)return;
+  if(budgetTrimRunning||!caches)return;
   budgetTrimRunning=true;
   try{
     let cap=CACHE_SOFT_CAP_BYTES;
@@ -123,7 +125,7 @@ async function enforceCacheBudget(protectKeys=new Set()){
     let totalBytes=0;
     for(const name of [active.assets,MAPS_CACHE_NAME]){
       try{
-        const store=await globalThis.caches.open(name);
+        const store=await caches.open(name);
         for(const req of await store.keys()){
           const res=await store.match(req).catch(()=>null);
           totalBytes+=Number(res?.headers.get('x-dust2-bytes')||res?.headers.get('content-length'))||0;
@@ -142,7 +144,7 @@ async function ensureDownloadOrigin(signal){
   const configURL=render?new URL('../../../download-config.json',render):new URL(installed?'/download-config.json':'download-config.json',base());
   return initDownloadOrigin({configURL,pageURL:document.baseURI,signal});
 }
-async function stores(){try{if(!globalThis.caches)return null;const n=cacheNames();const result={assets:await caches.open(n.assets),meta:await caches.open(n.meta)};void pruneOrphanedToyCaches();return result;}catch{return null;}}
+async function stores(){try{if(!caches)return null;const n=cacheNames();const result={assets:await caches.open(n.assets),meta:await caches.open(n.meta)};void pruneOrphanedToyCaches();return result;}catch{return null;}}
 export function assetURL(value){return blobs.get(canonical(value))||value;}
 export function releaseDownloads(){for(const b of blobs.values())URL.revokeObjectURL(b);blobs.clear();}
 export function useDownloadedAssets(manager=DefaultLoadingManager){manager.setURLModifier(assetURL);}
@@ -187,7 +189,7 @@ export async function savedCatalogAssets(resources, signal){
     for(const file of (await bundledManifest()).files)
       if(expected.get(file.sha256)===file.bytes)saved.add(file.sha256);
   }
-  if(!globalThis.caches||signal?.aborted)return saved;
+  if(!caches||signal?.aborted)return saved;
   let cache,keys;
   try{
     cache=await caches.open(cacheNames().assets);
@@ -495,8 +497,8 @@ export async function getAssetCacheStats(){
     stats.complete=stats.totalCount>0&&stats.baseCount===stats.totalCount;}
   const privateName=privateMapCacheName();stats.privateMapBytes=0;
   for(const mapStore of [privateName,MAPS_CACHE_NAME].filter(Boolean)){
-    if(globalThis.caches){try{const maps=await caches.open(mapStore);for(const key of await maps.keys()){const response=await maps.match(key),bytes=Number(response?.headers.get('x-dust2-bytes')||response?.headers.get('Content-Length'))||0;stats.privateMapBytes+=bytes;stats.bytes+=bytes;stats.count++;}}catch{}}
+    if(caches){try{const maps=await caches.open(mapStore);for(const key of await maps.keys()){const response=await maps.match(key),bytes=Number(response?.headers.get('x-dust2-bytes')||response?.headers.get('Content-Length'))||0;stats.privateMapBytes+=bytes;stats.bytes+=bytes;stats.count++;}}catch{}}
   }
   try{stats.persisted=await navigator.storage?.persisted?.()||false;const e=await navigator.storage?.estimate?.();stats.usage=e?.usage??null;stats.quota=e?.quota??null;}catch{}return stats;
 }
-export async function clearAssetCache(){const n=cacheNames(),privateName=privateMapCacheName();if(globalThis.caches)await Promise.all([caches.delete(n.assets),caches.delete(n.meta),caches.delete(MAPS_CACHE_NAME),...(privateName?[caches.delete(privateName)]:[])]);manifestMemory=null;manifestChecked=false;rawManifestIndex.clear();recentAccess.clear();changed();return getAssetCacheStats();}
+export async function clearAssetCache(){const n=cacheNames(),privateName=privateMapCacheName();if(caches)await Promise.all([caches.delete(n.assets),caches.delete(n.meta),caches.delete(MAPS_CACHE_NAME),...(privateName?[caches.delete(privateName)]:[])]);manifestMemory=null;manifestChecked=false;rawManifestIndex.clear();recentAccess.clear();changed();return getAssetCacheStats();}
