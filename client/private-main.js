@@ -1,4 +1,5 @@
 import '../shared/compat-polyfill.js';
+import {replaceRoomUrl} from './room-history.js';
 import './style.css';
 import {laddersForMap,PRIVATE_MOVEMENT_MODEL} from '../shared/ladder-movement.js';
 import {configurePrivateMap} from '../shared/private-map-context.js';
@@ -139,7 +140,7 @@ export const ready=bootstrap().then(module=>{
  if(!module)return null;
  for(const button of document.querySelectorAll('[data-enable-after-map]'))button.disabled=false;
  if(directoryRoute){
-  const target=consumeDirectoryJoin(new URL(location.href),url=>history.replaceState(null,'',url));
+  const target=consumeDirectoryJoin(new URL(location.href),replaceRoomUrl);
   if(target){
    module.joinDirectoryRoom({...target,autoSwitch:true},true);
   }else{
@@ -161,7 +162,7 @@ export const ready=bootstrap().then(module=>{
     currentUrl.searchParams.delete('team');
     currentUrl.searchParams.delete('difficulty');
     currentUrl.searchParams.delete('winTarget');
-    history.replaceState(null,'',currentUrl);
+    replaceRoomUrl(currentUrl);
     module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty,winTarget:requestedWinTarget});
    }
   }

@@ -470,8 +470,12 @@ export async function downloadAssets(options={}){
   // A worker serves verified asset entries only in its own document directory.
   // The root worker deliberately passes /play/ through; those map pages need
   // Blob URLs so GLTF/texture readers reuse the bytes just fetched from CDN.
-  const worker=globalThis.navigator?.serviceWorker?.controller;
-  const controlled=!globalThis.__DUST2_PRIVATE_MAP__&&!!worker?.scriptURL&&new URL('.',worker.scriptURL).href===base().href;
+  let worker;
+  if(!globalThis.__DUST2_PRIVATE_MAP__){
+    try{worker=globalThis.navigator?.serviceWorker?.controller;}
+    catch(error){if(error?.name!=='SecurityError')throw error;}
+  }
+  const controlled=!!worker?.scriptURL&&new URL('.',worker.scriptURL).href===base().href;
   return collectAssets({...options,makeBlobs:!controlled});
 }
 export async function saveBaseAssets(options={}){

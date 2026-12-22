@@ -136,6 +136,25 @@ test('same-directory workers retain direct cache loading, while private maps ret
  }
 });
 
+test('Toy avoids serviceWorker access and public pages tolerate denied access',async t=>{
+ const f=await assetFixture(t),body='model',file={path:'assets/shared.bin',bytes:body.length,sha256:sha(body),group:'weapon'};
+ let reads=0;
+ Object.defineProperty(navigator,'serviceWorker',{configurable:true,get(){
+  reads++;
+  throw new DOMException('The operation is insecure.','SecurityError');
+ }});
+ f.routes.set('/assets/asset-manifest.json',JSON.stringify({files:[file],totalBytes:file.bytes}));
+ f.routes.set('/'+file.path,body);
+ for(const privateMap of [true,false]){
+  if(privateMap)globalThis.__DUST2_PRIVATE_MAP__={id:'de_dust2'};else delete globalThis.__DUST2_PRIVATE_MAP__;
+  const api=await f.load();
+  await api.downloadAssets();
+  assert.equal(reads,privateMap?0:1);
+  assert.ok(api.assetURL(new URL(file.path,document.baseURI).href).startsWith('blob:'));
+  api.releaseDownloads();
+ }
+});
+
 async function workerFixture({html='<title>Root lobby</title>',extraRoutes=[],icons=[]}={}){
  const cache=new MemoryStorage(),handlers={},base='https://cache.test/',requests=[],routes=new Map();
  routes.set(base,new Response(html,{headers:{'content-type':'text/html'}}));

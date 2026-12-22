@@ -1,9 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {replaceRoomUrl} from '../client/room-history.js';
 import {directoryJoinPath, consumeDirectoryJoin, formatBroadRegion, mountRoomDirectory} from '../scripts/maps/mode-ui/room-directory.js';
 
 const room = {mapId:'de_mirage', mapNameZh:'荒漠迷城', code:'ABCD', mode:'deathmatch', winTarget:40, remainingSeconds:660,
   humans:1, bots:9, players:['<img onerror=alert(1)>'], nodeLabel:'昆明三区', joinable:true, capacity:10, qualityAvailable:true};
+
+test('WebKit history restrictions cannot interrupt joining a selected Toy room', () => {
+  const url = new URL('https://game.test/play.html?map=de_mirage&join=1&room=ABCD&matchMode=deathmatch&quickJoin=1');
+  const blocked = {replaceState(){throw new DOMException('The operation is insecure.', 'SecurityError');}};
+  const target = consumeDirectoryJoin(url, next => replaceRoomUrl(next, blocked));
+  assert.deepEqual(target, {code:'ABCD', mode:'deathmatch', quickJoin:true});
+  assert.equal(url.searchParams.has('join'), false);
+  assert.throws(() => replaceRoomUrl(url, {replaceState(){throw new TypeError('bad URL');}}), TypeError);
+});
 
 test('cross-map links preserve the graphics preference and only start the chosen existing room once', () => {
   for (const [graphics, qualityAvailable, prefix] of [

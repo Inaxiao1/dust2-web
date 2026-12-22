@@ -1,4 +1,5 @@
 import '../shared/compat-polyfill.js';
+import {replaceRoomUrl} from './room-history.js';
 import {startingPistolForTeam} from '../shared/weapon-loadout.js';
 import {FramePacer} from '../shared/frame-pacer.js';
 import {MobileAim,mountMobileAimSettings} from './mobile-aim.js';
@@ -958,7 +959,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
       q.searchParams.set('room',nextCode);
       if(rec.room.nodeId)q.searchParams.set('node',rec.room.nodeId);
       else q.searchParams.delete('node');
-      history.replaceState(null,'',q);
+      replaceRoomUrl(q);
       lastAutoSwitchNotice={action:'join',from:autoSwitchSession.originalRoom||cleanFailed,to:nextCode,humans:rec.room.humans,capacity:rec.room.capacity};
       return {action:'join',room:rec.room};
     }
@@ -974,7 +975,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   q.searchParams.delete('room');
   if(rec.nodeId)q.searchParams.set('node',rec.nodeId);
   else q.searchParams.delete('node');
-  history.replaceState(null,'',q);
+  replaceRoomUrl(q);
   lastAutoSwitchNotice={action:'create',from:autoSwitchSession.originalRoom||cleanFailed};
   return {action:'create',mode:createMode,winTarget:selectedWinTarget};
 }
@@ -1239,7 +1240,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       roomMenu.update(snapshot,connectionId);
       const roomDisplay=isOfflineLocal?'本地人机':`房间 ${room}`;
       $('room-label').textContent=isOfflineLocal?'本地人机':room;$('board-room').textContent=roomDisplay;$('room-code').value=isOfflineLocal?'':room;
-      if(!isOfflineLocal){const q=new URL(location.href);q.searchParams.set('room',room);history.replaceState(null,'',q);}
+      if(!isOfflineLocal){const q=new URL(location.href);q.searchParams.set('room',room);replaceRoomUrl(q);}
       loading=false;$('start-button').disabled=false;$('join-button').disabled=false;
       let welcomeToast=isOfflineLocal?`本地人机已就绪 · ${data.team} 阵营 · 0ms 离线对战`:(data.resumed?'重连成功 · 已恢复战绩与经济':`已加入 ${data.team} 阵营 · 点击进入战场`);
       if(lastCosmeticFallbacks>0&&!lastAutoSwitchNotice){
@@ -2064,7 +2065,7 @@ $('leave-button').addEventListener('click',()=>{
   saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);
   connected=false;socket?.close(1000,'leave');socket=null;
   if(isPortalMatchRoute){releaseMatchResources();location.assign(lobbyHref());return;}
-  showMenu();const q=new URL(location.href);q.searchParams.delete('room');history.replaceState(null,'',q);
+  showMenu();const q=new URL(location.href);q.searchParams.delete('room');replaceRoomUrl(q);
   $('menu-status').textContent='已退出房间，可以开始新的对局。';
 });
 $('credits-button').addEventListener('click',()=>$('credits').hidden=false);$('close-credits').addEventListener('click',()=>$('credits').hidden=true);
