@@ -1,3 +1,4 @@
+import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
 import { createArsenal } from './guns.js';
 import * as T from 'three';
@@ -202,8 +203,8 @@ function rifle(id) {
     }
   });
 }
-function blade() {
-  return shape('blade', (b, face) => {
+function blade(glove = true) {
+  const mesh = shape(glove ? 'blade' : 'edge', (b, face) => {
     const lo = [-0.032, 0.09, 0],
       ro = [0.032, 0.09, 0],
       mid = [0, 0.09, 0.019];
@@ -225,6 +226,16 @@ function blade() {
       b(bronze, 0.064 * sign, 0.097, 0, 0.054, 0.018, 0.059, 0, sign * 0.54);
       b(gold, 0.03 * sign, 0.095, 0, 0.058, 0.006, 0.056);
     }
+    // Back bevel, gold spine and inset jade channel.
+    face(0xe5bd7c, ridge, mid, lo);
+    face(0x916a39, left, ridge, lo);
+    face(0xf1d697, tip, ridge, left);
+    face(0x97cacc, right, ro, mid);
+    face(0x477f8a, ridge, right, mid);
+    face(0x94f5ed, tip, right, ridge);
+    b(0x0f635e, 0, 0.233, 0.018, 0.011, 0.246, 0.003);
+    for (const y of [0.146, 0.18, 0.214]) b(0xf6d28c, 0, y, 0.022, 0.014, 0.014, 0.004, 0, 0.785);
+    if (!glove) return;
     b(0x263839, 0, -0.019, 0, 0.099, 0.113, 0.093);
     for (let j = 0; j < 4; j++) {
       b(grip, -0.011, 0.022 - j * 0.027, 0.042, 0.078, 0.025, 0.039, 0, 0.07);
@@ -234,6 +245,7 @@ function blade() {
     b(0x27464c, 0, -0.174, 0.05, 0.13, 0.26, 0.13, -0.45);
     b(bronze, 0, -0.094, 0.028, 0.137, 0.031, 0.136, -0.45);
   });
+  return mesh;
 }
 function soldier(spec) {
   const root = new T.Group(),
@@ -269,6 +281,11 @@ function soldier(spec) {
 }
 export async function prepareAssets(models) {
   const sources = {};
+  const squad = squadAssets()
+    .then((v) => {
+      sources.squad = v;
+    })
+    .catch((e) => console.warn('备用队员模型', e.message));
   await Promise.all(
     Object.entries(models).flatMap(([key, views]) =>
       Object.entries(views).map(async ([view, url]) => {
@@ -282,6 +299,7 @@ export async function prepareAssets(models) {
       })
     )
   );
+  await squad;
   return sources;
 }
 // Share geometry and materials across transient effects and across rounds.
@@ -301,6 +319,17 @@ const flashMaterial = new T.MeshBasicMaterial({
   blending: T.AdditiveBlending,
 });
 function remote(spec, sources) {
+  if (spec.team === 'human' && sources.squad) {
+    const member = squadMember(sources.squad, spec.base === 'guardian', shape, blade);
+    return {
+      ...member,
+      role: spec,
+      dispose() {
+        member.node.removeFromParent();
+        member.dispose();
+      },
+    };
+  }
   const src = sources[spec.model + 'third'],
     node = new T.Group();
   const model = src ? clone(src.scene) : soldier(spec);
@@ -348,7 +377,7 @@ function remote(spec, sources) {
   };
 }
 export function actors(scene, camera, catalog, sources) {
-  const guns = createArsenal();
+  const guns = createArsenal(blade);
   let native;
   const bursts = [];
   const remoteById = new Map(),
@@ -364,8 +393,10 @@ export function actors(scene, camera, catalog, sources) {
     src,
     lastClip = '',
     kick = 0,
+    heavy = false,
     tilt = 0;
   function showWeapon(spec, id) {
+    if (spec.base === 'guardian') id = 'dual';
     const key = spec.base + '-' + spec.model + '-' + id + '-' + guns.ready.has(id);
     if (weapon === key) return;
     hand?.removeFromParent();
@@ -376,13 +407,14 @@ export function actors(scene, camera, catalog, sources) {
     native = guns.equip(id);
     if (src) hand.add(src.scene);
     else if (native) hand.add(native);
-    else if (id && id !== 'knife') {
+    else if (id && !['knife', 'dual'].includes(id)) {
       guns.preload(id);
       const gun = rifle(id);
       gun.position.set(0.176, -0.152, -0.295);
       gun.rotation.y = 0.09;
       hand.add(gun);
-    } else
+    } else {
+      if (id) guns.preload(id);
       for (const sign of spec.gun ? [1] : [-1, 1]) {
         const knife = blade();
         knife.position.set(0.3 * sign, -0.235, -0.59);
@@ -390,6 +422,7 @@ export function actors(scene, camera, catalog, sources) {
         knife.rotation.set(-0.43, 0, -sign * 0.185);
         hand.add(knife);
       }
+    }
     viewScene.add(hand);
   }
   return {
@@ -403,9 +436,22 @@ export function actors(scene, camera, catalog, sources) {
       for (const obj of bursts) obj.removeFromParent();
       bursts.length = 0;
       kick = tilt = 0;
+      guns.equip(null);
+      hand?.removeFromParent();
       weapon = '';
     },
     event(e, me, time) {
+      if (['transform', 'origin', 'infect', 'evolve'].includes(e.kind)) {
+        const r = remoteById.get(e.id);
+        if (r) {
+          const spark = new T.Mesh(shell, e.kind === 'transform' ? flashMaterial : fieldMaterial);
+          spark.position.copy(r.node.position);
+          spark.position.y += 0.9;
+          spark.userData.until = time + 0.21;
+          bursts.push(spark);
+          scene.add(spark);
+        }
+      }
       if (e.kind === 'blast' && e.at) {
         const burst = new T.Mesh(shell, flashMaterial);
         burst.position.fromArray(e.at);
@@ -417,6 +463,7 @@ export function actors(scene, camera, catalog, sources) {
         attack.set(e.id, time + (e.kind === 'shot' ? 0.105 : e.kind === 'heavy' ? 0.86 : 0.49));
         if (me === e.id) {
           kick = e.kind === 'shot' ? 0.045 : 0.12;
+          heavy = e.kind === 'heavy';
           tilt = e.kind === 'heavy' ? 1 : 0.6;
           lastClip = '';
         }
@@ -498,7 +545,7 @@ export function actors(scene, camera, catalog, sources) {
         }
         src.mixer.update(dt * (swinging ? src.clips.get('Attack').duration / 0.55 : 1));
       } else {
-        if (native) guns.animate(dt, swinging, reload);
+        if (native) guns.animate(dt, swinging, reload, heavy);
         hand.rotation.set(
           kick,
           me.weapon && me.weapon !== 'knife' ? 0 : tilt,

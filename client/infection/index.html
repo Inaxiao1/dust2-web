@@ -207,24 +207,14 @@
       #cross {
         top: 50%;
         transform: translate(-50%, -50%);
-        width: 4px;
-        height: 4px;
-        background: white;
-        box-shadow:
-          0 -7px #fff,
-          0 7px #fff,
-          7px 0 #fff,
-          -7px 0 #fff;
-        outline: 1px solid #0005;
-        border-radius: 50%;
+        width:0;height:0;
       }
-      #cross.hit {
-        background: #ff994c;
-        box-shadow:
-          8px 8px #ff994c,
-          -8px 8px #ff994c,
-          -8px -8px #ff994c,
-          8px -8px #ff994c;
+      #cross.hit::after {
+        content:'';
+        position:absolute;
+        left:-1px; top:-1px;
+        width:3px;height:3px;
+        box-shadow:8px 8px #ffbd55,-8px 8px #ffbd55,8px -8px #ffbd55,-8px -8px #ffbd55;
       }
       #life,
       #weapon {
@@ -487,11 +477,41 @@
           padding: 6px;
         }
       }
+      #pulse { position:fixed; inset:0; opacity:0; pointer-events:none;
+        background:radial-gradient(ellipse,transparent 38%, var(--tint) 138%); }
+      #supply {position:absolute; left:var(--left);top:calc(var(--top) + clamp(84px,13vw,158px) + 5px);
+        font-size:12px;color:var(--gold);text-shadow:0 1px 3px black;}
+      #hud {--side:var(--blue);font-variant-numeric:tabular-nums;}
+      #hud[data-side=carrier], #hud[data-side=alpha] {--side:var(--red)}
+      #hud[data-side=guardian] {--side:var(--gold)}
+      #hud #life {border-color:var(--side);background:linear-gradient(90deg,#0b161ff5,#0b161fa8)}
+      #hud #weapon {background:linear-gradient(270deg,#0b161ff5,#0b161fa8)}
+      #identity,#gear {color:var(--side);letter-spacing:.035em}
+      #teams {border-bottom:none;box-shadow:0 2px 9px #0003}
+      #blue {border-top:2px solid var(--blue)}
+      #red {border-top:2px solid var(--red)}
+      #clock {border-top:2px solid var(--gold);letter-spacing:.04em}
+      #clock.danger {color:var(--red)}
+      #phase {clip-path:polygon(0 0,100% 0,94% 100%,6% 100%);padding-inline:19px;}
+      .final #phase {color:#171e27;background:var(--gold)}
+      #hud #banner:not(:empty){padding:4px 24px;font-size:clamp(14px,2.05vw,28px);
+        background:linear-gradient(90deg,transparent,#0b141dcc 18%,#0b141dcc 82%,transparent);
+        text-shadow:0 1px 4px #000;letter-spacing:.1em;}
+      #hud #banner.urgent {color:#ffb28d}
+      #touch #fire {border:2px solid #ffe5a099;background:#b8791f51; box-shadow:inset 0 0 0 4px #17202a52}
+      #touch #skill {border-color:var(--gold);background:#594022a6}
+      #touch button {touch-action:none}
+      #menu {touch-action:pan-y}
+      #menu main {padding-block:6px}
+      #menu small {color:#ffd17d}
+      #return {margin-top:8px;display:inline-block;color:var(--gold);font-size:14px;}
+      #return[hidden]{display:none}
+      @media (max-width:480px){#hud #banner:not(:empty){font-size:14px;padding:4px 12px}#supply{font-size:10px}}
     </style>
   </head>
   <body>
     <canvas id="world"></canvas>
-    <div id="veil"></div>
+    <div id="veil"></div><div id="pulse"></div>
     <section id="touch" hidden>
       <div id="look"></div>
       <div id="stick"><div id="knob"></div></div>
@@ -510,7 +530,7 @@
       <div id="banner"></div>
       <div id="toast"></div>
       <div id="cross"></div>
-      <div id="hint"></div>
+      <div id="hint"></div><div id="supply"></div>
       <div id="life">
         <div id="identity"></div>
         <div id="hp"></div>

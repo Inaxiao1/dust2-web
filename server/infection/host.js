@@ -115,6 +115,8 @@ async function createHost({
     }),
   ]);
   const gear = new Map([
+    ['squad', 'characters-cs2/ct-sas.glb'],
+    ['stances', 'characters-cs2/animations.glb'],
     ['arms', 'characters-cs2/arms/ct-sas.glb'],
     ['motion', 'viewmodel/animations.glb'],
   ]);
@@ -131,8 +133,36 @@ async function createHost({
     'bizon-judgement-of-anubis',
   ])
     gear.set(name.split('-')[0], 'weapons/cs2-loadout/' + name + '.glb');
+  const sounds = new Map(
+    Object.entries({
+      ak47: 'ak47_01',
+      m4a4: 'm4a1_01',
+      p90: 'p90_01',
+      bizon: 'bizon_01',
+      m249: 'm249_01',
+      negev: 'negev_01',
+      awp: 'awp_01',
+      nova: 'nova-1',
+      deagle: 'deagle_01',
+      slash: 'knife_swish_light_01',
+      hit: 'knife_hit_01',
+      blast: 'hegrenade_detonate_02',
+      reload: 'ak47_clipout_01',
+    })
+  );
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
+    if (path.startsWith('/sound/') && sounds.has(path.slice(7))) {
+      try {
+        const content = await readFile(
+          resolve(base, 'public/assets/audio/cs2', sounds.get(path.slice(7)) + '.mp3')
+        );
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=900' });
+        return res.end(content);
+      } catch {
+        return res.writeHead(404).end();
+      }
+    }
     if (path.startsWith('/gear/') && gear.has(path.slice(6))) {
       try {
         const content = await readFile(resolve(base, 'public/assets', gear.get(path.slice(6))));

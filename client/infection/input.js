@@ -1,5 +1,16 @@
+import {
+  normalizeAimSettings,
+  normalizeMousePrefs,
+  mouseRadiansPerCount,
+} from '../../shared/cs2-settings.js';
+import { preferences } from '../persistence.js';
+import { normalizeTouch } from '../../shared/touch-input.js';
 const $ = (id) => document.getElementById(id);
 export function controls(touch, send, unlock) {
+  const settings = preferences.readJSON('dust2.cs-settings.v1');
+  const aim = normalizeAimSettings(settings);
+  const mousePrefs = normalizeMousePrefs(settings);
+  const screen = normalizeTouch(preferences.readJSON('dust2.touch.v1'));
   const keys = new Set();
   let stick = { x: 0, y: 0 },
     active = false,
@@ -8,7 +19,10 @@ export function controls(touch, send, unlock) {
   function turn(x, y, scale) {
     angles.yaw -= x * scale;
     angles.yaw = Math.atan2(Math.sin(angles.yaw), Math.cos(angles.yaw));
-    angles.pitch = Math.max(-1.48, Math.min(1.48, angles.pitch - y * scale));
+    angles.pitch = Math.max(
+      -1.48,
+      Math.min(1.48, angles.pitch - y * scale * (touch ? 1 : mousePrefs.pitchScale * (aim.invertY ? -1 : 1)))
+    );
   }
   function reset() {
     keys.clear();
@@ -94,7 +108,11 @@ export function controls(touch, send, unlock) {
   });
   window.addEventListener('mousemove', (e) => {
     if (active && !touch && (document.pointerLockElement || mouse))
-      turn(e.movementX, e.movementY, keys.has('secondary') ? 0.0014 : 0.0026);
+      turn(
+        e.movementX,
+        e.movementY,
+        mouseRadiansPerCount(aim.sensitivity, 'yaw', keys.has('secondary') ? 48 : 90, aim.zoomSensitivity)
+      );
   });
   const drag = (node, down, move, up) => {
     let owner = null,
@@ -135,7 +153,13 @@ export function controls(touch, send, unlock) {
     $('knob').style.transform =
       'translate(' + stick.x * b.width * 0.35 + 'px,' + -stick.y * b.height * 0.35 + 'px)';
   }
-  const pan = (_, x, y) => turn(x, y, (keys.has('secondary') ? 1.7 : 3) / Math.max(innerWidth, innerHeight));
+  const pan = (_, x, y) =>
+    turn(
+      x,
+      y,
+      (screen.sensitivity * (keys.has('secondary') ? 1.7 * screen.zoomSensitivity : 3)) /
+        Math.max(innerWidth, innerHeight)
+    );
   drag(
     $('look'),
     () => {},

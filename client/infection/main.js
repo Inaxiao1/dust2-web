@@ -1,3 +1,6 @@
+import { feedback } from './feedback.js';
+import { preferences } from '../persistence.js';
+import { Crosshair } from '../crosshair.js';
 import * as T from 'three';
 import { applyDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { arsenals, protocol, infectionRules, supplies } from '../../shared/infection.js';
@@ -29,38 +32,19 @@ let seq = 0,
   retries = 0,
   lastFrame = 0,
   lastTime = 0,
-  connected = false,
-  ctx;
+  connected = false;
+const audio = feedback();
+const { tone, unlock } = audio;
+const crosshair = new Crosshair($('cross'), {
+  settings: preferences.readJSON('dust2.cs-settings.v1').crosshair,
+  getViewport: () => ({ width: innerWidth, height: innerHeight }),
+});
 const feeds = [];
 const fx = { hit: 0, damage: 0, notice: 0 };
 const time = () => performance.now() / 1000;
 function notice(msg, seconds = 2) {
   text('toast', msg);
   fx.notice = time() + seconds;
-}
-function unlock() {
-  if (!window.AudioContext) return;
-  try {
-    ctx ??= new AudioContext();
-    if (ctx.state !== 'running') ctx.resume().catch(() => {});
-  } catch {
-    /* Audio may be disabled in an embedded browser. */
-  }
-}
-function tone(hz, duration = 0.12, vol = 0.05, type = 'triangle') {
-  if (!ctx || ctx.state !== 'running') return;
-  const osc = ctx.createOscillator(),
-    gain = ctx.createGain(),
-    t = ctx.currentTime;
-  osc.type = type;
-  osc.frequency.setValueAtTime(hz, t);
-  osc.frequency.exponentialRampToValueAtTime(hz * 0.36, t + duration);
-  gain.gain.setValueAtTime(vol, t);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start();
-  osc.stop(t + duration);
 }
 function send() {
   if (
@@ -117,10 +101,30 @@ function event(e) {
     const a = state.players.find((p) => p.id === e.id);
     if (a && me) {
       const d = Math.hypot(a.x - me.x, a.z - me.z);
-      if (d < 13) tone(e.kind === 'shot' ? 137 : 229, 0.09, 0.09 / (1 + d), 'sawtooth');
+      if (d < 20) audio.play(e.kind === 'shot' ? a.weapon || 'ak47' : 'slash', 0.52 / (1 + 0.52 * d));
     }
   }
-  if (e.kind === 'blast') tone(83, 0.5, 0.16, 'sawtooth');
+  if (e.kind === 'blast') audio.play('blast', 0.55);
+  if (e.kind === 'reload' && e.id === id) audio.play('reload', 0.35);
+  if (e.kind === 'result')
+    tone(
+      state.winner === config.catalog[me.role].team ||
+        (state.winner === 'survivors' && config.catalog[me.role].team === 'human')
+        ? 830
+        : 145,
+      0.82,
+      0.15
+    );
+  if (['origin', 'infect', 'transform', 'evolve', 'shield'].includes(e.kind) && e.id === id) {
+    const flash = $('pulse');
+    flash.style.setProperty(
+      '--tint',
+      e.kind === 'transform' ? '#ffbd3e' : e.kind === 'shield' ? '#42dfff' : '#ea472b'
+    );
+    flash.getAnimations?.().forEach((x) => x.cancel());
+    flash.animate?.([{ opacity: 0 }, { opacity: 0.89, offset: 0.14 }, { opacity: 0 }], { duration: 670 });
+    tone(e.kind === 'transform' ? 1140 : 174, 0.62, 0.16);
+  }
   if (e.kind === 'drop') {
     notice('补给已投放 · 查看雷达金色标记');
     tone(991, 0.35);
@@ -242,6 +246,12 @@ function hud(wins) {
   if (state.winner)
     banner = { survivors: '幸存方获胜', infected: '感染方获胜', draw: '平局' }[state.winner] + ' · 即将换局';
   text('banner', banner);
+  $('banner').classList.toggle('urgent', warm && state.remaining <= 5);
+  $('hud').dataset.side = spec.base;
+  $('hud').classList.toggle('final', final);
+  $('clock').classList.toggle('danger', !warm && state.remaining <= 20);
+  const nearest = state.drops.reduce((min, d) => Math.min(min, Math.hypot(d.x - me.x, d.z - me.z)), Infinity);
+  text('supply', !waiting && kit && Number.isFinite(nearest) ? '补给  ' + Math.ceil(nearest) + ' m' : '');
   const near =
     kit && state.drops.find((b) => Math.hypot(me.x - b.x, me.y - b.y, me.z - b.z) < supplies.range);
   const skill = (final && spec.skill === 'transform') || spec.skill === 'shield';
@@ -266,6 +276,7 @@ function hud(wins) {
   );
   $('touch').hidden = !touch || !alive || !!state.winner;
   $('cross').hidden = !alive;
+  crosshair.update({ alive, spread: me.moving ? 1 : 0 });
   $('skill').hidden = !skill || warm;
   text('skill', spec.skill === 'shield' ? '护盾' : '变身');
   text('fire', slot && slot.id !== 'knife' ? '开火' : '轻击');
@@ -293,6 +304,7 @@ function stop(msg) {
   socket = null;
   old?.close();
   models?.reset();
+  audio.reset();
   state = null;
   me = null;
   life = '';
@@ -332,9 +344,17 @@ function connect() {
     }
     if (!prev || prev.round !== state.round) {
       models.reset();
+      audio.reset();
       feeds.length = 0;
       fx.notice = 0;
     }
+    if (
+      !msg.waiting &&
+      state.phase === 'warmup' &&
+      state.remaining <= 5 &&
+      state.remaining !== prev?.remaining
+    )
+      tone(830 + (5 - state.remaining) * 90, 0.23, 0.15);
     waiting = msg.waiting;
     meData = msg.me;
     me = state.players.find((p) => p.id === id);
@@ -433,6 +453,8 @@ async function boot() {
     $('hud').hidden = false;
     $('aim').hidden = touch;
     input.start();
+    crosshair.refreshLayout();
+    for (const key of [$('loadout').value, 'slash', 'reload', 'blast']) audio.preload(key);
     text('banner', '正在加入…');
     connect();
   };
