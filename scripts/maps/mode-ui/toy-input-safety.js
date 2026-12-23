@@ -1,4 +1,4 @@
-import {isToyEnvironment, loadToySDK} from './toy-identity.js';
+import {previewTrace, isToyEnvironment, loadToySDK} from './toy-identity.js';
 
 const labels = {
   report_note: '补充说明',
@@ -13,6 +13,8 @@ export async function checkToyText(scene, text, current = () => true) {
   const unavailable = '内容检测暂不可用，请稍后重试。';
   let timer;
   let expired = false;
+  const started = Date.now();
+  let stage = 'sdk';
   try {
     if (!globalThis.__CS2_STATIC_RUNTIME__ && !isToyEnvironment()) return '';
     const label = labels[scene];
@@ -22,16 +24,20 @@ export async function checkToyText(scene, text, current = () => true) {
     const request = async () => {
       const toy = await loadToySDK();
       if (expired || !current()) return;
+      stage = 'check';
       return toy.checkInputSafety({text, scene});
     };
     const result = await Promise.race([
       request(),
-      new Promise(resolve => { timer = setTimeout(resolve, 10000); }),
+      new Promise(resolve => { timer = setTimeout(() => { expired = true; resolve(); }, 10000); }),
     ]);
+    if (expired) previewTrace(stage + '.timeout', started);
+    else if (result) previewTrace('check.' + (['ok','rejected','unavailable'].includes(result.status) ? result.status : 'unknown'), started);
     if (result?.status === 'ok' && result.passed === true) return '';
     if (result?.status === 'rejected') return label + '未通过内容检测，请修改后重试。';
     return unavailable;
   } catch (err) {
+    previewTrace(stage + '.error', started, err);
     return Number(err?.code) === 307044 ? '检测过于频繁，请稍后重试。' : unavailable;
   } finally {
     expired = true;

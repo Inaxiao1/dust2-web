@@ -12,6 +12,21 @@ const TOKEN_REFRESH_LEAD_MS = 90 * 1000;
 const BVID_PATTERN = /^BV1[0-9A-Za-z]{9}$/;
 const loaders = new WeakMap();
 
+// Only fixed labels and SDK result codes may reach the preview console.
+export function previewTrace(step, start, error, probe) {
+  try {
+    if (!globalThis.location?.pathname?.startsWith('/toy/preview/')) return;
+    const type = ['not_logged_in','user_denied','unsupported','invalid_param','http_error','timeout','jsb_error','no_permission'].includes(error?.type)
+      ? error.type : error ? 'other' : '-';
+    const code = /^-?\d{1,6}$/.test(String(error?.code)) ? Number(error.code) : '-';
+    console.info('[ToyQA]', step, type, code, Date.now() - start);
+    if (probe) Promise.resolve(probe.isSupport('checkInputSafety')).then(
+      result => previewTrace('support.' + (result === true ? 'yes' : result === false ? 'no' : 'unknown'), start),
+      err => previewTrace('support.error', start, err)
+    );
+  } catch { /* Diagnostics must never block the caller. */ }
+}
+
 function safeSessionStorage() {
   try { return globalThis.sessionStorage ?? null; } catch { return null; }
 }
@@ -355,9 +370,15 @@ export class ToyIdentity extends EventTarget {
     if (this._pending) return this._pending;
     this._pending = (async () => {
       this._update({ status: 'authorizing', loginRequired: false, message: '正在获取 Toy 玩家 ID…' });
+      const started = Date.now();
+      let stage = 'sdk';
       try {
         const sdk = await this.ensureSdk();
-        const user = await sdk.getUserProfile();
+        stage = 'profile';
+        const profile = sdk.getUserProfile();
+        previewTrace('sdk.ready', started, null, sdk);
+        const user = await profile;
+        previewTrace(user?.toyOpenId ? 'profile.openId' : 'profile.noOpenId', started);
         const openId = cleanText(user?.toyOpenId ?? user?.openId ?? user?.uid, 128);
         const shortId = shortOpenId(openId);
         const nickname = cleanText(user?.nickname ?? user?.name, 18) || ('干员#' + shortId);
@@ -379,6 +400,7 @@ export class ToyIdentity extends EventTarget {
         void this.getIdentityToken({ timeoutMs: 3000 }).catch(() => null);
         return nextState;
       } catch (error) {
+        previewTrace(stage + '.error', started, error);
         const needsLogin = error?.type === 'not_logged_in' ||
           String(error?.code ?? '') === '-101' ||
           error?.type === 'user_denied' ||

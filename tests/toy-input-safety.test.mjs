@@ -19,7 +19,7 @@ function setup(checkInputSafety, value='  第四回合  ') {
     renderReportReasonChips(){}, syncReportSubmitState(){}, formatCombatSummary:()=>({}),
     setReportFeedback:msg=>ctx.feedback=msg,
     toyIdentity:{getIdentityToken:async()=>null},
-    loadToySDK:async()=>checkInputSafety ? {checkInputSafety(args){ checks.push({...args});return checkInputSafety(args); }} : {},
+    previewTrace(){}, loadToySDK:async()=>checkInputSafety ? {checkInputSafety(args){ checks.push({...args});return checkInputSafety(args); }} : {},
     setTimeout:fn=>setImmediate(fn), clearTimeout:clearImmediate,
     AbortSignal, fetch:async(_,opts)=>{requests.push(JSON.parse(opts.body));return {status:503};},
     fetchGameApi:async(_,opts)=>{requests.push(JSON.parse(opts.body));return {response:{ok:true,json:async()=>({ok:true})}};},
@@ -260,4 +260,24 @@ test('non-Toy page can import valid local settings without a platform SDK',async
   await field.submit();
   assert.deepEqual(field.checks,[]);
   assert.deepEqual(field.applied,['draft']);
+});
+
+test('only previews probe capability and log fixed fields without SDK payloads',async()=>{
+  const identity=readFileSync(new URL(src.match(/from '(\.\/toy-identity(?:-[\da-f]+)?\.js)'/)[1],entry),'utf8');
+  const calls=[], logs=[];
+  const ctx={location:{pathname:'/toy/anytime-cs/index.html'},console:{info:(...args)=>logs.push(args)}};
+  const body=identity.match(/export (function previewTrace[\s\S]*?\n})/)[1];
+  vm.runInNewContext(body,ctx);
+  const probe={isSupport:name=>{calls.push(name);return true;}};
+  const error={type:'http_error',code:307044,message:'private',text:'private'};
+  ctx.previewTrace('check.error',Date.now(),error,probe);
+  assert.deepEqual([logs,calls],[[],[]]);
+  ctx.location.pathname='/toy/preview/test/index.html';
+  ctx.previewTrace('check.error',Date.now(),error,probe);
+  ctx.previewTrace('profile.error',Date.now(),{type:'private',code:'private'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['checkInputSafety']);
+  assert.deepEqual(logs[0].slice(0,4),['[ToyQA]','check.error','http_error',307044]);
+  assert.ok(logs.some(row=>row[1]==='support.yes'));
+  assert.ok(!JSON.stringify(logs).includes('private'));
 });
