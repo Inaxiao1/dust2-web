@@ -1,3 +1,5 @@
+import { pyramidWalls } from './pyramid-walls.js';
+import { wallPositions } from '../../shared/infection-walls.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { BoxGeometry, Vector3 } from 'three';
@@ -9,6 +11,7 @@ export const maps = {
   pyramid: {
     name: '日轮石室',
     lighting: 'skylight',
+    walls: pyramidWalls(),
     file: 'LostCities/Pyramid2/preview/Pyramid.glb',
     points: 'LostCities/Pyramid2/preview/points.json',
     ao: 'LostCities/Pyramid2/ao.txt',
@@ -79,7 +82,18 @@ async function loadGeometry(buffer, exclude) {
 
 export async function loadMap(key, root, registry = maps) {
   if (!Object.hasOwn(registry, key)) throw Error('Unknown map ' + key);
-  const { name, center, boxes, file, points, ao, exclude = [], ladders = [], lighting } = registry[key];
+  const {
+    name,
+    center,
+    boxes,
+    file,
+    points,
+    ao,
+    exclude = [],
+    ladders = [],
+    walls = [],
+    lighting,
+  } = registry[key];
   if (
     !Array.isArray(center) ||
     center.length !== 2 ||
@@ -94,6 +108,7 @@ export async function loadMap(key, root, registry = maps) {
     : boxes.flatMap(([x, y, z, w, h, d]) =>
         Array.from(new BoxGeometry(w, h, d).translate(x, y, z).toNonIndexed().attributes.position.array)
       );
+  for (const wall of walls) triangles.push(...wallPositions(wall));
   if (!triangles.length || triangles.length % 9 || !triangles.every(Number.isFinite))
     throw Error('Invalid map geometry');
   initPhysics(triangles, null, {
@@ -131,6 +146,7 @@ export async function loadMap(key, root, registry = maps) {
     boxes,
     center,
     ladders,
+    walls,
     exclude,
     lighting,
     spawns,

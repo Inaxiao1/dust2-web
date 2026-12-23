@@ -107,6 +107,7 @@ async function createHost({
         center: map.center,
         boxes: map.boxes,
         ladders: map.ladders,
+        walls: map.walls,
         exclude: map.exclude,
         lighting: map.lighting,
         ao: map.shading,

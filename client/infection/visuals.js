@@ -1,9 +1,31 @@
+import { wallPositions } from '../../shared/infection-walls.js';
 import { createArsenal } from './guns.js';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parseInfectionModel } from '../infection-models.js';
+
+// Append after reading the GLB's baked vertex shading. Share existing texture
+// batches and UV scale, so closing a passage costs no new texture or draw call.
+function appendWalls(groups, walls) {
+  const byName = new Map();
+  for (const group of groups.values()) for (const mesh of group) byName.set(mesh.material.name, group);
+  for (const wall of walls) {
+    const { from, to, low, high, material, tile, shade } = wall;
+    const group = byName.get(material);
+    if (!group) throw Error('Unknown wall material ' + material);
+    const u = Math.hypot(to[0] - from[0], to[1] - from[1]) / tile;
+    const v = (high - low) / tile;
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(wallPositions(wall), 3));
+    g.setAttribute('uv', new T.Float32BufferAttribute([0, v, u, v, u, 0, 0, v, u, 0, 0, 0], 2));
+    const c = new Float32Array(18).fill(shade);
+    g.setAttribute('color', new T.Float32BufferAttribute(c, 3));
+    if (group[0].geometry.attributes.normal) g.computeVertexNormals();
+    group.push(new T.Mesh(g, group[0].material));
+  }
+}
 
 export async function arena(scene, renderer, map, touch) {
   scene.background = new T.Color(0x40362b);
@@ -73,6 +95,7 @@ export async function arena(scene, renderer, map, touch) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(o);
   });
+  if (map.walls?.length) appendWalls(groups, map.walls);
   for (const group of groups.values()) {
     const material = group[0].material;
     if (material.map) material.map.anisotropy = touch ? 2 : 4;

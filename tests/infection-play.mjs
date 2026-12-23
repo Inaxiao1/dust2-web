@@ -5,10 +5,10 @@ import { existsSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { once } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
-import { createPlayerState, stepPlayer } from '../shared/physics.js';
+import { createPlayerState, stepPlayer, raycastWorld } from '../shared/physics.js';
 import { protocol, roleCatalog, arsenals } from '../shared/infection.js';
 import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
-import { loadMap, maps } from '../server/infection/maps.js';
+import { loadMap, maps, clearLine } from '../server/infection/maps.js';
 import { InfectionMatch } from '../server/infection/match.js';
 import { Room } from '../server/infection/rooms.js';
 import { navigation } from '../server/infection/bots.js';
@@ -193,7 +193,7 @@ test(
   { skip: !existsSync(root + 'LostCities/Pyramid2/preview/Pyramid.glb') },
   async () => {
     const map = await loadMap('pyramid', root);
-    assert.equal(map.triangles, 22461);
+    assert.equal(map.triangles, 22461 + map.walls.length * 2);
     assert.equal(map.spawns.length, 20);
     for (const rail of map.ladders) {
       const b = createPlayerState({ x: rail.bottom[0], z: 10.95 });
@@ -201,6 +201,41 @@ test(
       assert.equal(b.ladderId, 0);
       assert.ok(b.y > 3.6 && b.z > 12);
     }
+  }
+);
+
+test(
+  'pyramid gallery walls stop jumping players and shots while leaving the route around the platform open',
+  { skip: !existsSync(root + 'LostCities/Pyramid2/preview/Pyramid.glb') },
+  async () => {
+    await loadMap('pyramid', root);
+    const walk = (x, z, yaw, frames = 65) => {
+      const b = createPlayerState({ x, z, y: 0.03 });
+      for (let i = 0; i < frames; i++) {
+        stepPlayer(b, { forward: 1, yaw, jump: i === 20 }, 1 / 30);
+        assert.ok(!b.outOfWorld && b.y > -0.1, 'walked off the floor');
+      }
+      return b;
+    };
+    const close = (actual, target) => assert.ok(Math.abs(actual - target) < 0.05, actual + ' vs ' + target);
+    close(walk(22.3, 14.1, -Math.PI / 2).x, 26.375);
+    close(walk(24, 45, Math.PI).z, 50.075);
+    close(walk(24, 32, Math.PI / 2).x, 21.775);
+    close(walk(-20, -39, 0).z, -46.825);
+    assert.ok(walk(24, 16, Math.PI, 140).z > 43);
+    assert.ok(walk(24, 48, Math.PI / 2, 85).x < 8);
+    for (const y of [0.3, 1.63, 3.7, 4.5, 7]) {
+      for (const z of [14.1, 25.8, 32, 45.5, 50]) {
+        const origin = { x: 24, y, z };
+        close(raycastWorld(origin, { x: 1, y: 0, z: 0 }, 10), 2.675);
+        assert.equal(clearLine(origin, { ...origin, x: 28 }), false);
+      }
+    }
+    const along = { x: 24, y: 1.63, z: 32 };
+    assert.equal(clearLine(along, { ...along, x: 20 }), false);
+    assert.equal(clearLine(along, { ...along, z: 49 }), true);
+    // A defender on top of the platform can still shoot over its edge.
+    assert.equal(clearLine({ ...along, y: 4.4 }, { x: 20, y: 4.4, z: 32 }), true);
   }
 );
 

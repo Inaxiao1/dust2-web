@@ -54,6 +54,7 @@ JS
 | file 或 boxes | 二选一。相对资源根目录的自包含静态 GLB，或 [x,y,z,宽,高,深] 箱体列表 |
 | points | [x,y,z] 列表或对应 JSON 相对路径。经落地、玩家空间与间距检查后必须至少有 16 个有效点 |
 | exclude | 只参与显示的装饰网格名称，排除碰撞与遮挡，默认空数组 |
+| walls | 日轮石室的补墙面板在 server/infection/pyramid-walls.js 定义，服务端碰撞和客户端材质合批共用同一组顶点。只在试玩加载时生效，单独查看原始 GLB 不含补墙 |
 | ladders | 每条梯子包含 id、bottom、top、width、normal、exits，进入点和出口需要实测 |
 | ao、lighting | 可选顶点遮蔽数据和光照方案。skylight 仅用于当前金字塔，普通地图可省略 |
 
