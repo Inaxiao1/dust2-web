@@ -24,7 +24,11 @@ test('ToyIdentity resolves authenticated Toy OpenID & nickname automatically via
     },
   };
   const identity = new ToyIdentity({ sdk, storage, window: { location: { href: 'https://www.bilibilitoy.com/' } }, document: {} });
-  const state = await identity.init();
+  const pending = identity.init();
+  assert.match(identity.playerName, /^干员#[A-F0-9]{5}$/);
+  assert.equal(identity.uid, null);
+  const state = await pending;
+  assert.equal(identity.playerName, '夜露干员');
   assert.equal(state.source, 'toy');
   assert.equal(state.authenticated, true);
   assert.equal(state.uid, 'toy_open_99887766');

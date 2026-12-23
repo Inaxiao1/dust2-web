@@ -650,13 +650,27 @@ const reportPlayerListEl = $('reportPlayerList');
 const reportEmptyStateEl = $('reportEmptyState');
 const reportRecentCountEl = $('reportRecentCount');
 const reportSearchInput = $('reportSearchInput');
-const reportSearchStatus = $('reportSearchStatus');
+// Older cached lobby markup only contains the input. Fill in missing controls only.
+const reportSearchBtn = $('reportSearchBtn') || document.createElement('button');
+const reportSearchStatus = $('reportSearchStatus') || document.createElement('div');
+if (reportSearchInput && !reportSearchBtn.id) {
+  reportSearchBtn.id = 'reportSearchBtn';
+  reportSearchBtn.className = 'cs-chip';
+  reportSearchBtn.type = 'button';
+  reportSearchBtn.textContent = '搜索';
+  reportSearchInput.after(reportSearchBtn);
+}
+if (reportSearchInput && !reportSearchStatus.id) {
+  reportSearchStatus.id = 'reportSearchStatus';
+  reportSearchStatus.setAttribute('role', 'status');
+  reportSearchInput.setAttribute('aria-describedby', reportSearchStatus.id);
+  reportSearchInput.parentElement.after(reportSearchStatus);
+}
 let reportFilter = '';
-const reportSearch = bindCheckedText({
-  scene: 'report_search', input: reportSearchInput, button: $('reportSearchBtn'), status: reportSearchStatus,
+const reportSearch = reportSearchInput && bindCheckedText({
+  scene: 'report_search', input: reportSearchInput, button: reportSearchBtn, status: reportSearchStatus,
   apply(text) {
-    reportFilter = text.toLowerCase();
-    renderReportPlayerList();
+    setReportFilter(text.toLowerCase());
   },
 });
 const reportSelectedCardEl = $('reportSelectedCard');
@@ -671,7 +685,7 @@ let reportRecentCache = [];
 let reportReportedMap = {};
 let reportSelectedKey = '';
 let reportSelectedReasons = new Set();
-let reportSubmitting = false;
+let reportSubmission = null;
 
 function mapNameZhFor(mapId) {
   const fromCatalog = maps.find((m) => m.id === mapId);
@@ -691,20 +705,36 @@ function setReportFeedback(text, kind = '') {
   reportFeedbackEl.hidden = false;
 }
 
+function matchesReportFilter(entry) {
+  if (!reportFilter) return true;
+  return [entry.name, entry.room, entry.mapId, mapNameZhFor(entry.mapId)]
+    .some(value => value.toLowerCase().includes(reportFilter));
+}
+
+function setReportFilter(value) {
+  reportFilter = value;
+  setReportFeedback('');
+  renderReportPlayerList();
+  renderReportSelectedCard();
+  renderReportReasonChips();
+  syncReportSubmitState();
+}
+
 function getSelectedEncounter() {
-  return reportRecentCache.find((e) => e.key === reportSelectedKey) || null;
+  return reportRecentCache.find(e => e.key === reportSelectedKey && matchesReportFilter(e)) || null;
 }
 
 function syncReportSubmitState() {
   const target = getSelectedEncounter();
   const already = target ? Boolean(reportReportedMap[target.key]) : false;
   if (reportReasonCountEl) reportReasonCountEl.textContent = `已选 ${reportSelectedReasons.size} 项`;
-  if (reportNoteInput) reportNoteInput.readOnly = reportSubmitting;
+  if (reportNoteInput) reportNoteInput.readOnly = !target || !!reportSubmission;
+  if (reportSearchInput) reportSearchInput.readOnly = !!reportSubmission;
   if (reportNoteCountEl && reportNoteInput) {
     reportNoteCountEl.textContent = `${reportNoteInput.value.length} / ${MAX_REPORT_NOTE_LEN}`;
   }
   if (!reportSubmitBtn) return;
-  if (reportSubmitting) {
+  if (reportSubmission) {
     reportSubmitBtn.disabled = true;
     reportSubmitBtn.textContent = '提交中…';
   } else if (already) {
@@ -726,7 +756,7 @@ function renderReportReasonChips() {
     btn.className = 'cs-report-reason' + (reportSelectedReasons.has(r.id) ? ' active' : '');
     btn.dataset.reason = r.id;
     btn.setAttribute('aria-pressed', String(reportSelectedReasons.has(r.id)));
-    btn.disabled = !target || already || reportSubmitting;
+    btn.disabled = !target || already || !!reportSubmission;
     const title = document.createElement('strong');
     title.textContent = r.label;
     const desc = document.createElement('small');
@@ -788,14 +818,7 @@ function renderReportSelectedCard() {
 function renderReportPlayerList() {
   if (!reportPlayerListEl || !reportEmptyStateEl) return;
   const q = reportFilter;
-  const filtered = reportRecentCache.filter((entry) => {
-    if (!q) return true;
-    const mapZh = mapNameZhFor(entry.mapId).toLowerCase();
-    return entry.name.toLowerCase().includes(q)
-      || entry.room.toLowerCase().includes(q)
-      || entry.mapId.toLowerCase().includes(q)
-      || mapZh.includes(q);
-  });
+  const filtered = reportRecentCache.filter(matchesReportFilter);
   if (reportRecentCountEl) {
     reportRecentCountEl.textContent = q
       ? `${filtered.length} / ${reportRecentCache.length} 人`
@@ -879,7 +902,7 @@ function renderReportPlayerList() {
 
     btn.append(top, meta, statsRow);
     btn.addEventListener('click', () => {
-      if (reportSubmitting) return;
+      if (reportSubmission) return;
       reportSelectedKey = entry.key;
       reportSelectedReasons = new Set();
       if (reportNoteInput) reportNoteInput.value = '';
@@ -895,7 +918,7 @@ function renderReportPlayerList() {
 }
 
 function openReportModal() {
-  if (!reportModal || reportSubmitting) return;
+  if (!reportModal || reportSubmission) return;
   closeCustomModal();
   closeRoomPasswordModal();
   lastFocusedBeforeModal = document.activeElement;
@@ -904,9 +927,10 @@ function openReportModal() {
   const firstUnreported = reportRecentCache.find((e) => !reportReportedMap[e.key]);
   reportSelectedKey = firstUnreported?.key || reportRecentCache[0]?.key || '';
   reportSelectedReasons = new Set();
-  reportSearch.cancel();
+  reportSearch?.cancel();
   reportFilter = '';
-  reportSearchInput.value = '';
+  reportSearchBtn.disabled = false;
+  if (reportSearchInput) reportSearchInput.value = '';
   reportSearchStatus.textContent = '';
   if (reportNoteInput) reportNoteInput.value = '';
   setReportFeedback('');
@@ -920,21 +944,29 @@ function openReportModal() {
 
 function closeReportModal() {
   if (!reportModal || reportModal.hidden) return;
-  reportSearch.cancel();
+  reportSearch?.cancel();
+  if (!reportSubmission?.sent) reportSubmission = null;
   reportModal.hidden = true;
   if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
 }
 
-async function checkReportNote(text) {
+async function checkReportNote(text, current) {
   if (!text) return '';
-  const warning = await checkToyText('report_note', text, () => !reportModal.hidden);
+  const warning = await checkToyText('report_note', text, current);
   return warning ? warning + '也可清空补充说明后提交。' : '';
 }
 
 async function submitPlayerReport() {
   const target = getSelectedEncounter();
-  if (!target || reportSelectedReasons.size === 0 || reportSubmitting) return;
-  reportSubmitting = true;
+  if (!target || reportSelectedReasons.size === 0 || reportSubmission) return;
+  if (reportSearchBtn.disabled) {
+    setReportFeedback('请等待搜索完成，再确认举报对象。', 'warn');
+    return;
+  }
+  const submission = {sent:false};
+  reportSubmission = submission;
+  reportSearchBtn.disabled = true;
+  const current = () => reportSubmission === submission && !reportModal.hidden;
   setReportFeedback('');
   renderReportReasonChips();
   syncReportSubmitState();
@@ -942,8 +974,8 @@ async function submitPlayerReport() {
   try {
     const note = (reportNoteInput?.value || '').trim().slice(0, MAX_REPORT_NOTE_LEN);
     if (note) setReportFeedback('正在检测补充说明…');
-    const warning = await checkReportNote(note);
-    if (reportModal.hidden) return;
+    const warning = await checkReportNote(note, current);
+    if (!current()) return;
     if (warning) {
       setReportFeedback(warning, 'warn');
       return;
@@ -951,7 +983,8 @@ async function submitPlayerReport() {
     setReportFeedback('');
     const stats = formatCombatSummary(target);
     const identityToken = await toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
-    if (reportModal.hidden) return;
+    if (!current()) return;
+    submission.sent = true;
     const payload = {
       reporterUid: toyIdentity.uid || '',
       reporterName: toyIdentity.playerName || '',
@@ -1016,9 +1049,12 @@ async function submitPlayerReport() {
   } catch {
     setReportFeedback('网络连接失败，请稍后重试。', 'error');
   } finally {
-    reportSubmitting = false;
-    renderReportReasonChips();
-    syncReportSubmitState();
+    if (reportSubmission === submission) {
+      reportSubmission = null;
+      reportSearchBtn.disabled = false;
+      renderReportReasonChips();
+      syncReportSubmitState();
+    }
   }
 }
 
@@ -1030,16 +1066,13 @@ $('closeReportModal')?.addEventListener('click', closeReportModal);
 reportModal?.addEventListener('click', (event) => {
   if (event.target === reportModal) closeReportModal();
 });
-reportSearchInput.addEventListener('keydown', event => {
+reportSearchInput?.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat) return;
   event.preventDefault();
   void reportSearch.submit();
 });
-reportSearchInput.addEventListener('input', () => {
-  if (reportFilter) {
-    reportFilter = '';
-    renderReportPlayerList();
-  }
+reportSearchInput?.addEventListener('input', () => {
+  if (reportFilter) setReportFilter('');
 });
 reportNoteInput?.addEventListener('input', syncReportSubmitState);
 reportSubmitBtn?.addEventListener('click', () => { void submitPlayerReport(); });

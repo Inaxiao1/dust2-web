@@ -302,6 +302,7 @@ export class ToyIdentity extends EventTarget {
     this._authorVideos = null;
     const cached = readCachedIdentity(storage);
     const fallback = getOrCreateGuestIdentity(storage);
+    this._guestName = fallback.displayName;
     this._state = Object.freeze(
       this._inToy
         ? {
@@ -328,7 +329,8 @@ export class ToyIdentity extends EventTarget {
   get state() { return this._state; }
   get isToy() { return this._inToy; }
   get sdk() { return this._sdk; }
-  get playerName() { return this._state.displayName; }
+  // The loading label is only for the UI. Match and room requests need a usable name.
+  get playerName() { return this._state.uid ? this._state.displayName : this._guestName; }
   get uid() { return this._state.uid; }
 
   _update(patch) {

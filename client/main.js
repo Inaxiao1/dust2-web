@@ -1215,7 +1215,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       activeSocket.close(1000,'timeout');
     }
   },12000);
-  socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;const name=(nicknameInput?.value ?? toyIdentity.playerName ?? getStoredOperatorName()).trim()||'Player';preferences.setItem('dust2.name',name);
+  socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;
     const reqRoom=resumeOpts?.room||ticket?.roomCode||(joinExisting?getRoomCode():undefined);
     const reqExisting=isResuming?true:(ticket?.action==='join'?true:(ticket?.action==='create'?false:joinExisting));
     const storedResume=resumeOpts?.resumeToken||(reqExisting?readStoredResume(privateMap?.mapId||'de_dust2',reqRoom):null);
@@ -1226,6 +1226,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     const reqWinTarget=!reqExisting&&selectedWinTarget&&isAllowedWinTarget(reqMode,selectedWinTarget)?selectedWinTarget:undefined;
     const identityToken=isOfflineLocal?null:(await toyIdentity.getIdentityToken({timeoutMs:1200}).catch(()=>null));
     if(socket!==activeSocket||activeSocket.readyState!==WebSocket.OPEN)return;
+    const name=(nicknameInput && !nicknameInput.readOnly ? nicknameInput.value : toyIdentity.playerName).trim()||'Player';
+    preferences.setItem('dust2.name',name);
     activeSocket.send(clientIntegrity.stringifySafe({type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,rtcAsyncClose:1,ackDelta:1,touchMode:touchControls?.enabled?1:0,...(privateMap?{mapId:privateMap.mapId,mapSignature:privateMap.mapSignature,physicsSha256:privateMap.physicsSha256}:{}),existing:reqExisting,...(revision?{appearanceRevision:revision}:{}),...(ticket?.joinToken?{joinToken:ticket.joinToken}:{}),...(storedResume?{resumeToken:storedResume}:{}),...(joinPassword?{password:joinPassword}:{}),...(reqWinTarget?{winTarget:reqWinTarget}:{}),...(identityToken?{identityToken}:{}),playerUid:toyProgress.uid||getStoredOperatorUid(),reconnect:true,snapshotDelta:1,name,movementProtocol:1,shotProtocol:1,room:reqRoom,mode:reqMode,team:$('team').value,primary,skins:skins.loadout,weaponLoadout:armory.loadout,agents:agentsUI.loadout,musicKit:matchAudio.kit,bots:Number($('bots').value),botDifficulty:preferredBotDifficulty}));
     // Watchdog for half-open UDP: if DataChannel opened but no server reply arrives within 3s,
     // transparently fall back to WebSocket instead of leaving the player stuck on the loading screen.

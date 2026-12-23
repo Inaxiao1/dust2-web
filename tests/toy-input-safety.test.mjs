@@ -8,13 +8,13 @@ const entry = process.env.TOY_SCREEN ? pathToFileURL(process.env.TOY_SCREEN) : n
 const src = readFileSync(entry,'utf8');
 const safetyPath = src.match(/from '(\.\/toy-input-safety(?:-[\da-f]+)?\.js)'/)[1];
 const safety = readFileSync(new URL(safetyPath,entry),'utf8').replace(/^import .*;$/m,'').replace(/^export /gm,'');
-const handlers = src.slice(src.indexOf('async function checkReportNote'),src.indexOf("$('reportNavBtn')?.addEventListener"));
+const handlers = src.slice(src.indexOf('function closeReportModal()'),src.indexOf("$('reportNavBtn')?.addEventListener"));
 const ok = {status:'ok',passed:true};
 function setup(checkInputSafety, value='  第四回合  ') {
   const requests = [], checks = [];
   const ctx = {
     __CS2_STATIC_RUNTIME__: {}, TextEncoder, reportModal:{hidden:false}, reportNoteInput:{value}, MAX_REPORT_NOTE_LEN:120,
-    reportSelectedReasons:new Set(['other']), reportSubmitting:false,
+    reportSelectedReasons:new Set(['other']), reportSubmission:null, reportSearchBtn:{disabled:false}, reportSearch:null, lastFocusedBeforeModal:null,
     getSelectedEncounter:()=>({key:'x',nodeOrigin:'https://example.invalid'}),
     renderReportReasonChips(){}, syncReportSubmitState(){}, formatCombatSummary:()=>({}),
     setReportFeedback:msg=>ctx.feedback=msg,
@@ -38,7 +38,7 @@ for (const [name,check] of Object.entries({
   const {ctx,requests,submit}=setup(check);
   await submit();
   assert.deepEqual(requests,[]);
-  assert.equal(ctx.reportSubmitting,false);
+  assert.equal(ctx.reportSubmission,null);
   assert.equal(ctx.reportNoteInput.value,'  第四回合  ');
   assert.match(ctx.feedback,/清空/);
 });
@@ -72,7 +72,7 @@ test('Toy host detection still protects notes without static runtime config',asy
   await submit();
   assert.deepEqual(checks,[]);
   assert.deepEqual(requests,[]);
-  assert.equal(ctx.reportSubmitting,false);
+  assert.equal(ctx.reportSubmission,null);
   assert.equal(ctx.reportNoteInput.value,'  第四回合  ');
 });
 
@@ -93,7 +93,83 @@ test('closing the report before a decision abandons the submission',async()=>{
   ctx.reportModal.hidden=true;
   await result;
   assert.deepEqual(requests,[]);
-  assert.equal(ctx.reportSubmitting,false);
+  assert.equal(ctx.reportSubmission,null);
+});
+
+test('closing and reopening while a note is checked cannot submit or unlock a later report',async()=>{
+  const previous=Promise.withResolvers(), next=Promise.withResolvers();
+  const firstCall=Promise.withResolvers(), nextCall=Promise.withResolvers();
+  const {ctx,requests,submit}=setup(({text})=>{
+    const first=text==='第四回合';
+    (first?firstCall:nextCall).resolve();
+    return (first?previous:next).promise;
+  });
+  const old=submit();
+  await firstCall.promise;
+  ctx.closeReportModal();
+  assert.equal(ctx.reportSubmission,null);
+  ctx.reportModal.hidden=false;
+  ctx.reportSearchBtn.disabled=false;
+  ctx.reportNoteInput.value='第二份';
+  const active=submit();
+  await nextCall.promise;
+  previous.resolve(ok);
+  await old;
+  assert.deepEqual(requests,[]);
+  assert.ok(ctx.reportSubmission);
+  assert.equal(ctx.reportNoteInput.value,'第二份');
+  next.resolve(ok);
+  await active;
+  assert.deepEqual(requests.map(r=>r.note),['第二份','第二份']);
+  assert.equal(ctx.reportSubmission,null);
+});
+
+test('report search initializes with cached markup and leaves existing controls intact',()=>{
+  const init=src.slice(src.indexOf('const reportSearchInput ='),src.indexOf('const reportSelectedCardEl ='));
+  for(const layout of ['current','legacy','absent']){
+    const controls={};
+    const attach=el=>{assert.ok(!controls[el.id]);controls[el.id]=el;};
+    if(layout!=='absent') controls.reportSearchInput={after:attach,parentElement:{after:attach},setAttribute(){}};
+    if(layout==='current'){
+      attach({id:'reportSearchBtn'});
+      attach({id:'reportSearchStatus'});
+    }
+    let binding;
+    vm.runInNewContext(init,{
+      $:id=>controls[id], document:{createElement:()=>({setAttribute(){}})},
+      bindCheckedText:options=>{binding=options;},
+    });
+    if(layout==='absent'){assert.equal(binding,undefined);continue;}
+    assert.equal(binding.scene,'report_search');
+    assert.equal(binding.button,controls.reportSearchBtn);
+    assert.equal(binding.status,controls.reportSearchStatus);
+    assert.ok(binding.button && binding.status);
+  }
+});
+
+test('filtering a selected player out of the list makes them ineligible for submission',()=>{
+  const ctx={
+    reportSelectedKey:'A',reportRecentCache:[
+      {key:'A',name:'甲',room:'R111',mapId:'de_dust2'},
+      {key:'B',name:'乙',room:'R222',mapId:'de_nuke'},
+    ],mapNameZhFor:id=>id==='de_nuke'?'核子危机':'炙热沙城',
+  };
+  vm.runInNewContext(src.slice(src.indexOf('function matchesReportFilter'),src.indexOf('function syncReportSubmitState')),ctx);
+  for(const q of ['乙','r222','de_nuke','核子','未找到']){
+    ctx.reportFilter=q;
+    assert.equal(ctx.getSelectedEncounter(),null);
+  }
+  ctx.reportFilter='';
+  assert.equal(ctx.getSelectedEncounter().key,'A');
+});
+
+test('a pending player search does not submit a report against the previous selection',async()=>{
+  const {ctx,requests,checks,submit}=setup(()=>ok);
+  ctx.reportSearchBtn.disabled=true;
+  await submit();
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(checks,[]);
+  assert.match(ctx.feedback,/搜索/);
 });
 
 test('SDK startup timeout never sends a late note or report',async()=>{
@@ -105,7 +181,7 @@ test('SDK startup timeout never sends a late note or report',async()=>{
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls,0);
   assert.deepEqual(requests,[]);
-  assert.equal(ctx.reportSubmitting,false);
+  assert.equal(ctx.reportSubmission,null);
 });
 
 function editor(scene, check, prepare) {
