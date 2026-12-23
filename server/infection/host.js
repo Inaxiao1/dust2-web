@@ -1,3 +1,4 @@
+import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { createServer } from 'node:http';
@@ -62,18 +63,24 @@ async function createHost({
   const nav = navigation(map);
   const bundle = await build({
     configFile: false,
+    define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
     publicDir: false,
     logLevel: 'error',
     build: {
       target: ['es2020', 'safari14', 'chrome87', 'ios14'],
       write: false,
-      lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['iife'], name: 'InfectionPlay' },
+      lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['es'], name: 'InfectionPlay' },
     },
   });
   const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
   files.set('/play.css', ['text/css', output.find((o) => o.fileName.endsWith('.css'))?.source ?? '']);
   files.set('/play.js', ['application/javascript', output.find((o) => o.type === 'chunk').code]);
-  files.set('/', ['text/html; charset=utf-8', await readFile(resolve(base, 'client/infection/index.html'))]);
+  const [shell, entry] = await Promise.all(
+    ['index.html', 'client/infection/index.html'].map((file) => readFile(resolve(base, file), 'utf8'))
+  );
+  const shared = shell.match(/<!-- match-ui:start -->([\s\S]+?)<!-- match-ui:end -->/);
+  if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
+  files.set('/', ['text/html; charset=utf-8', entry.replace('<!-- match-ui -->', () => shared[1])]);
   if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
   const models = {};
   for (const role of new Set(
@@ -107,6 +114,7 @@ async function createHost({
         key: map.key,
         name: map.name,
         center: map.center,
+        radar: nav.radar,
         boxes: map.boxes,
         ladders: map.ladders,
         walls: map.walls,
@@ -166,6 +174,16 @@ async function createHost({
   const sendAsset = assetSender();
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
+    if (/^\/assets\/ui-cs2\/[a-zA-Z0-9_-]+\.svg$/.test(path)) {
+      return sendAsset(
+        req,
+        res,
+        path,
+        'image/svg+xml',
+        () => readFile(resolve(base, 'public' + path)),
+        'private, max-age=900'
+      );
+    }
     if (path.startsWith('/sound/') && sounds.has(path.slice(7))) {
       try {
         const content = await readFile(

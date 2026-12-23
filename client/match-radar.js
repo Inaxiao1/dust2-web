@@ -60,7 +60,7 @@ function paintBomb(ctx,view,marker,map,focusY,time){
   }
   ctx.restore();
 }
-export function renderMatchRadar({canvas,ctx,map,image,snapshot,viewer,focus,time,receivedAt,revealed,bombCamera=false,rotate=true}){
+export function renderMatchRadar({canvas,ctx,map,image,snapshot,viewer,focus,time,receivedAt,revealed,bombCamera=false,rotate=true,supplies=[]}){
   const {width,height}=canvas,units=map.metersPerSourceUnit||.0254;
   const view=createRadarView({width,height,overview:map.overview,units,focus,yaw:rotate?focus.yaw||0:0});
   const floor=radarFloor(map.overview,focus.y,units);
@@ -78,6 +78,11 @@ export function renderMatchRadar({canvas,ctx,map,image,snapshot,viewer,focus,tim
     ctx.lineWidth=1.4;circle(ctx,point.x,point.y,4.7,color,'#151b17');
     if(Number.isInteger(p.seat)){ctx.fillStyle='#17201d';ctx.font='bold 8px sans-serif';ctx.textAlign='center';ctx.fillText(String(p.seat+1),point.x,point.y+2.8);}
     ctx.restore();
+  }
+  for(const supply of supplies){
+    const {x,y}=view.edge(supply,9);
+    ctx.fillStyle='#ffc75e';ctx.fillRect(x-5,y-5,10,10);
+    ctx.strokeStyle='#4b3716';ctx.strokeRect(x-5,y-5,10,10);
   }
   const seen=new Set();
   for(const contact of snapshot.radarContacts||[]){

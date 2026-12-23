@@ -99,7 +99,9 @@ try {
     assert.ok([...m.actors.values()].some((a) => a.spec.claw));
     while (!m.state.winner && m.frames < limit) m.step();
     assert.ok(m.state.winner);
-    await page.waitForFunction(() => document.querySelector('#banner').textContent.includes('即将换局'));
+    await page.waitForFunction(() =>
+      document.querySelector('#center-message').textContent.includes('即将换局')
+    );
     assert.equal(
       Object.values(room.wins).reduce((a, b) => a + b, 0),
       n
@@ -110,7 +112,8 @@ try {
   await phase(11, '准备阶段');
   assert.equal(peer.socket, socket);
   assert.equal(await sample(11), listenerBaseline);
-  await page.tap('#back');
+  await page.tap('#touch-controls [data-action=menu]');
+  await page.tap('#leave-button');
   await page.waitForSelector('#menu');
   for (let i = 0; i < 180 && host.rooms.size; i++) await pause(100);
   assert.equal(host.rooms.size, 0);

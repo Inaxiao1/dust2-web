@@ -58,6 +58,9 @@ test('input authority: one-tick taps, life and sequence, no client damage, ammo,
   assert.equal(m.personal(s.id).seq, 502);
   assert.equal(s.kit.slots[0].ammo, 29);
   assert.ok(alpha.state.hp < 7000 && alpha.state.hp >= 6910);
+  const feedback = m.events.find((e) => e.kind === 'hit' && e.by === s.id);
+  assert.equal(feedback.damage, 7000 - alpha.state.hp);
+  assert.equal(typeof feedback.head, 'boolean');
   assert.ok(alpha.body.vz < 0);
   const hp = alpha.state.hp;
   step(m, 10);

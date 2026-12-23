@@ -117,7 +117,7 @@ export class InfectionMatch {
       forward: clamp(msg.forward, 1),
       right: clamp(msg.right, 1),
     };
-    for (const k of ['jump', 'crouch', 'fire', 'alt', 'use', 'skill', 'throw', 'reload'])
+    for (const k of ['jump', 'crouch', 'walk', 'fire', 'alt', 'use', 'skill', 'throw', 'reload'])
       i[k] = msg[k] === true;
     if (Number.isInteger(msg.slot) && msg.slot >= 0 && msg.slot < 3) i.slot = msg.slot;
     // Preserve a press and release that both arrive between two simulation steps.
@@ -158,7 +158,7 @@ export class InfectionMatch {
         const origin = this.actors.get(e.id);
         if (origin.bot) origin.ready = now + 1.1;
       }
-      this.signal(e.kind, e.id, { by: e.by });
+      this.signal(e.kind, e.id, { by: e.by, damage: e.damage, head: e.head });
       if (e.kind === 'hit') {
         const victim = this.actors.get(e.id);
         victim.lastCombat = now;

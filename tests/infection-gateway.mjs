@@ -28,6 +28,26 @@ test('infection training gateway serves the real lobby, joins a chosen room and 
   const lobby = await (await fetch(origin + '/perf/')).text();
   assert.ok(lobby.includes('href="' + route.prefix + '"'));
   for (const mode of ['deathmatch', 'defuse']) assert.ok(lobby.includes('data-quick-mode="' + mode + '"'));
+  const shell = await (await fetch(base)).text();
+  for (const id of [
+    'hud',
+    'score-ct',
+    'score-t',
+    'hitmarker',
+    'health',
+    'ammo',
+    'pause-menu',
+    'scoreboard',
+    'crosshair',
+  ]) {
+    assert.equal(shell.split('id="' + id + '"').length, 2, id);
+  }
+  assert.ok(!shell.includes('id="touch"') && !shell.includes('id="cycle"'));
+  const icon = await fetch(base + 'assets/ui-cs2/health.svg');
+  assert.equal(icon.status, 200);
+  assert.match(icon.headers.get('content-type'), /^image\/svg/);
+  const { map } = await (await fetch(base + 'config')).json();
+  assert.ok(map.radar.rows.some((row) => /[1-9]/.test(row)));
   const packed = await fetch(base + 'play.js', { headers: { 'accept-encoding': 'gzip' } });
   const plain = await fetch(base + 'play.js', { headers: { 'accept-encoding': 'gzip;q=0' } });
   assert.equal(packed.headers.get('content-encoding'), 'gzip');

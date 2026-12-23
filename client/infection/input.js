@@ -1,220 +1,360 @@
+import { GameControls, formatBinding } from '../controls.js';
+import { TouchControls, mountTouchSettings } from '../touch-controls.js';
+import { MobileAim, mountMobileAimSettings } from '../mobile-aim.js';
+import { mountSettings } from '../settings-ui.js';
 import {
   normalizeAimSettings,
   normalizeMousePrefs,
+  normalizeCrosshair,
   mouseRadiansPerCount,
 } from '../../shared/cs2-settings.js';
 import { preferences } from '../persistence.js';
-import { normalizeTouch } from '../../shared/touch-input.js';
+
 const $ = (id) => document.getElementById(id);
-export function controls(touch, send, unlock, zoomed) {
-  const settings = preferences.readJSON('dust2.cs-settings.v1');
-  const aim = normalizeAimSettings(settings);
-  const mousePrefs = normalizeMousePrefs(settings);
-  const screen = normalizeTouch(preferences.readJSON('dust2.touch.v1'));
-  const keys = new Set();
-  let stick = { x: 0, y: 0 },
-    active = false,
-    mouse = false;
+const settingsKey = 'dust2.cs-settings.v1';
+export function controls({ send, unlock, zoomed, crosshair, inspect, leave, onMode }) {
+  const saved = preferences.readJSON(settingsKey);
+  const settings = {
+    ...saved,
+    ...normalizeMousePrefs(saved),
+    ...normalizeAimSettings(saved),
+    crosshair: normalizeCrosshair(saved.crosshair),
+  };
   const angles = { yaw: 0, pitch: 0 };
-  function turn(x, y, scale) {
-    angles.yaw -= x * scale;
-    angles.yaw = Math.atan2(Math.sin(angles.yaw), Math.cos(angles.yaw));
-    angles.pitch = Math.max(
-      -1.48,
-      Math.min(1.48, angles.pitch - y * scale * (touch ? 1 : mousePrefs.pitchScale * (aim.invertY ? -1 : 1)))
-    );
+  let active = false,
+    paused = false,
+    drag = false,
+    resetting = false,
+    slot = 0,
+    previous = 1,
+    desired = null,
+    skill = '',
+    hasKit = false;
+  let touch, ui;
+  const live = () =>
+    active && !paused && !resetting && ui?.element.hidden && $('touch-layout-editor')?.hidden !== false;
+  const fov = () => (keys.down('altFire') && zoomed() ? 40 : 90);
+  const motion = new MobileAim({ storage: preferences });
+  const bind = (a) => formatBinding(keys.bindings[a]?.[0]);
+  const keys = new GameControls({
+    storage: preferences,
+    enabled: (action, event) => {
+      if (!active || resetting || !ui?.element.hidden || $('touch-layout-editor')?.hidden === false)
+        return false;
+      if (
+        !$('scoreboard').hidden &&
+        (event?.type === 'wheel' || (touch.enabled && !['scoreboard', 'menu'].includes(action)))
+      )
+        return false;
+      if (
+        event?.type === 'mousedown' &&
+        (!document.pointerLockElement || event.target?.closest?.('button,a,select,input'))
+      )
+        return false;
+      return !paused || action === 'menu';
+    },
+    onAction(action, { pressed, source }) {
+      if (resetting) return;
+      if (action === 'menu' && pressed) {
+        pause(!paused);
+        return;
+      }
+      if (action === 'scoreboard') {
+        if (source.startsWith('Virtual:')) {
+          if (pressed) $('scoreboard').hidden = !$('scoreboard').hidden;
+        } else $('scoreboard').hidden = !pressed;
+        return;
+      }
+      if (!live() || source === 'clear') return;
+      if (pressed) {
+        if (action === 'inspect' && !skill && hasKit) inspect();
+        const next = {
+          primary: 0,
+          secondary: 1,
+          knife: 2,
+          lastWeapon: previous,
+          nextWeapon: (slot + 1) % 3,
+          previousWeapon: (slot + 2) % 3,
+        }[action];
+        if (hasKit && next != null && next !== slot) {
+          previous = slot;
+          slot = next;
+          desired = next;
+        }
+      }
+      send();
+      desired = null;
+    },
+  });
+  touch = new TouchControls({
+    controls: keys,
+    storage: preferences,
+    getFov: fov,
+    onMode(enabled) {
+      if (!enabled) motion.clear();
+      onMode(enabled);
+      $('aim').hidden = !active || enabled || paused || !!document.pointerLockElement;
+    },
+    onLook(d) {
+      if (!live()) return;
+      motion.manualLook(d);
+      angles.yaw += d.yaw;
+      angles.pitch = Math.max(-1.48, Math.min(1.48, angles.pitch + d.pitch));
+    },
+    onRoom: () => pause(true),
+    onFullscreen: () => {
+      const p = document.fullscreenElement
+        ? document.exitFullscreen?.()
+        : document.documentElement.requestFullscreen?.();
+      p?.catch(() => {});
+    },
+  });
+  ui = mountSettings({
+    controls: keys,
+    crosshair,
+    getSettings: () => settings,
+    isInMatch: () => active,
+    onSettings(values) {
+      Object.assign(settings, values);
+      preferences.setItem(settingsKey, JSON.stringify({ ...preferences.readJSON(settingsKey), ...values }));
+    },
+  });
+  mountTouchSettings(ui, touch);
+  mountMobileAimSettings(ui, motion);
+  // These settings require the team renderer, mouse pipeline or collision map.
+  for (const id of ['cs-raw-input', 'cs-low-latency-mouse', 'cs-spike-filter', 'cs-hold-to-zoom'])
+    $(id).closest('label').hidden = true;
+  ui.element.querySelector('[data-motion=assist]')?.closest('label')?.setAttribute('hidden', '');
+  const setup = () => {
+    ui.open(touch.enabled ? 'touch' : 'mouse');
+    $('settings-context-badge').textContent = '与大厅共用操作设置';
+  };
+  $('game-settings').textContent = '操作设置';
+  $('setup').onclick = setup;
+  $('game-settings').onclick = setup;
+  $('volume').value = preferences.getItem('dust2.volume') ?? 0.6;
+  function volumeLabel() {
+    $('vol-value').textContent = Math.round(Number($('volume').value) * 100) + '%';
   }
-  function reset() {
-    keys.clear();
-    mouse = false;
-    stick = { x: 0, y: 0 };
-    $('knob').style.transform = '';
-  }
-  function packet() {
-    const has = (k) => keys.has(k);
-    return {
-      ...angles,
-      forward: stick.y + has('KeyW') - has('KeyS'),
-      right: stick.x + has('KeyD') - has('KeyA'),
-      fire: has('primary'),
-      alt: has('secondary'),
-      skill: has('KeyF'),
-      crouch: has('KeyC') || has('ControlLeft'),
-      jump: has('Space'),
-      throw: has('KeyG'),
-      use: has('KeyE'),
-      reload: has('KeyR'),
-      slot: has('Digit1') ? 0 : has('Digit2') ? 1 : has('Digit3') ? 2 : null,
-    };
-  }
-  function change(key, value) {
-    if (!active) return;
-    if (value) keys.add(key);
-    else keys.delete(key);
-    send();
-  }
+  volumeLabel();
+  $('volume').oninput = () => {
+    preferences.setItem('dust2.volume', $('volume').value);
+    volumeLabel();
+    unlock();
+  };
+  $('resume-button').onclick = () => pause(false);
+  $('leave-button').onclick = leave;
+  $('invite-button').textContent = '菜单';
+  $('invite-button').title = '对局菜单';
+  $('invite-button').onclick = () => pause(true);
+  $('pause-context').textContent = '联机对局仍在进行';
+  $('pause-shortcut-note').textContent = '退出房间后可重新选择武器和训练房';
+  const dismiss = document.createElement('button');
+  dismiss.id = 'dismiss-board';
+  dismiss.textContent = '关闭';
+  dismiss.onclick = () => {
+    $('scoreboard').hidden = true;
+  };
+  $('scoreboard').querySelector('.board-heading').append(dismiss);
+  const button = (key) => touch.element.querySelector('[data-action="' + key + '"]');
   function lock() {
     unlock();
-    if (touch) return;
+    if (touch.enabled) {
+      motion.authorize({ once: true }).catch(() => {});
+      return;
+    }
     try {
       $('world')
         .requestPointerLock()
         ?.catch(() => {
-          $('aim').hidden = false;
+          $('aim').hidden = !live();
         });
     } catch {
-      $('aim').hidden = false;
+      $('aim').hidden = !live();
     }
   }
+  function reset() {
+    lastState = null;
+    resetting = true;
+    desired = null;
+    drag = false;
+    touch.clear();
+    keys.clear();
+    motion.clear();
+    $('scoreboard').hidden = true;
+    resetting = false;
+  }
+  function pause(value) {
+    if (!active) return;
+    paused = value;
+    reset();
+    send();
+    $('pause-menu').hidden = !value;
+    $('aim').hidden = true;
+    touch.setActive(!value);
+    if (value) {
+      if (document.pointerLockElement) document.exitPointerLock();
+    } else lock();
+  }
+  $('aim').onclick = lock;
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (!$('scoreboard').hidden) {
+        $('scoreboard').querySelector('.score-table-wrap').scrollTop += e.deltaY;
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
   document.addEventListener('pointerlockchange', () => {
-    $('aim').hidden = touch || !!document.pointerLockElement;
-    if (!document.pointerLockElement) {
+    $('aim').hidden = !live() || touch.enabled || !!document.pointerLockElement;
+    if (!document.pointerLockElement && live()) {
       reset();
       send();
     }
   });
-  $('aim').onclick = lock;
-  document.addEventListener('keydown', (e) => {
-    if (
-      active &&
-      !e.repeat &&
-      !e.metaKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      /^(Key[WASDFECRG]|Digit[123]|Space|ControlLeft)$/.test(e.code)
-    ) {
-      e.preventDefault();
-      change(e.code, true);
-    }
-  });
-  document.addEventListener('keyup', (e) => change(e.code, false));
   window.addEventListener('blur', () => {
     reset();
     send();
   });
   window.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('mousedown', (e) => {
-    if (!active || touch || e.target.closest?.('button,select')) return;
-    if (!document.pointerLockElement) {
-      mouse = true;
+    if (
+      live() &&
+      !touch.enabled &&
+      !document.pointerLockElement &&
+      !e.target.closest?.('button,select,input,a')
+    ) {
+      drag = true;
       lock();
-      return;
     }
-    change(e.button === 2 ? 'secondary' : 'primary', true);
   });
-  window.addEventListener('mouseup', (e) => {
-    mouse = false;
-    if (!touch) change(e.button === 2 ? 'secondary' : 'primary', false);
+  window.addEventListener('mouseup', () => {
+    drag = false;
   });
   window.addEventListener('mousemove', (e) => {
-    if (active && !touch && (document.pointerLockElement || mouse))
-      turn(
-        e.movementX,
-        e.movementY,
-        mouseRadiansPerCount(
-          aim.sensitivity,
-          'yaw',
-          keys.has('secondary') && zoomed() ? 40 : 90,
-          aim.zoomSensitivity
-        )
-      );
+    if (!live() || touch.enabled || (!document.pointerLockElement && !drag)) return;
+    const scale = mouseRadiansPerCount(settings.sensitivity, 'yaw', fov(), settings.zoomSensitivity);
+    angles.yaw -= e.movementX * scale;
+    angles.pitch = Math.max(
+      -1.48,
+      Math.min(1.48, angles.pitch - e.movementY * scale * settings.pitchScale * (settings.invertY ? -1 : 1))
+    );
   });
-  const drag = (node, down, move, up) => {
-    let owner = null,
-      x,
-      y;
-    node.onpointerdown = (e) => {
-      if (owner !== null) return;
-      unlock();
-      e.preventDefault();
-      node.setPointerCapture(e.pointerId);
-      owner = e.pointerId;
-      x = e.clientX;
-      y = e.clientY;
-      down(e);
+  function packet() {
+    const down = (a) => live() && keys.down(a);
+    angles.yaw = Math.atan2(Math.sin(angles.yaw), Math.cos(angles.yaw));
+    const stick = live() ? touch.axes : { forward: 0, right: 0 };
+    return {
+      ...angles,
+      forward: stick.forward + down('forward') - down('back'),
+      right: stick.right + down('right') - down('left'),
+      fire: down('fire'),
+      alt: down('altFire'),
+      skill: !!skill && down('inspect'),
+      crouch: down('crouch'),
+      walk: down('walk'),
+      jump: down('jump'),
+      throw: down('utility') || down('drop'),
+      use: down('interact'),
+      reload: down('reload'),
+      slot: desired,
     };
-    node.onpointermove = (e) => {
-      if (e.pointerId !== owner) return;
-      move(e, e.clientX - x, e.clientY - y);
-      x = e.clientX;
-      y = e.clientY;
-    };
-    node.onlostpointercapture =
-      node.onpointercancel =
-      node.onpointerup =
-        (e) => {
-          if (e.pointerId === owner) {
-            owner = null;
-            up();
-          }
-        };
-  };
-  function move(e) {
-    const b = $('stick').getBoundingClientRect();
-    const x = e.clientX - b.left - b.width / 2,
-      y = e.clientY - b.top - b.height / 2,
-      scale = Math.max(b.width * 0.35, Math.hypot(x, y));
-    stick = { x: x / scale, y: -y / scale };
-    $('knob').style.transform =
-      'translate(' + stick.x * b.width * 0.35 + 'px,' + -stick.y * b.height * 0.35 + 'px)';
   }
-  const pan = (_, x, y) =>
-    turn(
-      x,
-      y,
-      (screen.sensitivity * (keys.has('secondary') && zoomed() ? 1.7 * screen.zoomSensitivity : 3)) /
-        Math.max(innerWidth, innerHeight)
-    );
-  drag(
-    $('look'),
-    () => {},
-    pan,
-    () => {}
-  );
-  drag($('stick'), move, move, () => {
-    stick = { x: 0, y: 0 };
-    $('knob').style.transform = '';
-    send();
-  });
-  const labels = {
-    fire: 'primary',
-    alt: 'secondary',
-    skill: 'KeyF',
-    jump: 'Space',
-    duck: 'KeyC',
-    frag: 'KeyG',
-    reload: 'KeyR',
-    use: 'KeyE',
-  };
-  for (const [id, key] of Object.entries(labels))
-    drag(
-      $(id),
-      () => change(key, true),
-      id === 'fire' || id === 'alt' ? pan : () => {},
-      () => change(key, false)
-    );
-  let cycle;
-  drag(
-    $('cycle'),
-    () => {
-      cycle = 'Digit' + (Number($('cycle').dataset.slot) + 1);
-      change(cycle, true);
-    },
-    () => {},
-    () => change(cycle, false)
-  );
+  let lastState;
+  function update({ kit, alive, warm, winner, action, near }) {
+    hasKit = !!kit;
+    skill = action;
+    if (kit) slot = kit.slot;
+    const weapon = kit?.slots[slot].id || 'knife';
+    const signature = [
+      weapon,
+      alive,
+      slot,
+      warm,
+      winner,
+      action,
+      !!near,
+      kit?.grenades,
+      touch.active,
+      touch.enabled,
+    ].join('|');
+    const lostSkillKey = skill && button('inspect').style.display === 'none';
+    if (lastState === signature && !lostSkillKey) return;
+    lastState = signature;
+    touch.update({
+      weapon,
+      alive,
+      slot: kit ? slot + 1 : 3,
+      slots: kit ? [1, 2, 3, 4] : [],
+      combat: alive && !warm && !winner,
+      moving: alive && !winner,
+      equipment: alive && hasKit,
+      spectator: !alive,
+      canCycle: false,
+    });
+    if (!touch.enabled || !touch.active) return;
+    const inspectButton = button('inspect');
+    // A player may hide inspect in the shared editor. Keep their saved layout
+    // intact, but make this reserved action reachable while a skill is available.
+    if (skill && inspectButton.style.display === 'none') {
+      inspectButton.style.removeProperty('display');
+      inspectButton.dataset.skillFallback = 'true';
+    } else if (!skill && inspectButton.dataset.skillFallback) {
+      delete inspectButton.dataset.skillFallback;
+      touch._applyCustomLayout?.();
+    }
+    inspectButton.toggleAttribute('data-skill', !!skill);
+    inspectButton.textContent = skill ? (skill === '开启护盾' ? '护盾' : '变身') : '检视';
+    button('inspect').setAttribute('aria-label', skill || '检视武器');
+    button('inspect').hidden = !(skill || hasKit);
+    button('utility').textContent = '雷 ×' + (kit?.grenades || 0);
+    button('utility').disabled ||= !kit?.grenades || warm;
+    button('interact').hidden = !near;
+    button('altFire').hidden = !['knife', 'awp'].includes(weapon);
+    button('reload').hidden = weapon === 'knife';
+    for (const b of touch.element.querySelectorAll('[data-slot]')) b.hidden = !hasKit;
+    if (!hasKit)
+      for (const b of touch.element.querySelectorAll('[data-action="fire"]')) b.textContent = '轻击';
+  }
   return {
     angles,
+    settings,
     packet,
     reset,
+    bind,
+    update,
+    motion(dt, alive) {
+      if (!touch.enabled) return;
+      const d = motion.update({
+        now: performance.now(),
+        dt,
+        enabled: alive && live(),
+        touch: true,
+        players: [],
+        self: { alive },
+        zoom: fov() < 90 ? 1 : 0,
+        fov: fov(),
+        ...angles,
+      });
+      Object.assign(angles, d);
+    },
     start() {
       reset();
       active = true;
+      paused = false;
+      touch.setActive(true);
       lock();
     },
     stop() {
-      reset();
       active = false;
+      paused = false;
+      reset();
+      touch.setActive(false);
+      $('pause-menu').hidden = true;
+      $('aim').hidden = true;
+      ui.close();
       if (document.pointerLockElement) document.exitPointerLock();
     },
   };

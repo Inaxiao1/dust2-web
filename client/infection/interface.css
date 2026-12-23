@@ -1,0 +1,381 @@
+/* Keep the shared match layout. Only role, round and training-room controls differ. */
+body.infection {
+  margin: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  background: #12191c;
+}
+#world,
+#pulse {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#pulse {
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse, transparent 38%, var(--tint) 138%);
+}
+.infection #menu {
+  background: linear-gradient(90deg, #0e1219ed, #141a23a1);
+  overflow: auto;
+  touch-action: pan-y;
+  padding: 16px;
+  align-items: safe center;
+}
+.infection #menu main {
+  width: min(100%, 500px);
+  max-height: none;
+  padding: clamp(16px, 3vw, 32px);
+  color: var(--ig-ink);
+  background: var(--ig-card);
+  border: 1px solid var(--ig-line);
+  box-shadow: 0 16px 45px #0007;
+}
+#menu h1 {
+  font-size: clamp(23px, 3.2vw, 34px);
+  margin: 10px 0;
+}
+#menu p,
+#menu #help,
+#menu #status {
+  color: var(--ig-ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#menu .row {
+  display: flex;
+  gap: 14px;
+  margin: 16px 0;
+}
+#menu label {
+  flex: 1;
+  color: var(--ig-ink-2);
+  font-size: 13px;
+}
+#menu select,
+#menu #setup,
+#aim {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--ig-line);
+  background: var(--ig-btn);
+  color: var(--ig-ink);
+  margin-top: 6px;
+  padding: 10px;
+  cursor: pointer;
+}
+#menu #setup,
+#menu #play {
+  min-height: 40px;
+  margin: 5px 0;
+  width: 100%;
+}
+#menu #return {
+  color: var(--ig-gold-soft);
+  display: inline-block;
+  margin: 10px 0;
+  text-decoration: none;
+}
+#menu #help {
+  font-size: 11px;
+  color: var(--ig-ink-2);
+  margin-top: 10px;
+}
+#aim {
+  position: fixed;
+  top: 45%;
+  right: 2vw;
+  z-index: 4;
+  font-size: 13px;
+  width: auto;
+}
+#hud .hud-armor,
+#hud #money,
+#hud #armor,
+#hud .team-rosters,
+#hud .hint-bar,
+#hud #round-state,
+#hud.melee-only #active-weapon-icon,
+#hud .utility-belt,
+#pause-menu .settings label:not(:has(#volume)),
+#pause-menu .pause-texture-status,
+#pause-menu .utility-row button:not(#game-settings),
+#pause-invite,
+#settings-menu [data-tab='video'],
+#settings-menu .mouse-status-pills,
+#touch-controls [data-action='chatTeam'],
+#touch-controls [data-action='buy'],
+#touch-controls [data-action='bomb'],
+#touch-controls [data-action='drop'],
+#touch-controls [data-touch-command='room'] {
+  display: none !important;
+}
+#phase,
+#identity {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #10151de6;
+  padding: 4px 10px;
+  white-space: nowrap;
+  color: var(--ig-gold-soft);
+  font-size: 13px;
+  font-weight: 700;
+}
+#phase {
+  top: 78px;
+}
+#identity {
+  bottom: 87px;
+}
+#round-time.danger {
+  color: #ff8876;
+}
+#hud #radar {
+  border-radius: 50%;
+}
+#hud .radar-block {
+  pointer-events: none;
+}
+#hud #invite-button {
+  pointer-events: auto;
+}
+#hud #center-message {
+  pointer-events: none;
+}
+#hud #center-message span:empty {
+  display: none;
+}
+#hud #interact-prompt {
+  pointer-events: none;
+}
+#hud #score-ct,
+#hud #score-t {
+  font-variant-numeric: tabular-nums;
+}
+#scoreboard {
+  pointer-events: none;
+  z-index: 40;
+}
+#scoreboard .score-table-wrap {
+  overflow: auto;
+}
+#pause-menu {
+  z-index: 41;
+}
+#settings-menu {
+  z-index: 50;
+}
+#touch-controls [hidden],
+body.infection [hidden],
+body.infection #menu[hidden],
+body.infection #aim[hidden] {
+  display: none !important;
+}
+@media (max-height: 540px), (max-width: 900px) {
+  #phase,
+  #identity {
+    font-size: 10px;
+    padding: 3px 6px;
+  }
+  #phase {
+    top: 53px;
+  }
+  #identity {
+    bottom: 48px;
+  }
+  .infection #menu main {
+    padding: 14px;
+  }
+  #menu .row {
+    margin: 8px 0;
+  }
+  #menu h1 {
+    margin: 3px 0;
+  }
+  #menu p {
+    margin: 4px 0;
+    font-size: 12px;
+  }
+  #menu #help {
+    display: none;
+  }
+}
+.infection #scoreboard .scoreboard-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 92dvh;
+  overflow: hidden;
+  padding: clamp(8px, 2vh, 20px);
+}
+.infection #scoreboard .score-table-wrap {
+  min-height: 0;
+  max-height: unset;
+  overflow-y: auto;
+  pointer-events: auto;
+  touch-action: pan-y;
+}
+.infection #scoreboard td,
+.infection #scoreboard th {
+  padding-block: clamp(2px, 0.55vh, 6px);
+  font-size: clamp(10px, 1.6vh, 14px);
+}
+.infection #scoreboard .board-heading {
+  padding: 0 0 6px;
+  margin-bottom: 4px;
+}
+.infection #scoreboard .board-heading h2 {
+  font-size: 18px;
+}
+.infection #scoreboard #board-match-state {
+  margin-block: 4px;
+}
+.infection #scoreboard td .cs2-icon {
+  height: 16px;
+  width: 16px;
+}
+.infection #scoreboard .board-footer {
+  margin-top: 4px;
+}
+.infection #hud.melee-only .ammo-stat,
+.infection #hud.melee-only .hud-loadout,
+.infection #hud.melee-only .cs2-vitals-emblem,
+.infection #hud.melee-only .bottom-center {
+  display: none !important;
+}
+.infection #hud .ct-score small,
+.infection #hud .t-score small {
+  display: inline;
+  font-size: 11px;
+  position: absolute;
+  white-space: nowrap;
+  padding: 3px 5px;
+  background: #0e131ac9;
+  line-height: 14px;
+}
+.infection #hud .ct-score small {
+  right: 100%;
+  color: #b7ddf3;
+}
+.infection #hud .t-score small {
+  left: 100%;
+  color: #f4d583;
+}
+.infection #hud .top-score {
+  overflow: visible;
+}
+.infection #hud #toast {
+  top: calc(110px + env(safe-area-inset-top)) !important;
+}
+.infection #hud #center-message b {
+  font-size: clamp(16px, 3.6vh, 26px);
+}
+.infection.touch-device #phase {
+  top: calc(34px + var(--safe-top, 0px));
+}
+.infection.touch-device #hud #toast {
+  top: calc(60px + var(--safe-top, 0px)) !important;
+}
+.infection.touch-device #hud #center-message {
+  top: 29%;
+}
+.infection.touch-device #identity {
+  bottom: calc(var(--safe-bottom, 0px) + 46px);
+}
+.infection.touch-device #touch-controls .touch-portrait-note {
+  display: none;
+}
+.infection.touch-device #touch-controls [data-skill-fallback] {
+  border-color: var(--ig-gold);
+  color: var(--ig-gold-soft);
+}
+@media (orientation: portrait) {
+  .infection.touch-device #identity {
+    bottom: calc(var(--safe-bottom, 0px) + 12px);
+  }
+  .infection.touch-device #phase {
+    top: calc(33px + var(--safe-top, 0px));
+    font-size: 9px;
+  }
+  .infection.touch-device #hud #toast {
+    top: calc(106px + var(--safe-top, 0px)) !important;
+  }
+  .infection.touch-device #touch-controls .touch-toolbar {
+    top: calc(var(--touch-top) + 57px);
+  }
+}
+@media (max-width: 375px) {
+  .infection #hud .ct-score small,
+  .infection #hud .t-score small {
+    display: none;
+  }
+}
+@media (max-height: 450px) {
+  .infection #scoreboard .board-footer,
+  .infection #scoreboard #board-match-state {
+    display: none;
+  }
+  .infection #scoreboard td,
+  .infection #scoreboard th {
+    padding-block: 2px !important;
+  }
+}
+
+.infection #settings-menu [data-nav-group='av'],
+.infection #settings-menu .controls-guard-note {
+  display: none !important;
+}
+.infection #scoreboard .score-table-wrap {
+  overscroll-behavior: contain;
+}
+.infection #touch-controls [data-action='inspect'][data-skill] {
+  background: #e0b359 !important;
+  color: #171a21 !important;
+  border-color: #ffdb89 !important;
+}
+.infection #hud #identity {
+  pointer-events: none;
+}
+.infection #hud #center-message {
+  max-width: 94vw;
+}
+.infection #hud #center-message b {
+  white-space: nowrap;
+}
+.infection #hud .kill-entry span:nth-child(2) {
+  color: var(--ig-gold-soft);
+}
+.infection.touch-device #scoreboard .board-footer {
+  display: none;
+}
+body.infection #touch-controls [data-layout-id][hidden] {
+  display: none !important;
+}
+@media (orientation: portrait) and (max-width: 460px) {
+  .infection #scoreboard .scoreboard-card {
+    width: 98vw !important;
+    padding: 6px;
+  }
+  .infection #scoreboard td,
+  .infection #scoreboard th {
+    padding-inline: 3px !important;
+  }
+  .infection #scoreboard .board-heading h2 {
+    font-size: 14px;
+  }
+}
+
+#dismiss-board {
+  display: none;
+}
+.touch-device #dismiss-board {
+  display: block;
+  pointer-events: auto;
+  padding: 6px 12px;
+  color: var(--ig-ink);
+  background: var(--ig-btn);
+  border: 1px solid var(--ig-line);
+}

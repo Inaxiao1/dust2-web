@@ -30,7 +30,7 @@ const clockText = seconds => {
 };
 
 export class HUD {
-  constructor() {
+  constructor({loadRadar=true}={}) {
     this.elements = Object.fromEntries([
       'score-ct', 'score-t', 'mode-label', 'round-time', 'round-state', 'location',
       'network-status', 'room-label', 'kill-feed', 'toast', 'hitmarker', 'damage-vignette',
@@ -72,7 +72,7 @@ export class HUD {
     };
     // Keep nested deployments such as /dust2/ on their own asset path.
     const radarPath = String(MAP.overview?.image || 'assets/valve-dust2/de_dust2_radar_psd.png').replace(/^\/+/, '');
-    this.radarImage.src = imageAssetURL(new URL(radarPath, document.baseURI).href);
+    if(loadRadar)this.radarImage.src = imageAssetURL(new URL(radarPath, document.baseURI).href);
   }
 
   text(id, value) {
@@ -117,50 +117,7 @@ export class HUD {
     this.text('network-status', `${Math.round(clamp(ping, 0, 9999))} ms${linkTag} · ${Math.round(clamp(fps, 0, 999))} FPS`);
     const network = this.elements['network-status'];
     if (network) network.style.color = time - this.receivedAt > 2500 ? '#f09b83' : '';
-    this.text('health', Math.ceil(clamp(self.health, 0, 999)));
-    if(hud){
-      const healthRatio=String(clamp(self.health,0,100)/100);
-      const ammoRatio=String(weapon.magazine?clamp(number(self.ammo)/weapon.magazine,0,1):0);
-      const lowHealth=String(self.alive&&number(self.health)<=25);
-      const phase=snapshot.round?.phase||'waiting';
-      const bombPlanted=String(snapshot.bomb?.state==='planted');
-      const ammoVisible=String(weapon.slot<3);
-      if(this._hudHealthRatio!==healthRatio){this._hudHealthRatio=healthRatio;hud.style.setProperty('--health-ratio',healthRatio);}
-      if(this._hudAmmoRatio!==ammoRatio){this._hudAmmoRatio=ammoRatio;hud.style.setProperty('--ammo-ratio',ammoRatio);}
-      if(hud.dataset.lowHealth!==lowHealth)hud.dataset.lowHealth=lowHealth;
-      if(hud.dataset.phase!==phase)hud.dataset.phase=phase;
-      if(hud.dataset.bombPlanted!==bombPlanted)hud.dataset.bombPlanted=bombPlanted;
-      if(hud.dataset.ammoVisible!==ammoVisible)hud.dataset.ammoVisible=ammoVisible;
-    }
-    this.text('armor', `护甲 ${Math.round(clamp(self.armor, 0, 999))}${self.helmet?' · 头盔':''}${self.defuseKit?' · 拆弹器':''}`);
-    this.armorValue.textContent=String(Math.round(clamp(self.armor,0,999)));this.armorDisplay.setAttribute('aria-label',this.elements.armor?.textContent||'');
-    if(this.armorHelmet!==!!self.helmet){this.armorHelmet=!!self.helmet;this.armorIcon.src=uiIconUrl(self.helmet?'hudHelmet':'hudArmor');}
-    this.kitIcon.hidden=!self.defuseKit;
-    this.text('money', `$ ${Math.max(0, Math.round(number(self.money))).toLocaleString('en-US')}`);
-    const fallbackSkinId = (self.weapon === 'knife' ? equippedSkins?.knife : equippedSkins?.[self.weapon]) || STARTER_SKINS[self.weapon];
-    const heldSkin = getSkin(self.skinId || fallbackSkinId);
-    const knifeName = self.weapon === 'knife' ? knifeDisplayName(heldSkin?.id, self.team) : weapon.name;
-    this.text('weapon-name', weapon.burstSize ? knifeName + (self.burstMode ? ' · 三连发' : ' · 半自动') : knifeName);
-    this.text('slot3', self.weapon === 'knife' ? '3 ' + knifeName : '3 近战武器');
-    this.text('weapon-skin', heldSkin?.name || (weapon.slot >= 4 ? '原厂装备' : '原厂涂装'));
-    const activeIconId = weaponIconId(self.weapon, heldSkin?.id, self.team);
-    const silhouette = document.getElementById('active-weapon-icon');
-    if (silhouette && this.iconWeapon !== `${self.weapon}:${activeIconId}`) {
-      this.iconWeapon = `${self.weapon}:${activeIconId}`;
-      silhouette.replaceChildren(uiIcon(activeIconId, knifeName));
-    }
-    this.text('ammo', [3,5].includes(weapon.slot) ? '—' : Math.max(0, Math.floor(number(self.ammo))));
-    this.text('reserve', [3,5].includes(weapon.slot) ? '—' : self.reserveAmmoAsClips ? `${Math.max(0,Math.floor(number(self.reserveClips)))} 匣` : Math.max(0, Math.floor(number(self.reserve))));
-    if(this.elements.slot5)this.elements.slot5.hidden=!self.hasBomb;
-    for (let slot = 1; slot <= 5; slot++) {
-      this.elements[`slot${slot}`]?.classList.toggle('selected', number(self.slot, weapon.slot) === slot);
-    }
-    const utilityKey=JSON.stringify([self.utilityCounts,self.weapon]);if(this.utilityKey!==utilityKey){this.utilityKey=utilityKey;this.utilityBelt.replaceChildren(...UTILITY_IDS.filter(id=>(self.utilityCounts?.[id]||0)>0).map(id=>{const el=document.createElement('span');el.className=self.weapon===id?'selected':'';el.append(uiIcon(id,EQUIPMENT[id].name),document.createTextNode(String(self.utilityCounts[id])));return el;}));}
-    const reload = Math.max(0, number(self.reloadRemaining) - elapsed);
-    const protection = Math.max(0, number(self.spawnProtectionRemaining) - elapsed);
-    this.text('reload-label', reload > 0 ? `正在换弹 ${reload.toFixed(1)} s` :
-      protection > 0 && self.alive ? `重生保护 ${protection.toFixed(1)} s` :
-        self.hasBomb ? '携带 C4 · 前往 A / B 包点' : weapon.slot === 4 ? '左键投掷 · 4 切换投掷物' : [3,5].includes(weapon.slot) ? '左键轻击 · 右键重击 · B 购买' : 'R 换弹 · B 购买');
+    this.updateVitals(self,{equippedSkins,elapsed,round,bomb,weapon,hud});
 
     const closest = (MAP.labels || []).reduce((best, label) => {
       const gap = distanceXZ(self, label);
@@ -210,6 +167,54 @@ export class HUD {
     this.pruneFeed(time);
   }
 
+  updateVitals(self,{labels={},equippedSkins=null,elapsed=0,round={},bomb={},weapon=getWeapon(self.weapon),hud=document.getElementById('hud')}={}) {
+    this.text('health', Math.ceil(clamp(self.health, 0, self.maxHealth||999)));
+    if(hud){
+      const healthRatio=String(clamp(self.health,0,self.maxHealth||100)/(self.maxHealth||100));
+      const ammoRatio=String(weapon.magazine?clamp(number(self.ammo)/weapon.magazine,0,1):0);
+      const lowHealth=String(self.alive&&number(self.health)<=(self.maxHealth||100)*.25);
+      const phase=round.phase||'waiting';
+      const bombPlanted=String(bomb.state==='planted');
+      const ammoVisible=String(weapon.slot<3);
+      if(this._hudHealthRatio!==healthRatio){this._hudHealthRatio=healthRatio;hud.style.setProperty('--health-ratio',healthRatio);}
+      if(this._hudAmmoRatio!==ammoRatio){this._hudAmmoRatio=ammoRatio;hud.style.setProperty('--ammo-ratio',ammoRatio);}
+      if(hud.dataset.lowHealth!==lowHealth)hud.dataset.lowHealth=lowHealth;
+      if(hud.dataset.phase!==phase)hud.dataset.phase=phase;
+      if(hud.dataset.bombPlanted!==bombPlanted)hud.dataset.bombPlanted=bombPlanted;
+      if(hud.dataset.ammoVisible!==ammoVisible)hud.dataset.ammoVisible=ammoVisible;
+    }
+    this.text('armor', `护甲 ${Math.round(clamp(self.armor, 0, 999))}${self.helmet?' · 头盔':''}${self.defuseKit?' · 拆弹器':''}`);
+    this.armorValue.textContent=String(Math.round(clamp(self.armor,0,999)));this.armorDisplay.setAttribute('aria-label',this.elements.armor?.textContent||'');
+    if(this.armorHelmet!==!!self.helmet){this.armorHelmet=!!self.helmet;this.armorIcon.src=uiIconUrl(self.helmet?'hudHelmet':'hudArmor');}
+    this.kitIcon.hidden=!self.defuseKit;
+    this.text('money', `$ ${Math.max(0, Math.round(number(self.money))).toLocaleString('en-US')}`);
+    const fallbackSkinId = (self.weapon === 'knife' ? equippedSkins?.knife : equippedSkins?.[self.weapon]) || STARTER_SKINS[self.weapon];
+    const heldSkin = getSkin(self.skinId || fallbackSkinId);
+    const knifeName = self.weapon === 'knife' ? knifeDisplayName(heldSkin?.id, self.team) : weapon.name;
+    this.text('weapon-name', labels.weapon ?? (weapon.burstSize ? knifeName + (self.burstMode ? ' · 三连发' : ' · 半自动') : knifeName));
+    this.text('slot3', self.weapon === 'knife' ? '3 ' + knifeName : '3 近战武器');
+    this.text('weapon-skin', labels.skin ?? (heldSkin?.name || (weapon.slot >= 4 ? '原厂装备' : '原厂涂装')));
+    const activeIconId = weaponIconId(self.weapon, heldSkin?.id, self.team);
+    const silhouette = document.getElementById('active-weapon-icon');
+    if (silhouette && this.iconWeapon !== `${self.weapon}:${activeIconId}`) {
+      this.iconWeapon = `${self.weapon}:${activeIconId}`;
+      silhouette.replaceChildren(uiIcon(activeIconId, knifeName));
+    }
+    this.text('ammo', [3,5].includes(weapon.slot) ? '—' : Math.max(0, Math.floor(number(self.ammo))));
+    this.text('reserve', [3,5].includes(weapon.slot) ? '—' : self.reserveAmmoAsClips ? `${Math.max(0,Math.floor(number(self.reserveClips)))} 匣` : Math.max(0, Math.floor(number(self.reserve))));
+    if(this.elements.slot5)this.elements.slot5.hidden=!self.hasBomb;
+    for (let slot = 1; slot <= 5; slot++) {
+      this.elements[`slot${slot}`]?.classList.toggle('selected', number(self.slot, weapon.slot) === slot);
+    }
+    const utilityKey=JSON.stringify([self.utilityCounts,self.weapon]);if(this.utilityKey!==utilityKey){this.utilityKey=utilityKey;this.utilityBelt.replaceChildren(...UTILITY_IDS.filter(id=>(self.utilityCounts?.[id]||0)>0).map(id=>{const el=document.createElement('span');el.className=self.weapon===id?'selected':'';el.append(uiIcon(id,EQUIPMENT[id].name),document.createTextNode(String(self.utilityCounts[id])));return el;}));}
+    const reload = Math.max(0, number(self.reloadRemaining) - elapsed);
+    const protection = Math.max(0, number(self.spawnProtectionRemaining) - elapsed);
+    this.text('reload-label', reload > 0 ? `正在换弹 ${reload.toFixed(1)} s` :
+      labels.hint ?? (protection > 0 && self.alive ? `重生保护 ${protection.toFixed(1)} s` :
+        self.hasBomb ? '携带 C4 · 前往 A / B 包点' : weapon.slot === 4 ? '左键投掷 · 4 切换投掷物' : [3,5].includes(weapon.slot) ? '左键轻击 · 右键重击 · B 购买' : 'R 换弹 · B 购买'));
+
+  }
+
   updateInteraction(snapshot, self) {
     const prompt = this.elements['interact-prompt'];
     if (!prompt) return;
@@ -235,7 +240,7 @@ export class HUD {
     if (this.interactTrack) this.interactTrack.hidden = !showTrack;
   }
 
-  updateScoreboard(snapshot, self, roomLeft = null) {
+  updateScoreboard(snapshot, self, roomLeft = null, presentation = null) {
     const body = this.elements['score-body'];
     if (!body) return;
     const match = snapshot.match || {};
@@ -243,30 +248,30 @@ export class HUD {
     const wt = number(match.winTarget, dm ? 100 : 13);
     const regTarget = number(match.regulationWinTarget, wt);
     const remText = roomLeft !== null && match.status !== 'ended' ? ` · 房间剩余 ${clockText(roomLeft)}` : '';
-    this.text('board-match-state', match.status === 'ended'
+    this.text('board-match-state', presentation?.description || (match.status === 'ended'
       ? '比赛结束'
       : dm
         ? `团队死斗 · 目标 ${wt} 次击杀${remText}`
         : match.period === 'overtime'
           ? `加时赛 ${number(match.overtimeNumber, 1)} · 当前目标 ${wt} 回合${remText}`
-          : `竞技爆破 · 率先 ${regTarget} 回合 · ${number(match.roundsPlayed)} 回合已结束${remText}`);
+          : `竞技爆破 · 率先 ${regTarget} 回合 · ${number(match.roundsPlayed)} 回合已结束${remText}`));
     const players = [...(snapshot.players || [])].sort((a, b) =>
       Number(b.team === self.team) - Number(a.team === self.team) || String(a.team).localeCompare(String(b.team)) || number(b.kills) - number(a.kills) || number(a.deaths) - number(b.deaths));
-    const key = JSON.stringify([self.id,snapshot.scores,snapshot.match, ...players.map(p => [p.id, p.name, p.team, p.bot, p.alive, p.kills, p.deaths, p.assists, p.headshots, p.money,p.botBuy])]);
+    const key = JSON.stringify([self.id,snapshot.scores,snapshot.match,presentation?.key, ...players.map(p => [p.id, p.name, p.team, p.bot, p.alive, p.kills, p.deaths, p.assists, p.headshots, p.money,p.botBuy])]);
     if (key === this.boardKey) return;
     this.boardKey = key;
     const fragment = document.createDocumentFragment();
     let currentTeam;
     for (const player of players) {
-      if(player.team!==currentTeam){currentTeam=player.team;const row=document.createElement('tr');row.className='board-team';row.dataset.team=currentTeam;const cell=document.createElement('td');cell.colSpan=6;const title=document.createElement('b');title.textContent=currentTeam==='CT'?'反恐精英':'恐怖分子';const count=document.createElement('span');count.textContent=`${players.filter(p=>p.team===currentTeam&&p.alive).length} 人存活${snapshot.mode==='defuse'&&currentTeam===self.team&&player.botBuy?' · 人机 '+player.botBuy:''}`;const score=document.createElement('strong');score.textContent=String(number(snapshot.scores?.[currentTeam]));cell.append(uiIcon(currentTeam),title,count,score);row.append(cell);fragment.append(row);}
+      if(player.team!==currentTeam){currentTeam=player.team;const row=document.createElement('tr');row.className='board-team';row.dataset.team=currentTeam;const cell=document.createElement('td');cell.colSpan=6;const title=document.createElement('b');title.textContent=presentation?.teams[currentTeam]||(currentTeam==='CT'?'反恐精英':'恐怖分子');const count=document.createElement('span');count.textContent=`${players.filter(p=>p.team===currentTeam&&p.alive).length} 人存活${snapshot.mode==='defuse'&&currentTeam===self.team&&player.botBuy?' · 人机 '+player.botBuy:''}`;const score=document.createElement('strong');score.textContent=String(number(snapshot.scores?.[currentTeam]));cell.append(uiIcon(currentTeam),title,count,score);row.append(cell);fragment.append(row);}
       const row = document.createElement('tr');
       if (player.id === self.id) row.classList.add('own');
       row.style.color = TEAM_COLORS[player.team] || '#ddd';
       row.classList.toggle('dead',!player.alive);
       const values = [
         `${player.bot ? 'BOT ' : ''}${player.name || '玩家'}${player.id === self.id ? ' · 你' : ''}`,
-        number(player.kills), number(player.deaths), number(player.assists),number(player.headshots),
-        `$${Math.max(0,number(player.money)).toLocaleString('en-US')}`,
+        ...(presentation?presentation.cells(player):[number(player.kills), number(player.deaths), number(player.assists),number(player.headshots),
+        `$${Math.max(0,number(player.money)).toLocaleString('en-US')}`]),
       ];
       for (const [i,value] of values.entries()) { const cell = document.createElement('td');if(i===0){cell.append(uiIcon(player.alive?player.team:'death'));const name=document.createElement('span');name.textContent=String(value);cell.append(name);}else cell.textContent = String(value); row.appendChild(cell); }
       fragment.appendChild(row);
@@ -335,10 +340,7 @@ export class HUD {
       for(const [flag,icon,title]of [['headshot','headshot','爆头'],['penetrated','wallbang','穿透击杀'],['throughSmoke','smoke','穿烟击杀'],['noScope','noscope','未开镜击杀'],['attackerInAir','airborne','空中击杀']])if(event[flag])node.append(uiIcon(icon,title,'kill-detail-icon'));
       node.append(victimLabel);
       const lifetime=ownAssist||event.killerId===myId||event.victimId===myId?7500:5000;
-      const entry = { node, expiresAt: now() + lifetime };
-      entry.timer = setTimeout(() => { node.remove(); this.feed = this.feed.filter(item => item !== entry); }, lifetime);
-      this.feed.push(entry); this.elements['kill-feed']?.appendChild(node);
-      while (this.feed.length > 5) { const old = this.feed.shift(); clearTimeout(old.timer); old.node.remove(); }
+      this.appendFeed(node,lifetime);
       this.revealed.delete(event.victimId);
     } else if (event.type === 'round_start') {
       this.combo = 0;
@@ -352,6 +354,13 @@ export class HUD {
     } else if (event.type === 'buy' && event.playerId === myId) {
       this.toast(event.weapon === 'armor' ? '护甲已补充' : `已装备 ${(EQUIPMENT[event.weapon]||getWeapon(event.weapon)).name}`);
     }
+  }
+
+  appendFeed(node,lifetime=5000) {
+      const entry = { node, expiresAt: now() + lifetime };
+      entry.timer = setTimeout(() => { node.remove(); this.feed = this.feed.filter(item => item !== entry); }, lifetime);
+      this.feed.push(entry); this.elements['kill-feed']?.appendChild(node);
+      while (this.feed.length > 5) { const old = this.feed.shift(); clearTimeout(old.timer); old.node.remove(); }
   }
 
   pruneFeed(time) {

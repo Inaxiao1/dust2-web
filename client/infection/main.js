@@ -1,3 +1,12 @@
+import '../mobile-layout.css';
+import { HUD } from '../hud.js';
+import { renderMatchRadar } from '../match-radar.js';
+import { hydrateHomeImages } from '../image-asset-url.js';
+import '../style.css';
+import '../controls.css';
+import '../interface.css';
+import '../mw-design-system.css';
+import '../cs2-hud.css';
 import { ShotPrediction, shotKick, decayKick } from '../shot-prediction.js';
 import { aimPitch, eyePosition, accuracyForShot } from '../../shared/aim.js';
 import { getWeapon } from '../../shared/weapons.js';
@@ -11,13 +20,16 @@ import { applyDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { arsenals, protocol, infectionRules, supplies } from '../../shared/infection.js';
 import { actors, arena, prepareAssets } from './visuals.js';
 import { controls } from './input.js';
+import '../ingame-mw.css';
+import './interface.css';
 
 const $ = (id) => document.getElementById(id);
-const touch = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
+let touch = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
 const text = (id, value) => {
   if ($(id).textContent !== String(value)) $(id).textContent = value;
 };
-let config,
+let radar,
+  config,
   world,
   camera,
   renderer,
@@ -40,17 +52,30 @@ let seq = 0,
   connected = false;
 const audio = feedback();
 const { tone, unlock } = audio;
-const crosshair = new Crosshair($('cross'), {
+const crosshair = new Crosshair($('crosshair'), {
   settings: preferences.readJSON('dust2.cs-settings.v1').crosshair,
   getViewport: () => ({ width: innerWidth, height: innerHeight }),
 });
-const feeds = [];
-const fx = { hit: 0, damage: 0, notice: 0 };
+hydrateHomeImages();
+const display = new HUD({ loadRadar: false });
 const time = () => performance.now() / 1000;
-function notice(msg, seconds = 2) {
-  text('toast', msg);
-  fx.notice = time() + seconds;
-}
+const notice = (message) => display.toast(message);
+const banner = (msg) => {
+  display.messageTitle.textContent = msg;
+  $('center-message').hidden = !msg;
+};
+document.querySelector('.ct-score small').textContent = '人类';
+document.querySelector('.t-score small').textContent = '感染';
+document.querySelector('#scoreboard h2').textContent = '生化对抗';
+document
+  .querySelectorAll('#scoreboard th')
+  .forEach((el, i) => (el.textContent = ['玩家', '身份', '等级', '生命', '状态', '得分'][i]));
+const phase = document.createElement('div');
+phase.id = 'phase';
+const identity = document.createElement('div');
+identity.id = 'identity';
+$('hud').append(phase, identity);
+const teamOf = (p) => (config.catalog[p.role].team === 'human' ? 'CT' : 'T');
 const prediction = new ShotPrediction();
 const scope = new ScopeOverlay($('scope'));
 let recoil = 0,
@@ -103,7 +128,17 @@ function send() {
   audio.play(w.id, 0.52);
   applyKick(w);
 }
-const input = controls(touch, send, unlock, zoomed);
+const input = controls({
+  send,
+  unlock,
+  zoomed,
+  crosshair,
+  onMode: (enabled) => {
+    touch = enabled;
+  },
+  inspect: () => models?.inspect(),
+  leave: () => stop('已退出本局'),
+});
 setInterval(send, 1000 / 30);
 function resize() {
   camera.aspect = innerWidth / innerHeight;
@@ -136,11 +171,11 @@ function event(e) {
   if (waiting && e.kind !== 'blast') return;
   if (e.kind === 'hit') {
     if (e.by === id) {
-      fx.hit = time() + 0.14;
+      display.hit(e.head, e.damage);
       tone(940, 0.055);
     }
     if (e.id === id) {
-      fx.damage = time() + 0.18;
+      display.damage();
       tone(97, 0.14);
     }
   }
@@ -182,51 +217,40 @@ function event(e) {
     tone(710, 0.55);
   }
   if (labels[e.kind]) {
-    feeds.unshift({
-      until: time() + 3.8,
-      msg: (e.by ? '#' + e.by + '  ' : '') + labels[e.kind] + '  #' + e.id,
-    });
-    feeds.length = Math.min(4, feeds.length);
+    const row = document.createElement('div');
+    row.className = 'kill-entry' + (e.by === id ? ' own killer' : e.id === id ? ' victim' : '');
+    for (const part of [e.by && '#' + e.by, labels[e.kind], '#' + e.id]) {
+      if (!part) continue;
+      const label = document.createElement('span');
+      label.textContent = part;
+      row.append(label);
+    }
+    display.appendFeed(row, 3800);
     if (e.id === id) {
       notice(e.item ? '获得 ' + itemName(e.item) : labels[e.kind]);
       tone(e.kind === 'infect' ? 124 : 600, 0.36, 0.12);
-      if (e.kind === 'infect') fx.damage = time() + 0.45;
+      if (e.kind === 'infect') display.damage();
     }
   }
 }
-function radar() {
-  const c = $('radar').getContext('2d');
-  c.clearRect(0, 0, 240, 240);
-  c.strokeStyle = '#9dc2c64a';
-  c.lineWidth = 2;
-  for (const r of [39, 79, 116]) {
-    c.beginPath();
-    c.arc(120, 120, r, 0, Math.PI * 2);
-    c.stroke();
-  }
-  c.save();
-  c.translate(120, 120);
-  c.rotate(-input.angles.yaw);
-  function dot(p, color, r) {
-    const dx = p.x - me.x,
-      dz = p.z - me.z,
-      f = Math.min(3, 108 / Math.max(0.01, Math.hypot(dx, dz)));
-    c.fillStyle = color;
-    c.beginPath();
-    c.arc(dx * f, dz * f, r, 0, Math.PI * 2);
-    c.fill();
-  }
-  for (const p of state.players)
-    if (p.status === 'alive' && p.id !== id && config.catalog[p.role].team === config.catalog[me.role].team)
-      dot(p, '#8df1dd', 5);
-  for (const box of state.drops) dot(box, '#ffc75e', 9);
-  c.restore();
-  c.fillStyle = '#fff';
-  c.beginPath();
-  c.moveTo(120, 106);
-  c.lineTo(110, 130);
-  c.lineTo(130, 130);
-  c.fill();
+function radarLayer({ step, left, top, rows }) {
+  // Render once. The common radar projects the bitmap, markers and view angle.
+  const image = document.createElement('canvas');
+  const side = Math.max(rows.length, rows[0].length);
+  image.width = image.height = side * 4;
+  const ctx = image.getContext('2d');
+  rows.forEach((row, y) =>
+    [...row].forEach((height, x) => {
+      if (height === '0') return;
+      const v = 32 + Number(height) * 9;
+      ctx.fillStyle = 'rgb(' + v + ',' + (v + 5) + ',' + (v + 7) + ')';
+      ctx.fillRect(x * 4, y * 4, 4, 4);
+    })
+  );
+  return {
+    image,
+    map: { metersPerSourceUnit: 1, overview: { size: side, scale: step, pos_x: left, pos_y: -top } },
+  };
 }
 function hud(wins) {
   const spec = config.catalog[me.role],
@@ -237,75 +261,113 @@ function hud(wins) {
     state.players.filter((p) => config.catalog[p.role].team === team && p.status !== 'out').length;
   const warm = state.phase === 'warmup',
     final = state.phase === 'finale';
-  text('blue', '人类 ' + count('human'));
-  text('red', '感染 ' + count('infected'));
-  text(
-    'clock',
-    String(Math.floor(state.remaining / 60)).padStart(2, '0') +
-      ':' +
-      String(state.remaining % 60).padStart(2, '0')
-  );
-  text(
-    'phase',
+  const scores = { CT: count('human'), T: count('infected') };
+  text('score-ct', scores.CT);
+  text('score-t', scores.T);
+  text('mode-label', '生化对抗');
+  text('room-label', room);
+  text('location', config.map.name);
+  text('network-status', '第 ' + state.round + ' 局');
+  text('round-time', Math.floor(state.remaining / 60) + ':' + String(state.remaining % 60).padStart(2, '0'));
+  const phaseText =
     '第 ' +
-      state.round +
-      ' 局　' +
-      (warm
-        ? '准备阶段'
-        : final
-          ? '最后防线'
-          : '士气 +' + Math.round(state.morale * infectionRules.moraleStep * 100) + '%') +
-      '　' +
-      wins.survivors +
-      ' : ' +
-      wins.infected
-  );
+    state.round +
+    ' 局　' +
+    (warm
+      ? '准备阶段'
+      : final
+        ? '最后防线'
+        : '士气 +' + Math.round(state.morale * infectionRules.moraleStep * 100) + '%') +
+    '　' +
+    wins.survivors +
+    ' : ' +
+    wins.infected;
+  text('phase', phaseText);
   text('identity', waiting ? '观战席' : spec.name + '　Lv.' + me.level + '　' + me.score + ' 分');
-  text('hp', waiting ? '下局入场' : me.hp + ' / ' + me.maxHp);
-  $('weapon').hidden = waiting;
-  $('bar').hidden = waiting;
+  const viewer = {
+    ...me,
+    team: teamOf(me),
+    health: me.hp,
+    maxHealth: me.maxHp,
+    alive: !waiting && me.status === 'alive',
+    inventory: kit?.slots.map((s) => s.id) || [],
+    weapon: slot?.id || 'knife',
+    slot: kit ? kit.slot + 1 : 3,
+    ammo: slot?.ammo,
+    reserve: slot?.reserve,
+    utilityCounts: { hegrenade: kit?.grenades || 0 },
+    reloadRemaining: Math.max(0, (kit?.reload || 0) - now),
+  };
+  $('hud').dataset.team = viewer.team;
+  $('hud').classList.toggle('is-dead', !viewer.alive);
+  $('hud').classList.toggle('melee-only', !kit);
+  const cooldown = me.shield ? '护盾生效' : meData?.cooldown ? '冷却 ' + meData.cooldown + ' 秒' : '近战';
+  display.updateVitals(viewer, {
+    round: state,
+    labels: {
+      weapon: kit ? undefined : spec.claw ? '感染利爪' : '守卫双刃',
+      skin: kit ? '手雷 × ' + kit.grenades : cooldown,
+      hint: kit ? (slot.id === 'knife' ? '轻击 / 重击' : input.bind('reload') + ' 换弹') : cooldown,
+    },
+  });
+  display.loadout.update(viewer);
+  const players = state.players.map((p) => ({
+    ...p,
+    team: teamOf(p),
+    alive: p.status === 'alive',
+    name: '#' + p.id,
+  }));
+  const snapshot = { players, mode: 'infection', time: now * 1000, scores };
+  if (!$('scoreboard').hidden) {
+    text('board-room', config.map.name + ' · ' + room + ' 号房');
+    display.updateScoreboard(snapshot, viewer, null, {
+      description: phaseText,
+      teams: { CT: '人类', T: '感染' },
+      key: players.map((p) => [p.role, p.hp, p.level, p.score, p.status, p.down]),
+      cells: (p) => [
+        config.catalog[p.role].name,
+        p.level,
+        p.hp,
+        p.status === 'alive' ? '存活' : p.down ? p.down + ' 秒' : '淘汰',
+        p.score,
+      ],
+    });
+  }
   $('radar').hidden = waiting;
-  $('fill').style.width = (me.hp / me.maxHp) * 100 + '%';
-  $('fill').style.background = spec.team === 'human' ? 'var(--blue)' : 'var(--red)';
-  text('gear', slot ? slot.id.toUpperCase() + '　雷 ×' + kit.grenades : spec.claw ? '感染利爪' : '守卫双刃');
-  text(
-    'ammo',
-    kit?.reload > now
-      ? '换弹 ' + (kit.reload - now).toFixed(1)
-      : slot && slot.id !== 'knife'
-        ? slot.ammo + ' / ' + slot.reserve
-        : me.shield
-          ? '护盾生效'
-          : spec.skill === 'shield'
-            ? meData?.cooldown
-              ? '冷却 ' + meData.cooldown + 's'
-              : '护盾就绪'
-            : '近战'
-  );
+  if (!waiting)
+    renderMatchRadar({
+      canvas: display.radar,
+      ctx: display.context,
+      ...radar,
+      snapshot,
+      viewer,
+      focus: { ...viewer, yaw: input.angles.yaw },
+      time: performance.now(),
+      revealed: display.revealed,
+      rotate: input.settings.radarRotate !== false,
+      supplies: state.drops,
+    });
   const alive = !waiting && me.status === 'alive';
-  let banner = waiting
+  let message = waiting
     ? '观战中 · 下局入场'
     : me.status === 'down'
       ? me.down + ' 秒后复活'
       : me.status === 'out'
         ? '本局已淘汰'
         : '';
-  if (warm && !waiting) banner = '感染倒计时　' + state.remaining;
+  if (warm && !waiting) message = '感染倒计时　' + state.remaining;
   if (state.winner)
-    banner = { survivors: '幸存方获胜', infected: '感染方获胜', draw: '平局' }[state.winner] + ' · 即将换局';
-  text('banner', banner);
-  $('banner').classList.toggle('urgent', warm && state.remaining <= 5);
+    message = { survivors: '幸存方获胜', infected: '感染方获胜', draw: '平局' }[state.winner] + ' · 即将换局';
+  banner(message);
   $('hud').dataset.side = spec.base;
-  $('hud').classList.toggle('final', final);
-  $('clock').classList.toggle('danger', !warm && state.remaining <= 20);
+  $('round-time').classList.toggle('danger', !warm && state.remaining <= 20);
   const nearest = state.drops.reduce((min, d) => Math.min(min, Math.hypot(d.x - me.x, d.z - me.z)), Infinity);
-  text('supply', !waiting && kit && Number.isFinite(nearest) ? '补给  ' + Math.ceil(nearest) + ' m' : '');
+  const supply = !waiting && kit && Number.isFinite(nearest) ? '补给 ' + Math.ceil(nearest) + ' m' : '';
   const near =
     kit && state.drops.find((b) => Math.hypot(me.x - b.x, me.y - b.y, me.z - b.z) < supplies.range);
   const skill = (final && spec.skill === 'transform') || spec.skill === 'shield';
   const action = spec.skill === 'shield' ? '开启护盾' : '变身守卫';
-  text(
-    'hint',
+  const hint =
     !alive || warm || state.winner
       ? ''
       : me.ladder
@@ -315,34 +377,20 @@ function hud(wins) {
           : me.immune
             ? '复活保护 · 攻击后解除'
             : near
-              ? (touch ? '按住拾取 ' : '按住 E 拾取 ') + itemName(near.type)
+              ? (touch ? '按住拾取 ' : '按住 ' + input.bind('interact') + ' 拾取 ') + itemName(near.type)
               : skill && !meData.cooldown
-                ? (touch ? '' : 'F  ') + action
+                ? (touch ? '' : input.bind('inspect') + '  ') + action
                 : kit?.power > now
                   ? '强化弹药 ' + Math.ceil(kit.power - now) + 's'
-                  : ''
-  );
-  $('touch').hidden = !touch || !alive || !!state.winner;
-  $('cross').hidden = !alive;
-  crosshair.update({ alive, spread: me.moving ? 1 : 0 });
-  $('skill').hidden = !skill || warm;
-  text('skill', spec.skill === 'shield' ? '护盾' : '变身');
-  text('fire', slot && slot.id !== 'knife' ? '开火' : '轻击');
-  $('alt').hidden = !!slot && slot.id !== 'knife' && slot.id !== 'awp';
-  text('alt', slot?.id === 'awp' ? '开镜' : '重击');
-  $('use').hidden = !near;
-  $('frag').hidden = !kit?.grenades;
-  $('cycle').hidden = !kit;
-  $('reload').hidden = !kit || slot?.id === 'knife';
-  if (kit) $('cycle').dataset.slot = (kit.slot + 1) % 3;
-  text(
-    'feed',
-    feeds
-      .filter((f) => f.until > time())
-      .map((f) => f.msg)
-      .join('\n')
-  );
-  radar();
+                  : '';
+  const prompt = hint || supply;
+  $('interact-prompt').hidden = !prompt;
+  text('interact-text', prompt);
+  display.interactTrack.hidden = !meData?.pickup;
+  if (meData?.pickup)
+    display.interactFill.style.width =
+      Math.max(0, Math.min(100, (1 - (meData.pickup - now) / supplies.hold) * 100)) + '%';
+  input.update({ kit, alive, warm, winner: state.winner, action: skill && !warm ? action : '', near });
 }
 function stop(msg) {
   playing = false;
@@ -360,10 +408,12 @@ function stop(msg) {
   resume = null;
   retries = 0;
   $('menu').hidden = false;
-  $('touch').hidden = true;
+  document.body.classList.remove('playing');
+  $('crosshair').hidden = true;
+  display.reset();
   $('hud').hidden = true;
   scope.update({ weapon: {} });
-  $('veil').style.opacity = 0;
+
   text('status', msg);
   text('play', '进入对局');
 }
@@ -395,8 +445,7 @@ function connect() {
     if (!prev || prev.round !== state.round) {
       models.reset();
       audio.reset();
-      feeds.length = 0;
-      fx.notice = 0;
+      display.reset();
     }
     if (
       !msg.waiting &&
@@ -432,7 +481,7 @@ function connect() {
       stop(e.reason || '连接中断，请重新进入');
       return;
     }
-    text('banner', '正在恢复连接…');
+    banner('正在恢复连接…');
     timeout = setTimeout(connect, Math.min(1800, 250 * retries));
   };
 }
@@ -463,6 +512,7 @@ function frame() {
   const eye = eyePosition({ ...target, crouch: target.height < 1.6 });
   const dest = new T.Vector3(eye.x, eye.y, eye.z);
   recoil = decayKick(recoil, dt);
+  input.motion(dt, !observer && connected);
   if (dest.distanceToSquared(camera.position) > 5) camera.position.copy(dest);
   else camera.position.lerp(dest, 1 - Math.exp(-dt * 23));
   camera.rotation.set(
@@ -493,11 +543,15 @@ function frame() {
     accuracy: accuracyForShot(gun, stance, zoomLevel).total,
     verticalFov: camera.fov,
   });
-  $('cross').hidden = observer || aim;
+  $('crosshair').hidden = observer || aim;
   camera.updateProjectionMatrix();
-  $('veil').style.opacity = t < fx.damage ? 0.74 : 0;
-  $('cross').classList.toggle('hit', fx.hit > t);
-  $('toast').hidden = t > fx.notice;
+  crosshair.update({
+    alive: !observer,
+    scoped: aim,
+    zoomStyle: gun.zoomStyle,
+    spread: target.moving ? 1 : 0,
+    recoilY: recoil * innerHeight,
+  });
   models.draw(
     renderer,
     state,
@@ -512,11 +566,13 @@ function frame() {
 async function boot() {
   $('return').hidden = location.pathname !== '/perf/infection/';
   config = await (await fetch('config')).json();
+  radar = radarLayer(config.map.radar);
   text('name', config.map.name);
   document.title = config.map.name + ' · 感染对抗';
   for (const id of Object.keys(arsenals))
     if (id !== 'deagle') $('loadout').add(new Option(id.toUpperCase(), id));
-  if (touch) text('help', '左侧移动，右侧滑动转向。点击换枪切换主武器、副武器和刀，靠近补给箱后长按拾取。');
+  if (touch)
+    text('help', '左右开火，滑屏转向。底部切换武器，靠近补给箱长按拾取。检视键会随身份切换为技能键。');
   world = new T.Scene();
   camera = new T.PerspectiveCamera(75, 1, 0.03, 180);
   renderer = new T.WebGLRenderer({ canvas: $('world'), antialias: !touch, alpha: false });
@@ -568,6 +624,7 @@ async function boot() {
     playing = true;
     $('menu').hidden = true;
     $('hud').hidden = false;
+    document.body.classList.add('playing');
     $('aim').hidden = touch;
     input.start();
     models.preload('deagle');
@@ -575,22 +632,9 @@ async function boot() {
     models.preload('knife');
     crosshair.refreshLayout();
     for (const key of [$('loadout').value, 'slash', 'reload', 'blast']) audio.preload(key);
-    text('banner', '正在加入…');
+    banner('正在加入…');
     connect();
   };
-  document.addEventListener('keydown', (event) => {
-    if (
-      playing &&
-      me?.status === 'alive' &&
-      !waiting &&
-      !event.repeat &&
-      event.code === 'KeyF' &&
-      meData?.kit &&
-      state.phase !== 'finale'
-    )
-      models.inspect();
-  });
-  $('back').onclick = () => stop('已退出本局');
 }
 boot().catch((e) => {
   console.error(e);

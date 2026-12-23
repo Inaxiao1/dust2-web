@@ -80,7 +80,7 @@ export function createInfectionRound({
     morale = 0,
     serial = 0,
     events = [];
-  const emit = (kind, id, by) => events.push({ round, seq: ++serial, time, kind, id, by });
+  const emit = (kind, id, by, details) => events.push({ round, seq: ++serial, time, kind, id, by, ...details });
   function change(p, base) {
     const role = select(base, players.indexOf(p)),
       hp = catalog[role].hp;
@@ -205,8 +205,9 @@ export function createInfectionRound({
     const damage = melee
       ? catalog[p.role].blade[a.heavy ? 1 : 0]
       : Math.round(a.damage * (1 + morale * R.moraleStep) * (t.shieldUntil > time ? 0.3 : 1));
+    const actual = Math.min(t.hp, damage);
     t.hp = Math.max(0, t.hp - damage);
-    emit('hit', t.id, p.id);
+    emit('hit', t.id, p.id, {damage:actual,head:!melee && !!a.head});
     if (t.hp) return;
     t.shieldUntil = 0;
     p.score += melee ? 3 : 1;

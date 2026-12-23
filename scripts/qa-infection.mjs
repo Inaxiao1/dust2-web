@@ -86,6 +86,18 @@ try {
       p.on('response', (r) => {
         if (r.status() >= 400) errors.push(r.url());
       });
+      if (touch)
+        await p.addInitScript(() => {
+          localStorage.setItem(
+            'dust2.touch-layout.v1',
+            JSON.stringify({
+              version: 1,
+              buttons: {
+                inspect: { hidden: true, x: 0.48, y: 0.9, size: 1, opacity: 1 },
+              },
+            })
+          );
+        });
       if (delayed) await slowLink(p);
       p.setDefaultTimeout(11000);
       await p.goto(src);
@@ -113,21 +125,39 @@ try {
   );
   await pc.bringToFront();
   if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#aim');
+  await pc.keyboard.down('Tab');
+  await pc.waitForSelector('#scoreboard:not([hidden]) #score-body tr.own');
+  assert.equal(await pc.locator('#score-body tr:not(.board-team)').count(), 16);
+  await pc.keyboard.up('Tab');
   await pc.mouse.down();
   await pause(300);
   await pc.mouse.up();
   await wait(() => s.shots, 'pc fire');
   await mb.bringToFront();
-  await mb.tap('#fire');
+  await mb.tap('#touch-controls [data-action=scoreboard]');
+  await mb.waitForSelector('#score-body tr.own');
+  await mb.tap('#dismiss-board');
+  await mb.tap('#touch-controls [data-action=menu]');
+  await mb.tap('#game-settings');
+  await mb.waitForSelector('#settings-menu [data-panel=touch]:visible');
+  await mb.tap('.touch-layout-open-btn');
+  await mb.tap('#touch-layout-editor [data-cancel]');
+  await mb.tap('#settings-menu [data-tab=crosshair]');
+  await mb.waitForSelector('[data-panel=crosshair]:visible');
+  await mb.tap('#settings-menu [data-tab=notices]');
+  await mb.waitForSelector('[data-panel=notices] details');
+  await mb.tap('#close-settings');
+  await mb.tap('#resume-button');
+  await mb.tap('.touch-fire');
   await wait(() => t.shots, 'mobile fire');
   console.log('shots pc+mobile', s.shots, t.shots);
-  await mb.tap('#cycle');
+  await mb.tap('#touch-controls [data-action=secondary]');
   await wait(() => t.kit.slot === 1, 'sidearm');
   await pause(1100);
-  await mb.tap('#cycle');
+  await mb.tap('#touch-controls [data-action=knife]');
   await wait(() => t.kit.slot === 2, 'knife');
-  await mb.waitForFunction(() => document.querySelector('#gear').textContent.includes('KNIFE'));
-  await mb.tap('#cycle');
+  await mb.waitForFunction(() => document.querySelector('#slot3').classList.contains('selected'));
+  await mb.tap('#touch-controls [data-action=primary]');
   await wait(() => t.kit.slot === 0, 'main');
   await pause(650);
   await mb.screenshot({ path: output + '/mobile.jpg' });
@@ -143,23 +173,28 @@ try {
   ]) {
     await mb.setViewportSize({ width, height });
     const overlaps = await mb.evaluate(() => {
-      const transient = [...document.querySelectorAll('#touch button[hidden]')];
+      const transient = [...document.querySelectorAll('.touch-alt[hidden],.touch-use[hidden]')];
       for (const button of transient) button.hidden = false;
-      const nodes = [...document.querySelectorAll('#touch button,#stick,#life,#weapon,#back')].filter(
-        (n) => n.getClientRects().length
-      );
+      const nodes = [
+        ...document.querySelectorAll(
+          '#touch-controls button,.touch-joystick,#health,.ammo-stat,#identity,#phase'
+        ),
+      ].filter((n) => n.getClientRects().length);
       const overlaps = [];
       for (let i = 0; i < nodes.length; i++) {
         const a = nodes[i].getBoundingClientRect();
         if (a.x < 0 || a.y < 0 || a.bottom > innerHeight || a.right > innerWidth)
-          overlaps.push([nodes[i].id, 'offscreen']);
+          overlaps.push([nodes[i].dataset.layoutId || nodes[i].id || nodes[i].className, 'offscreen']);
         for (const b of nodes.slice(i + 1)) {
           const r = b.getBoundingClientRect();
           if (
             Math.min(a.right, r.right) - Math.max(a.left, r.left) > 2 &&
             Math.min(a.bottom, r.bottom) - Math.max(a.top, r.top) > 2
           )
-            overlaps.push([nodes[i].id, b.id]);
+            overlaps.push([
+              nodes[i].dataset.layoutId || nodes[i].id || nodes[i].className,
+              b.dataset.layoutId || b.id || b.className,
+            ]);
         }
       }
       for (const button of transient) button.hidden = true;
@@ -197,7 +232,7 @@ try {
   await mb.waitForFunction(() => document.querySelector('#identity').textContent.includes('幽灵'));
   await pause(900);
   await mb.screenshot({ path: output + '/ghost.jpg' });
-  await mb.tap('#alt');
+  await mb.tap('.touch-alt');
   await wait(() => m.events.some((e) => e.id === t.id && e.kind === 'heavy'), 'ghost heavy');
   m.resolve(
     m.state.time,
@@ -213,6 +248,24 @@ try {
   await pause(900);
   await pc.screenshot({ path: output + '/guard.jpg' });
   console.log('finale', s.spec.name, t.spec.name, 'errors', errors);
+  // Seed 2200 selects the touch tester as the initial shield-bearing role.
+  const next = (r.match = new InfectionMatch({ ...r.options, round: ++r.round, seed: 2200 }));
+  for (const actor of next.actors.values()) next.link(actor.id, true);
+  r.baseline = null;
+  while (next.state.phase === 'warmup') next.step();
+  const leader = next.actors.get(t.id);
+  assert.equal(leader.spec.skill, 'shield');
+  await mb.bringToFront();
+  await mb.tap('#touch-controls [data-action=inspect][data-skill]');
+  await wait(() => leader.state.shieldUntil > next.state.time, 'shield with hidden inspect');
+  assert.equal(
+    await mb.evaluate(() => JSON.parse(localStorage.getItem('dust2.touch-layout.v1')).buttons.inspect.hidden),
+    true
+  );
+  await mb.tap('#touch-controls [data-action=menu]');
+  await mb.tap('#leave-button');
+  await mb.waitForSelector('#play:visible');
+  console.log('shared settings, scoreboard, hidden inspect skill and leave passed');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

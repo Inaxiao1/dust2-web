@@ -183,7 +183,18 @@ export function navigation(map) {
     points.push(to);
     return points;
   }
-  return { path, nearest, dist, posts };
+  // Reuse the walkable columns as a compact, height-shaded minimap.
+  const rows = [];
+  for (let j = zmin; j <= zmax; j++) {
+    let row = '';
+    for (let i = xmin; i <= xmax; i++) {
+      const top = columns.get(key(i, j))?.[0];
+      row += top ? String(Math.max(1, Math.min(9, Math.round(top.y) + 3))) : '0';
+    }
+    rows.push(row);
+  }
+  const radar = { step, left: (xmin - 0.5) * step, top: (zmin - 0.5) * step, rows };
+  return { path, nearest, dist, posts, radar };
 }
 
 export function steer(body, input, goal, speed = 1) {
