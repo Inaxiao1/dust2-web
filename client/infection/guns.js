@@ -24,7 +24,7 @@ export function createArsenal(blade) {
   function preload(id) {
     if (warming.has(id)) return;
     warming.add(id);
-    const lib = ['p90', 'm249', 'negev'].includes(id) ? id + '-motion' : 'motion';
+    const lib = (id === 'dual' ? 'knife' : id) + '-motion';
     const melee = id === 'knife' || id === 'dual';
     Promise.all([load('arms'), load(lib), melee ? null : load(id)])
       .then(([arms, library, weapon]) => {
@@ -78,7 +78,10 @@ export function createArsenal(blade) {
           });
         ready.set(id, { root, clips, mount, pivot, arms: arms.scene, blades, pairs });
       })
-      .catch((e) => console.warn('使用备用武器外观', id, e.message));
+      .catch((e) => {
+        warming.delete(id);
+        console.warn('使用备用武器外观', id, e.message);
+      });
   }
   let current, action, mixer;
   const inverse = new T.Matrix4();

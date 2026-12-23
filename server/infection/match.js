@@ -144,6 +144,12 @@ export class InfectionMatch {
       }
     }
     for (const e of changes) {
+      // Nearby defenders need a moment to react when a teammate turns.
+      // Keep movement and shield available. No delay on human inputs or later infections.
+      if (e.kind === 'origin') {
+        const origin = this.actors.get(e.id);
+        if (origin.bot) origin.ready = now + 1.1;
+      }
       this.signal(e.kind, e.id, { by: e.by });
       if (e.kind === 'hit') {
         const victim = this.actors.get(e.id);

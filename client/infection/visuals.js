@@ -66,7 +66,7 @@ export async function arena(scene, renderer, map, touch) {
     }
     return;
   }
-  const world = (await new GLTFLoader().loadAsync('/arena.glb')).scene;
+  const world = (await new GLTFLoader().loadAsync('arena.glb')).scene;
   const ao = map.ao ? atob(map.ao) : '';
   const groups = new Map();
   let offset = 0;
@@ -286,19 +286,28 @@ export async function prepareAssets(models) {
       sources.squad = v;
     })
     .catch((e) => console.warn('备用队员模型', e.message));
-  await Promise.all(
-    Object.entries(models).flatMap(([key, views]) =>
-      Object.entries(views).map(async ([view, url]) => {
-        try {
-          const response = await fetch(url);
-          if (!response.ok) throw Error('HTTP ' + response.status);
-          sources[key + view] = await parseInfectionModel(key, view, await response.arrayBuffer());
-        } catch (error) {
-          console.warn('角色使用简模', key, view, error.message);
-        }
-      })
-    )
-  );
+  const loads = new Map();
+  function load(role, view) {
+    const url = models[role]?.[view],
+      id = role + view;
+    if (!url) return;
+    if (!loads.has(id))
+      loads.set(
+        id,
+        (async () => {
+          try {
+            const response = await fetch(url.replace(/^\//, ''));
+            if (!response.ok) throw Error('HTTP ' + response.status);
+            sources[id] = await parseInfectionModel(role, view, await response.arrayBuffer());
+          } catch (error) {
+            console.warn('角色使用简模', role, view, error.message);
+          }
+        })()
+      );
+    return loads.get(id);
+  }
+  sources.requestArms = (role) => load(role, 'first');
+  await Promise.all(Object.keys(models).map((role) => load(role, 'third')));
   await squad;
   return sources;
 }
@@ -379,6 +388,9 @@ function remote(spec, sources) {
 export function actors(scene, camera, catalog, sources) {
   const guns = createArsenal(blade);
   let native;
+  const frustum = new T.Frustum(),
+    projection = new T.Matrix4(),
+    bounds = new T.Sphere(new T.Vector3(), 1.65);
   const bursts = [];
   const remoteById = new Map(),
     effects = new Map(),
@@ -397,16 +409,27 @@ export function actors(scene, camera, catalog, sources) {
     tilt = 0;
   function showWeapon(spec, id) {
     if (spec.base === 'guardian') id = 'dual';
-    const key = spec.base + '-' + spec.model + '-' + id + '-' + guns.ready.has(id);
+    const loaded = sources[spec.model + 'first'];
+    const key = spec.base + '-' + spec.model + '-' + id + '-' + guns.ready.has(id) + '-' + !!loaded;
     if (weapon === key) return;
     hand?.removeFromParent();
     weapon = key;
-    src = sources[spec.model + 'first'];
+    src = loaded;
+    if (!src && spec.model) sources.requestArms?.(spec.model);
     lastClip = '';
     hand = new T.Group();
     native = guns.equip(id);
     if (src) hand.add(src.scene);
-    else if (native) hand.add(native);
+    else if (spec.claw) {
+      for (const sign of [-1, 1]) {
+        const claw = shape('claw', (b) => {
+          b(0x2b3539, 0, 0, 0, 0.115, 0.09, 0.17);
+          for (const i of [-1, 0, 1]) b(0x95c5be, i * 0.041, 0, -0.144, 0.022, 0.024, 0.16, -0.22);
+        });
+        claw.position.set(sign * 0.24, -0.18, -0.46);
+        hand.add(claw);
+      }
+    } else if (native) hand.add(native);
     else if (id && !['knife', 'dual'].includes(id)) {
       guns.preload(id);
       const gun = rifle(id);
@@ -478,10 +501,18 @@ export function actors(scene, camera, catalog, sources) {
           bursts.splice(i, 1);
         } else b.scale.setScalar(0.32 + (0.21 - remaining) * 13);
       }
-      const seen = new Set();
+      camera.updateMatrixWorld();
+      frustum.setFromProjectionMatrix(
+        projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+      );
       for (const p of state.players) {
         let r = remoteById.get(p.id);
         if (p.id === me.id || p.status !== 'alive') {
+          if (r) r.node.visible = false;
+          continue;
+        }
+        bounds.center.set(p.x, p.y + 0.95, p.z);
+        if (!frustum.intersectsSphere(bounds)) {
           if (r) r.node.visible = false;
           continue;
         }
@@ -492,14 +523,26 @@ export function actors(scene, camera, catalog, sources) {
           remoteById.set(p.id, r);
           scene.add(r.node);
         }
+        if (!r.node.visible) r.life = null;
         r.node.visible = true;
         const dest = new T.Vector3(p.x, p.y, p.z);
         if (r.life !== p.life || r.node.position.distanceToSquared(dest) > 4) r.node.position.copy(dest);
         else r.node.position.lerp(dest, 1 - Math.exp(-dt * 19));
         r.life = p.life;
         r.node.rotation.y = p.yaw + Math.PI;
-        r.animate(p, dt, attack.get(p.id), t);
+        r.elapsed = (r.elapsed || 0) + dt;
+        if (
+          !r.drawn ||
+          camera.position.distanceToSquared(dest) < 24 * 24 ||
+          r.elapsed > 1 / 15 ||
+          attack.get(p.id) > t
+        ) {
+          r.animate(p, r.elapsed, attack.get(p.id), t);
+          r.elapsed = 0;
+          r.drawn = true;
+        }
       }
+      const seen = new Set();
       for (const [id, item] of [
         ...state.drops.map((d) => ['d' + d.id, d]),
         ...state.grenades.map(([x, y, z], i) => ['g' + i, { x, y, z }]),

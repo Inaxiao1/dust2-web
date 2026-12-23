@@ -56,6 +56,17 @@ test('pyramid bot routes with real collision and movement', { skip }, async (t) 
     assert.equal(a.order, null);
     assert.equal(a.route, null);
   });
+  await t.test('only initial infected bots delay their opening strike', () => {
+    const bots = match(),
+      players = active();
+    for (let i = 0; i < 450; i++) bots.step();
+    const origins = crew(bots).filter((a) => a.spec.claw);
+    assert.equal(origins.length, 2);
+    for (const a of origins) assert.equal(a.ready, bots.state.time + 1.1);
+    for (const a of crew(players).filter((a) => a.spec.claw)) assert.equal(a.ready, 0);
+    for (let i = 0; i < 33; i++) bots.step();
+    assert.equal(bots.state.morale, 0);
+  });
   await t.test('orders vary by seed and hazards stay in their own room', () => {
     const first = match();
     const orders = (m) => {

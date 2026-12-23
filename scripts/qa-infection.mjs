@@ -19,6 +19,33 @@ const browser = await chromium.launch({
 });
 let h;
 const errors = [];
+const delayed = process.env.INFECTION_QA_DELAY === '1';
+// Model an ordered WebSocket stream with deterministic jitter in each direction.
+// No changes to the server's tick rate, input handling or reconnect policy.
+async function slowLink(page) {
+  await page.routeWebSocket('**/match', (client) => {
+    const server = client.connectToServer();
+    let closed = false;
+    function pipe(from, to) {
+      let deadline = 0,
+        index = 0;
+      from.onMessage((message) => {
+        const now = performance.now();
+        const jitter = [90, 140, 70, 110, 165, 80][index++ % 6];
+        deadline = Math.max(deadline + 1, now + jitter);
+        setTimeout(() => {
+          if (!closed) to.send(message);
+        }, deadline - now);
+      });
+      from.onClose(() => {
+        closed = true;
+        to.close().catch(() => {});
+      });
+    }
+    pipe(client, server);
+    pipe(server, client);
+  });
+}
 try {
   h = await launch({ port: 0 });
   const wait = async (f, desc) => {
@@ -53,6 +80,7 @@ try {
       p.on('response', (r) => {
         if (r.status() >= 400) errors.push(r.url());
       });
+      if (delayed) await slowLink(p);
       p.setDefaultTimeout(11000);
       await p.goto(src);
       await p.waitForSelector('#play:enabled', { timeout: 30000 });
@@ -145,7 +173,9 @@ try {
   p.socket.terminate();
   await wait(() => p.socket && p.socket !== orig, 'resume websocket');
   await pause(500);
-  console.log('reconnected', p.id, 'ammo', s.kit.slots[0].ammo);
+  console.log('reconnected', p.id, 'ammo', s.kit.slots[0].ammo, 'delayed', delayed);
+  assert.equal(r.peers.size, 2);
+  assert.equal(p.id, s.id);
   assert.equal(s.kit.slots[0].ammo, 30 - s.shots);
   const a = [...m.actors.values()].find((a) => a.spec.base === 'alpha');
   const infect = (t) => ({

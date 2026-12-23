@@ -1,3 +1,5 @@
+import { motionSubset } from './motion.js';
+import { assetSender } from './assets.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -63,6 +65,7 @@ async function createHost({
     publicDir: false,
     logLevel: 'error',
     build: {
+      target: ['es2020', 'safari14', 'chrome87', 'ios14'],
       write: false,
       lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['iife'], name: 'InfectionPlay' },
     },
@@ -118,7 +121,6 @@ async function createHost({
     ['squad', 'characters-cs2/ct-sas.glb'],
     ['stances', 'characters-cs2/animations.glb'],
     ['arms', 'characters-cs2/arms/ct-sas.glb'],
-    ['motion', 'viewmodel/animations.glb'],
   ]);
   for (const id of ['m249', 'p90', 'negev']) gear.set(id + '-motion', 'viewmodel/optional/' + id + '.glb');
   for (const name of [
@@ -133,6 +135,19 @@ async function createHost({
     'bizon-judgement-of-anubis',
   ])
     gear.set(name.split('-')[0], 'weapons/cs2-loadout/' + name + '.glb');
+  // Only selected weapons download their motion. Optional weapons already
+  // have separate files. Keep the fallback when external assets are absent.
+  const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
+  for (const key of ['ak47', 'm4a4', 'awp', 'nova', 'bizon', 'deagle', 'knife']) {
+    if (common)
+      files.set('/gear/' + key + '-motion', [
+        'model/gltf-binary',
+        motionSubset(common, (name) => {
+          const [family, action] = name.split('/');
+          return family === key && ['idle', 'shoot', 'heavy', 'reload'].includes(action);
+        }),
+      ]);
+  }
   const sounds = new Map(
     Object.entries({
       ak47: 'ak47_01',
@@ -150,6 +165,7 @@ async function createHost({
       reload: 'ak47_clipout_01',
     })
   );
+  const sendAsset = assetSender();
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
     if (path.startsWith('/sound/') && sounds.has(path.slice(7))) {
@@ -164,26 +180,40 @@ async function createHost({
       }
     }
     if (path.startsWith('/gear/') && gear.has(path.slice(6))) {
-      try {
-        const content = await readFile(resolve(base, 'public/assets', gear.get(path.slice(6))));
-        res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'private, max-age=900' });
-        return res.end(content);
-      } catch {
-        res.writeHead(404);
-        return res.end();
-      }
+      return sendAsset(
+        req,
+        res,
+        path,
+        'model/gltf-binary',
+        () => readFile(resolve(base, 'public/assets', gear.get(path.slice(6)))),
+        'private, max-age=900'
+      );
     }
     const file = files.get(path);
+    if (path === '/directory') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(
+        JSON.stringify(
+          ['1', '2', '3', '4'].map((id) => {
+            const room = rooms.get(id);
+            return { id, seats: room?.peers.size || 0, phase: room?.match.state.phase || 'warmup' };
+          })
+        )
+      );
+    }
     if (path === '/health') return res.end(JSON.stringify({ protocol, map: map.key, rooms: rooms.size }));
     if (!file) {
       res.writeHead(404);
       return res.end();
     }
-    res.writeHead(200, {
-      'Content-Type': file[0],
-      'Cache-Control': path.endsWith('.glb') ? 'private, max-age=120' : 'no-store',
-    });
-    res.end(file[1]);
+    return sendAsset(
+      req,
+      res,
+      path,
+      file[0],
+      () => file[1],
+      file[0] === 'model/gltf-binary' ? 'private, max-age=120' : 'no-store'
+    );
   });
   const wss = new WebSocketServer({
     server: http,

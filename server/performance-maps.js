@@ -38,6 +38,8 @@ const port=Number(process.env.PORT || (process.platform === 'win32' ? 33440 : 32
 const host=process.env.PERF_HOST || '127.0.0.1';
 const disableLocalAssets=process.env.PERF_DISABLE_LOCAL_ASSETS==='1';
 const logicGatewayOnly=process.env.PERF_LOGIC_GATEWAY_ONLY==='1';
+const infection=host==='127.0.0.1'&&!logicGatewayOnly&&process.env.PERF_INFECTION_PORT
+  ? (await import('./infection/gateway.js')).infectionGateway(Number(process.env.PERF_INFECTION_PORT)) : null;
 const controlPlaneUrl=(process.env.PERF_CONTROL_PLANE_URL||'').trim().replace(/\/+$/,'');
 const controlPlaneWorkerAuth=(process.env.PERF_WORKER_AUTH_TOKEN||process.env.DUST2_WORKER_AUTH_TOKEN||'').trim();
 const workerMaxRooms=String(Math.max(1,Math.min(24,Number(process.env.DUST2_PRIVATE_MAX_ROOMS)||6)));
@@ -1271,6 +1273,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://localhost');
   let p=url.pathname;
+  if(infection&&p.startsWith(infection.prefix)){infection.forward(req,res);return;}
   const isInternalRoute=p.startsWith('/perf/internal/')||p.startsWith('/internal/');
   if(!isInternalRoute){
     applyCors(req,res);
@@ -1519,6 +1522,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/'){
     if(logicGatewayOnly){json(res,404,{ok:false,error:'UI_DISABLED_LOGIC_GATEWAY'});return;}
+    if(infection){await infection.lobby(path.join(reviewAssets,'mode-ui/index.html'),res);return;}
     file(req,res,path.join(reviewAssets,'mode-ui/index.html'));return;
   }
   if(p==='/perf/rooms.json'){
@@ -2264,6 +2268,7 @@ server.on('upgrade',async(req,socket,head)=>{
   if(allowedOrigins instanceof Set && req.headers.origin && !allowedOrigins.has(req.headers.origin)){
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;
   }
+  if(infection&&req.url.startsWith(infection.prefix)){infection.upgrade(req,socket,head);return;}
   const match=/^\/perf\/(?:quality\/)?play\/(de_[a-z0-9]+)\/ws(\?.*)?$/.exec(req.url);
   if(!match||!maps.has(match[1])||(req.url.startsWith('/perf/quality/')&&!qualityPacks.has(match[1]))){socket.destroy();return;}
   const mapId=match[1],query=match[2]||'';

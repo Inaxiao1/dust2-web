@@ -318,9 +318,9 @@ function stop(msg) {
   text('play', '进入对局');
 }
 function connect() {
-  const ws = (socket = new WebSocket(
-    (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/match'
-  ));
+  const endpoint = new URL('match', location.href);
+  endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = (socket = new WebSocket(endpoint));
   lastFrame = time();
   ws.onopen = () =>
     ws.send(JSON.stringify({ type: 'join', version: protocol, room, resume, weapon: $('loadout').value }));
@@ -423,7 +423,8 @@ function frame() {
   models.draw(renderer, state, target, dt, t, aim, Math.max(0, (meData?.kit?.reload || 0) - state.time));
 }
 async function boot() {
-  config = await (await fetch('/config')).json();
+  $('return').hidden = location.pathname !== '/perf/infection/';
+  config = await (await fetch('config')).json();
   text('name', config.map.name);
   document.title = config.map.name + ' · 感染对抗';
   for (const id of Object.keys(arsenals))
@@ -446,6 +447,35 @@ async function boot() {
   text('status', config.map.name + '　·　30 Hz 对战　/　空位自动补人');
   text('play', '进入对局');
   $('play').disabled = false;
+  let pending = false;
+  async function refreshRooms() {
+    if (pending || playing || document.hidden) return;
+    pending = true;
+    try {
+      const rows = await (await fetch('directory', { cache: 'no-store' })).json();
+      for (const option of $('room').options) {
+        const row = rows.find((r) => r.id === option.value);
+        option.dataset.label ??= option.textContent;
+        const phase = row.phase === 'warmup' ? '准备' : row.phase === 'ended' ? '结算' : '对局';
+        option.textContent = option.dataset.label + ' · ' + row.seats + '/16 ' + (row.seats ? phase : '');
+        option.disabled = row.seats >= 16;
+      }
+      if ($('room').selectedOptions[0]?.disabled) {
+        const free = [...$('room').options].find((o) => !o.disabled);
+        if (free) $('room').value = free.value;
+      }
+      if (!playing) {
+        $('play').disabled = [...$('room').options].every((o) => o.disabled);
+        text('play', $('play').disabled ? '房间已满' : '进入对局');
+      }
+    } catch {
+      /* join validates capacity even if the directory is temporarily unavailable */
+    } finally {
+      pending = false;
+    }
+  }
+  refreshRooms();
+  setInterval(refreshRooms, 4000);
   $('play').onclick = () => {
     room = $('room').value;
     playing = true;
