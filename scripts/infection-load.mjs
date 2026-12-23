@@ -18,13 +18,14 @@ let errors = 0,
   shots = 0,
   changed = 0;
 async function join(room, idx) {
-  const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/match');
+  const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
   ws.on('error', () => errors++);
   let last;
   ws.on('message', (buf) => {
     bytes += buf.length;
     const d = JSON.parse(buf);
-    if (d.type === 'joined') {
+    if (d.type === 'welcome') {
+      room = d.room;
       ws.seat = d.id;
       return;
     }
@@ -39,12 +40,20 @@ async function join(room, idx) {
     if (ws.snap.players.length !== 16 || ws.snap.room !== room) errors++;
   });
   await once(ws, 'open');
-  ws.send(JSON.stringify({ type: 'join', version: protocol, room, weapon: 'p90' }));
+  const ready = once(ws, 'message');
+  ws.send(JSON.stringify({ type: 'join', mode: 'infection', version: protocol, room, weapon: 'p90' }));
   ws.index = idx;
   all.push(ws);
+  await ready;
+  return room;
 }
 try {
-  await Promise.all(Array.from({ length: 64 }, (_, i) => join(String(1 + Math.floor(i / 16)), i)));
+  await Promise.all(
+    Array.from({ length: 4 }, async (_, group) => {
+      const room = await join('', group * 16);
+      await Promise.all(Array.from({ length: 15 }, (_, i) => join(room, group * 16 + i + 1)));
+    })
+  );
   const start = performance.now();
   let seq = 0;
   timer = setInterval(() => {

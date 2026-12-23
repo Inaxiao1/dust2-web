@@ -1,73 +1,129 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
+import { setTimeout as pause } from 'node:timers/promises';
 import { WebSocket } from 'ws';
-import { launch } from '../server/infection/host.js';
-import { infectionGateway } from '../server/infection/gateway.js';
 import { protocol } from '../shared/infection.js';
-import { fileURLToPath } from 'node:url';
+import { rankQuickJoinCandidates } from '../shared/quick-join-rank.js';
+import { directoryJoinPath, consumeDirectoryJoin } from '../scripts/maps/mode-ui/room-directory.js';
 
-test('infection training gateway serves the real lobby, joins a chosen room and survives host shutdown', async (t) => {
-  const host = await launch({ port: 0, key: 'depot', root: '/no-local-models' });
-  t.after(() => host.close());
-  const route = infectionGateway(host.port);
-  const html = fileURLToPath(new URL('../scripts/maps/mode-ui/index.html', import.meta.url));
-  const gateway = createServer((req, res) =>
-    req.url === '/perf/' ? route.lobby(html, res) : route.forward(req, res)
-  );
-  gateway.on('upgrade', route.upgrade);
-  gateway.listen(0, '127.0.0.1');
-  await once(gateway, 'listening');
-  t.after(() => {
-    gateway.close();
-    gateway.closeAllConnections();
-  });
-  const origin = 'http://127.0.0.1:' + gateway.address().port;
-  const base = origin + route.prefix;
-  const lobby = await (await fetch(origin + '/perf/')).text();
-  assert.ok(lobby.includes('href="' + route.prefix + '"'));
-  for (const mode of ['deathmatch', 'defuse']) assert.ok(lobby.includes('data-quick-mode="' + mode + '"'));
-  const shell = await (await fetch(base)).text();
-  for (const id of [
-    'hud',
-    'score-ct',
-    'score-t',
-    'hitmarker',
-    'health',
-    'ammo',
-    'pause-menu',
-    'scoreboard',
-    'crosshair',
-  ]) {
-    assert.equal(shell.split('id="' + id + '"').length, 2, id);
-  }
-  assert.ok(!shell.includes('id="touch"') && !shell.includes('id="cycle"'));
-  const icon = await fetch(base + 'assets/ui-cs2/health.svg');
-  assert.equal(icon.status, 200);
-  assert.match(icon.headers.get('content-type'), /^image\/svg/);
-  const { map } = await (await fetch(base + 'config')).json();
-  assert.ok(map.radar.rows.some((row) => /[1-9]/.test(row)));
-  const packed = await fetch(base + 'play.js', { headers: { 'accept-encoding': 'gzip' } });
-  const plain = await fetch(base + 'play.js', { headers: { 'accept-encoding': 'gzip;q=0' } });
-  assert.equal(packed.headers.get('content-encoding'), 'gzip');
-  assert.equal(plain.headers.get('content-encoding'), null);
-  assert.equal(await packed.text(), await plain.text());
-  const ws = new WebSocket(base.replace('http:', 'ws:') + 'match', { origin });
-  t.after(() => ws.terminate());
-  await once(ws, 'open');
-  ws.send(JSON.stringify({ type: 'join', room: '3', version: protocol }));
-  const [msg] = await once(ws, 'message');
-  assert.equal(JSON.parse(msg).type, 'joined');
-  const directory = await (await fetch(base + 'directory')).json();
+test('mode selection preserves tactical fallback and isolates infection', () => {
+  const rooms = ['infection', 'deathmatch', 'defuse'].map((mode) => ({
+    mode,
+    capacity: 16,
+    humans: 1,
+    joinable: true,
+  }));
+  const modes = (mode) => rankQuickJoinCandidates(rooms, { mode }).map((r) => r.mode);
+  assert.deepEqual(modes('defuse'), ['defuse', 'deathmatch']);
+  assert.deepEqual(modes('deathmatch'), ['deathmatch', 'defuse']);
+  assert.deepEqual(modes('infection'), ['infection']);
+  assert.equal(modes('any').length, 3);
+  const path = directoryJoinPath({ code: 'AA9876', mapId: 'de_pyramid', mode: 'infection' });
   assert.deepEqual(
-    directory.map((row) => row.seats),
-    [0, 0, 1, 0]
+    consumeDirectoryJoin(new URL(path, 'http://localhost'), () => {}),
+    { code: 'AA9876', mode: 'infection' }
   );
-  assert.deepEqual(Object.keys(directory[2]).sort(), ['id', 'phase', 'seats']);
-  ws.close();
-  await once(ws, 'close');
-  host.close();
-  assert.equal((await fetch(base)).status, 503);
-  assert.equal((await fetch(origin + '/perf/')).status, 200);
 });
+
+const installed =
+  existsSync('../地图评估/LostCities/Pyramid2/preview/Pyramid.glb') &&
+  existsSync('../地图评估/LostCities/Pyramid2/preview/points.json') &&
+  existsSync('artifacts/performance-maps/maps-v1/catalog.json');
+test(
+  'lobby starts a lazy map worker, creates, finds, locks and quick joins real infection rooms',
+  { skip: !installed, timeout: 60000 },
+  async (t) => {
+    const gateway = spawn(process.execPath, ['server/performance-maps.js'], {
+      env: {
+        ...process.env,
+        PORT: '0',
+        PERF_INFECTION: '1',
+        PERF_HOST: '127.0.0.1',
+        PERF_ROOMS_CACHE_MS: '0',
+        PERF_CONTROL_PLANE_URL: '',
+      },
+      stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+    });
+    const exited = once(gateway, 'exit'),
+      sockets = [];
+    t.after(async () => {
+      for (const ws of sockets) ws.terminate();
+      gateway.kill();
+      await exited;
+    });
+    let base;
+    while (!base)
+      base = String((await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0]).match(
+        /http:\/\/127\.0\.0\.1:\d+/
+      )?.[0];
+    const json = async (path) => (await fetch(base + '/perf/' + path)).json();
+    const quick = (mode) => json('quick-join.json?mode=' + mode);
+    const lobby = await (await fetch(base + '/perf/')).text();
+    for (const mode of ['defuse', 'deathmatch', 'infection']) {
+      assert.ok(lobby.includes('data-quick-mode="' + mode + '"'));
+      assert.ok(lobby.includes('data-custom-mode="' + mode + '"'));
+    }
+    assert.doesNotMatch(lobby, /infection-entry/);
+    const create = await quick('infection');
+    assert.equal(create.action, 'create');
+    assert.equal(create.mapId, 'de_pyramid');
+    assert.doesNotMatch(create.joinUrl, /winTarget/);
+    assert.equal((await json('health')).workers.length, 0);
+    const shell = await (await fetch(base + create.joinUrl)).text();
+    for (const id of [
+      'loading-screen',
+      'hud',
+      'score-ct',
+      'score-t',
+      'hitmarker',
+      'health',
+      'ammo',
+      'pause-menu',
+      'scoreboard',
+      'crosshair',
+    ])
+      assert.equal(shell.split('id="' + id + '"').length, 2, id);
+    assert.doesNotMatch(shell, /id="(?:play|room|menu)"/);
+    const path = '/perf/play/de_pyramid/';
+    assert.equal((await fetch(base + path + 'room-directory.json')).status, 404);
+    const join = async (opts = {}) => {
+      const ws = new WebSocket(base.replace('http:', 'ws:') + path + 'ws', { origin: base });
+      sockets.push(ws);
+      await once(ws, 'open');
+      const first = once(ws, 'message', { signal: AbortSignal.timeout(5000) });
+      ws.send(JSON.stringify({ type: 'join', mode: 'infection', version: protocol, ...opts }));
+      return JSON.parse((await first)[0]);
+    };
+    const gone = await join({ room: 'GONE99', existing: true });
+    assert.equal(gone.code, 'ROOM_GONE');
+    assert.equal((await json('rooms.json')).totalRooms, 0);
+    const password = 'local-test-239';
+    const owner = await join({ password });
+    assert.equal(owner.type, 'welcome');
+    assert.match(owner.room, /^[A-F0-9]{6}$/);
+    const locked = { room: owner.room, existing: true };
+    assert.equal((await join(locked)).code, 'PASSWORD_REQUIRED');
+    assert.equal((await join({ ...locked, password: 'bad' })).code, 'WRONG_PASSWORD');
+    assert.equal((await join({ ...locked, password })).room, owner.room);
+    await pause(350);
+    const result = await json('find-room.json?code=' + owner.room);
+    assert.equal(result.room.locked, true);
+    assert.equal(result.room.humans, 2);
+    assert.equal(result.room.capacity, 16);
+    assert.ok(!JSON.stringify(result).includes(password));
+    assert.ok(!JSON.stringify(result).includes(owner.resumeToken));
+    assert.equal((await quick('infection')).action, 'create');
+    const open = await join();
+    await pause(350);
+    const rec = await quick('infection');
+    assert.equal(rec.action, 'join');
+    assert.equal(rec.room.code, open.room);
+    assert.equal((await quick('deathmatch')).mode, 'deathmatch');
+    assert.equal((await quick('defuse')).mode, 'defuse');
+    assert.equal((await join({ existing: true, room: rec.room.code })).room, open.room);
+    assert.equal((await json('rooms.json')).totalRooms, 2);
+  }
+);

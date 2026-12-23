@@ -39,10 +39,12 @@ export function rankQuickJoinCandidates(rooms, {
   sameMap = false,
   exclude = null,
 } = {}) {
-  const wantedMode = mode === 'defuse' || mode === 'deathmatch' ? mode : 'any';
+  const wantedMode = mode === 'defuse' || mode === 'deathmatch' || mode === 'infection' ? mode : 'any';
   const excludeSet = exclude instanceof Set ? exclude : parseExcludeRooms(exclude);
   const candidates = (Array.isArray(rooms) ? rooms : []).filter((r) => {
     if (!r || r.joinable !== true || r.locked === true || r.phase === 'matchEnded') return false;
+    // The tactical modes can substitute for one another. Never cross into a different ruleset.
+    if (wantedMode !== 'any' && (wantedMode === 'infection') !== (r.mode === 'infection')) return false;
     const humans = Math.max(0, Number(r.humans) || 0);
     const capacity = Math.max(1, Number(r.capacity) || 10);
     if (humans >= capacity) return false;

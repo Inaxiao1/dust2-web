@@ -267,7 +267,7 @@ test('round rotation: participants and queued arrivals, baseline reset, reconnec
   room.tick();
   room.tick();
   assert.equal(a.last.me.kit.slots[0].id, 'bizon');
-  assert.throws(() => room.connect(socket(), { ...join, resume: p.secret }));
+  assert.throws(() => room.connect(socket(), { ...join, resumeToken: p.secret }));
   a.bufferedAmount = 200000;
   room.tick();
   room.tick();
@@ -277,7 +277,7 @@ test('round rotation: participants and queued arrivals, baseline reset, reconnec
   assert.equal(a.last.state.type, 'snapshot');
   room.disconnect(p, a);
   const b = socket();
-  assert.equal(room.connect(b, { ...join, resume: p.secret }).id, p.id);
+  assert.equal(room.connect(b, { ...join, resumeToken: p.secret }).id, p.id);
   while (room.match.state.phase === 'warmup') room.tick();
   const late = room.connect(socket(), join);
   assert.ok(late.waiting);
@@ -301,12 +301,12 @@ test(
       for (const ws of sockets) ws.terminate();
       h.close();
     });
-    async function join(room = '1', resume = null) {
-      const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/match');
+    async function join(room = '', resumeToken = null) {
+      const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
       sockets.push(ws);
       ws.on('message', (buf) => {
         const m = JSON.parse(buf);
-        if (m.type === 'joined') ws.joined = m;
+        if (m.type === 'welcome') ws.joined = m;
         if (m.type === 'frame') {
           ws.delta ||= m.state.type === 'snapshotDelta';
           ws.frame = applyDeltaSnapshot(m.state, ws.frame);
@@ -315,13 +315,16 @@ test(
       await once(ws, 'open');
       const ready = once(ws, 'message').then(() => true);
       const closed = once(ws, 'close').then(() => false);
-      ws.send(JSON.stringify({ type: 'join', version: protocol, room, resume }));
-      return (await Promise.race([ready, closed])) ? ws : null;
+      ws.send(JSON.stringify({ type: 'join', version: protocol, mode: 'infection', room, resumeToken }));
+      return (await Promise.race([ready, closed])) && ws.joined ? ws : null;
     }
-    const clients = await Promise.all(Array.from({ length: 16 }, () => join()));
+    const owner = await join();
+    const code = owner.joined.room;
+    const clients = [owner, ...(await Promise.all(Array.from({ length: 15 }, () => join(code))))];
     assert.equal(new Set(clients.map((s) => s.joined.id)).size, 16);
-    assert.equal(await join(), null);
-    const other = await join('2');
+    assert.equal(await join(code), null);
+    const other = await join();
+    assert.notEqual(other.joined.room, code);
     assert.equal(other.joined.id, '1');
     for (let i = 0; i < 60 && !clients.every((s) => s.delta); i++) await pause(50);
     for (const ws of clients) {
@@ -331,7 +334,7 @@ test(
     const first = clients[0];
     first.close();
     await once(first, 'close');
-    const back = await join('1', first.joined.resume);
+    const back = await join(code, first.joined.resumeToken);
     assert.equal(back.joined.id, first.joined.id);
   }
 );
@@ -431,7 +434,7 @@ test('an abandoned slot is released for next round without allowing a mid-round 
   room.disconnect(peer, old);
   for (let i = 0; i < 370; i++) room.tick();
   assert.ok(!room.peers.has(peer.secret));
-  const other = room.connect(socket(), { ...join, resume: peer.secret });
+  const other = room.connect(socket(), { ...join, resumeToken: peer.secret });
   assert.notEqual(peer.secret, other.secret);
   assert.ok(other.waiting);
   assert.equal(room.match.actors.get(other.id).state.status, 'out');

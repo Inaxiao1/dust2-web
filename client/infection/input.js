@@ -130,7 +130,6 @@ export function controls({ send, unlock, zoomed, crosshair, inspect, leave, onMo
     $('settings-context-badge').textContent = '与大厅共用操作设置';
   };
   $('game-settings').textContent = '操作设置';
-  $('setup').onclick = setup;
   $('game-settings').onclick = setup;
   $('volume').value = preferences.getItem('dust2.volume') ?? 0.6;
   function volumeLabel() {
@@ -144,11 +143,8 @@ export function controls({ send, unlock, zoomed, crosshair, inspect, leave, onMo
   };
   $('resume-button').onclick = () => pause(false);
   $('leave-button').onclick = leave;
-  $('invite-button').textContent = '菜单';
-  $('invite-button').title = '对局菜单';
-  $('invite-button').onclick = () => pause(true);
   $('pause-context').textContent = '联机对局仍在进行';
-  $('pause-shortcut-note').textContent = '退出房间后可重新选择武器和训练房';
+  $('pause-shortcut-note').textContent = '开战后加入的玩家将在下回合入场';
   const dismiss = document.createElement('button');
   dismiss.id = 'dismiss-board';
   dismiss.textContent = '关闭';
@@ -187,6 +183,9 @@ export function controls({ send, unlock, zoomed, crosshair, inspect, leave, onMo
   function pause(value) {
     if (!active) return;
     paused = value;
+    $('pause-menu').dataset.entry = 'paused';
+    $('pause-title').textContent = '对局菜单';
+    $('resume-button').firstElementChild.textContent = '继续游戏 ';
     reset();
     send();
     $('pause-menu').hidden = !value;
@@ -343,9 +342,10 @@ export function controls({ send, unlock, zoomed, crosshair, inspect, leave, onMo
     start() {
       reset();
       active = true;
-      paused = false;
-      touch.setActive(true);
-      lock();
+      pause(true);
+      $('pause-menu').dataset.entry = 'ready';
+      $('pause-title').textContent = '生化对抗';
+      $('resume-button').firstElementChild.textContent = '进入对局 ';
     },
     stop() {
       active = false;

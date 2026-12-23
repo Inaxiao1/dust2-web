@@ -1,4 +1,4 @@
-import {mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
+import {modeLabels, mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
 import {ToyIdentity, seenVideos, videoNoticeKey} from './toy-identity.js';
 import {bindCheckedText, checkToyText} from './toy-input-safety.js';
 import {mountToyContainer} from './toy-container.js';
@@ -61,9 +61,25 @@ const matchRouteUrl = (mapId, params) => {
 };
 
 const storageKey = 'duskrain.map-graphics.v1';
-const modeLabels = { defuse: '竞技爆破', deathmatch: '团队死斗' };
+const knownMode = mode => Object.hasOwn(modeLabels, mode) ? mode : 'defuse';
+const standardModes = ['defuse', 'deathmatch'];
+const supportsMode = (map, mode) => (map.modes || standardModes).includes(mode === 'any' ? 'defuse' : mode);
+const mapPreferences = new Map();
+function mapForMode(mode) {
+  const preferred = mapPreferences.get(mode) || selected;
+  return preferred && supportsMode(preferred, mode) ? preferred : maps.find(map => supportsMode(map, mode));
+}
+function selectMap(map) {
+  if (map.modes) {
+    for (const mode of map.modes) mapPreferences.set(mode, map);
+  } else selected = map;
+  updateSelectedMap();
+  remember();
+}
+let primary = 'ak47';
 const teamLabels = { auto: '自动平衡', T: 'T · 恐怖分子', CT: 'CT · 反恐精英' };
 const WIN_TARGET_OPTIONS = {
+  infection: [{ label:'16 人', sub:'人机自动补位' }],
   defuse: [
     { value: 5, label: '5 回合胜', sub: '限时 15 分钟', timeMinutes: 15 },
     { value: 10, label: '10 回合胜', sub: '限时 25 分钟', timeMinutes: 25 },
@@ -77,7 +93,7 @@ const WIN_TARGET_OPTIONS = {
 };
 const QUICK_JOIN_TARGETS = { defuse: 5, deathmatch: 40 };
 const targetOptionFor = (mode, target) => {
-  const list = WIN_TARGET_OPTIONS[mode === 'deathmatch' ? 'deathmatch' : 'defuse'];
+  const list = WIN_TARGET_OPTIONS[knownMode(mode)];
   return list.find(o => o.value === Number(target)) || list[0];
 };
 const ensureWinTargetParam = (urlStr, target) => {
@@ -105,13 +121,13 @@ const AGENT_SHOWCASE = {
 
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
-let quickMode = ['any', 'defuse', 'deathmatch'].includes(saved.quickMode) ? saved.quickMode : 'any';
+let quickMode = Object.hasOwn(modeLabels, saved.quickMode) ? saved.quickMode : 'any';
 let customMatchType = saved.customMatchType === 'offline' ? 'offline' : 'online';
-let customMode = saved.customMode === 'deathmatch' ? 'deathmatch' : 'defuse';
+let customMode = knownMode(saved.customMode);
 let customDefuseTarget = [5, 10, 16].includes(Number(saved.customDefuseTarget)) ? Number(saved.customDefuseTarget) : 5;
 let customDeathmatchTarget = [40, 70, 100].includes(Number(saved.customDeathmatchTarget)) ? Number(saved.customDeathmatchTarget) : 40;
 let customTeam = ['auto', 'T', 'CT'].includes(saved.customTeam) ? saved.customTeam : 'auto';
-const activeCustomTarget = () => (customMode === 'deathmatch' ? customDeathmatchTarget : customDefuseTarget);
+const activeCustomTarget = () => ({ deathmatch:customDeathmatchTarget, defuse:customDefuseTarget })[customMode];
 let customBots = Number.isInteger(saved.customBots) && saved.customBots >= 0 && saved.customBots <= 9 ? saved.customBots : 9;
 let customDifficulty = ['easy', 'normal', 'hard', 'vitality'].includes(saved.customDifficulty) ? saved.customDifficulty : 'normal';
 let previewFaction = saved.previewFaction === 'T' ? 'T' : 'CT';
@@ -586,7 +602,7 @@ $('roomPasswordForm')?.addEventListener('submit', async (event) => {
 });
 
 const directory = mountRoomDirectory($('onlineRooms'), {
-  thumbnail: id => imageURL(images[id]?.thumbnail || id + '-thumb.webp'),
+  thumbnail: id => imageURL(images[id]?.thumbnail || (id + (id === 'de_pyramid' ? '-thumb.jpg' : '-thumb.webp'))),
   graphics: () => 'performance',
   onJoin: async (event, room) => {
     if (room?.locked) {
@@ -608,7 +624,7 @@ const directory = mountRoomDirectory($('onlineRooms'), {
         const cap = cluster?.totalCapacity ? `/${cluster.totalCapacity}` : '';
         statusText.textContent = `${humans}${cap} 人在线 · ${rooms} 个活跃房间`;
       } else {
-        statusText.textContent = '服务在线 · 5v5 实时联网';
+        statusText.textContent = '服务在线 · 实时联网';
       }
     }
     refreshQuickJoin();
@@ -624,12 +640,16 @@ function openCustomModal() {
   if (!customModal) return;
   closeReportModal();
   lastFocusedBeforeModal = document.activeElement;
+  if (quickMode !== 'any') customMode = quickMode;
+  if (customMode === 'infection') customMatchType = 'online';
+  syncCustomUI();
   customModal.hidden = false;
   $('closeCustomModal')?.focus();
 }
 function closeCustomModal() {
   if (!customModal || customModal.hidden) return;
   customModal.hidden = true;
+  if (selected) setStageMapVisual(mapForMode(quickMode));
   if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
 }
 
@@ -1150,6 +1170,7 @@ function remember() {
       map: selected?.id || 'de_dust2',
       mode: 'performance',
       quickMode,
+      primary,
       customMatchType,
       customMode,
       customDefuseTarget,
@@ -1174,7 +1195,7 @@ function setStageMapVisual(map) {
   if ($('stageMapZh')) $('stageMapZh').textContent = map.nameZh;
   if ($('stageMapEn')) $('stageMapEn').textContent = map.name;
   if ($('stageMapSize')) {
-    $('stageMapSize').textContent = Number.isFinite(map.gzipBytes)
+    $('stageMapSize').textContent = map.modes?.includes('infection') ? '16 人 · 生化对抗' : Number.isFinite(map.gzipBytes)
       ? `极速加载 · ${(map.gzipBytes / 1e6).toFixed(1)} MB`
       : '5v5 经典地图';
   }
@@ -1257,7 +1278,7 @@ function renderQuickJoinUI(rec) {
   } else {
     const mapObj = maps.find(m => m.id === rec.mapId) || selected;
     const mapLabel = mapObj?.nameZh || '炙热沙城 II';
-    const modeKey = rec.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+    const modeKey = knownMode(rec.mode);
     const modeLabel = modeLabels[modeKey] || '竞技爆破';
     const opt = targetOptionFor(modeKey, rec.winTarget || QUICK_JOIN_TARGETS[modeKey]);
     const regionLabel = formatBroadRegion(rec.nodeLabel, rec.nodeId);
@@ -1269,7 +1290,7 @@ function renderQuickJoinUI(rec) {
 
 async function refreshQuickJoin() {
   const request = ++recommendationRequest;
-  const preferredMap = selected?.id || 'de_dust2';
+  const preferredMap = mapForMode(quickMode)?.id || 'de_dust2';
   const params = new URLSearchParams({ mode: quickMode, preferredMap });
   try {
     const rec = await apiJson('/perf/quick-join.json?' + params);
@@ -1277,7 +1298,7 @@ async function refreshQuickJoin() {
     if (rec?.joinUrl) {
       rec.joinUrl = toLocalMatchUrl(rec.joinUrl);
       if (rec.action === 'create') {
-        const modeKey = rec.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+        const modeKey = knownMode(rec.mode);
         const qt = QUICK_JOIN_TARGETS[modeKey];
         rec.winTarget = qt;
         rec.joinUrl = ensureWinTargetParam(rec.joinUrl, qt);
@@ -1353,14 +1374,32 @@ function syncCustomUI() {
   document.querySelectorAll('[data-custom-difficulty]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.customDifficulty === customDifficulty);
   });
+  const map = mapForMode(customMode);
+  const automatic = customMode === 'infection';
+  $('customModal').classList.toggle('auto-roster', automatic);
+  syncModeMaps(modalMapCards, customMode);
+  $('customMapGrid').classList.toggle('single-map', modalMapCards.filter(card => !card.hidden).length === 1);
+  document.querySelector('[data-custom-match-type="offline"]').closest('.cs-field').hidden = automatic;
+  for (const field of [$('customWinTargetField'), $('customBotMinus').closest('.cs-field'), document.querySelector('[data-custom-team]').closest('.cs-field')]) field.hidden = automatic;
+  $('primaryField').hidden = !map?.primaryWeapons;
+  if (map?.primaryWeapons) {
+    $('primaryChoices').replaceChildren(...map.primaryWeapons.map(id => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cs-seg' + (id === primary ? ' active' : '');
+      button.textContent = id.toUpperCase();
+      button.onclick = () => { primary = id; syncCustomUI(); remember(); };
+      return button;
+    }));
+  }
   const isDm = customMode === 'deathmatch';
-  const targetOpts = WIN_TARGET_OPTIONS[isDm ? 'deathmatch' : 'defuse'];
+  const targetOpts = automatic ? [] : WIN_TARGET_OPTIONS[customMode];
   const curTarget = activeCustomTarget();
   const curOpt = targetOptionFor(customMode, curTarget);
   const targetLabel = $('customWinTargetLabel');
   if (targetLabel) targetLabel.textContent = isDm ? '目标击杀数' : '胜利回合数';
   const timeNote = $('customTimeLimitNote');
-  if (timeNote) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
+  if (timeNote && !automatic) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
   const targetRow = $('customWinTargetRow');
   if (targetRow) {
     targetRow.replaceChildren(...targetOpts.map(opt => {
@@ -1402,34 +1441,39 @@ function syncCustomUI() {
   if (launchBtn) {
     launchBtn.textContent = customMatchType === 'offline' ? '开始人机练习 →' : '创建并进入 →';
   }
-  if (selected) {
+  if (map) {
     const modeTag = customMatchType === 'offline'
       ? `离线人机 (${difficultyLabels[customDifficulty] || '普通'})`
       : '在线联机';
     const hasPw = customMatchType !== 'offline' && Boolean(($('customRoomPassword')?.value || '').trim());
     const pwTag = hasPw ? ' · 已设密码' : '';
-    $('customLaunchSummary').textContent = `${modeTag} · ${selected.nameZh} · ${modeLabels[customMode]} (${curOpt.label}/${curOpt.timeMinutes}分钟) · ${teamLabels[customTeam]} · ${customBots} 名人机${pwTag}`;
+    $('customLaunchSummary').textContent = automatic
+      ? [modeTag, map.nameZh, modeLabels[customMode], '16 人', primary.toUpperCase()].join(' · ') + pwTag
+      : `${modeTag} · ${selected.nameZh} · ${modeLabels[customMode]} (${curOpt.label}/${curOpt.timeMinutes}分钟) · ${teamLabels[customTeam]} · ${customBots} 名人机${pwTag}`;
   }
 }
 
-function updateSelectedMap() {
-  if (!selected) return;
-  setStageMapVisual(selected);
-  if ($('commandSelectedMap')) $('commandSelectedMap').textContent = `首选地图：${selected.nameZh}`;
-  for (const tile of stageTiles) {
-    const active = tile.dataset.map === selected.id;
-    tile.classList.toggle('active', active);
-    tile.setAttribute('aria-pressed', String(active));
-    if (active) tile.scrollIntoView({inline:'nearest',block:'nearest'});
-  }
-  for (const card of modalMapCards) {
-    const active = card.dataset.map === selected.id;
+function syncModeMaps(cards, mode) {
+  const map = mapForMode(mode);
+  cards.forEach((card,i) => {
+    card.hidden = !supportsMode(maps[i], mode);
+    const active = card.dataset.map === map?.id;
     card.classList.toggle('active', active);
     card.setAttribute('aria-pressed', String(active));
-  }
+    if (active && cards === stageTiles) card.scrollIntoView({inline:'nearest',block:'nearest'});
+  });
+}
+function updateSelectedMap() {
+  const map = mapForMode(quickMode);
+  if (!map) return;
+  setStageMapVisual(map);
+  if ($('commandSelectedMap')) $('commandSelectedMap').textContent = '首选地图：' + map.nameZh;
+  syncModeMaps(stageTiles,quickMode);
+  syncMapPager();
+  for (const id of ['quickOfflineBtn','quickOfflineMobile','offlineFromError']) if ($(id)) $(id).hidden = quickMode === 'infection';
   syncCustomUI();
   refreshQuickJoin();
-  $('announce').textContent = '已选择 ' + selected.nameZh;
+  $('announce').textContent = '已选择 ' + map.nameZh;
 }
 
 const mapStrip = $('stageMapStrip');
@@ -1468,9 +1512,7 @@ function buildMapUI() {
     name.textContent = map.nameZh;
     btn.append(img, live, name);
     btn.addEventListener('click', () => {
-      selected = map;
-      updateSelectedMap();
-      remember();
+      selectMap(map);
     });
     return btn;
   });
@@ -1499,9 +1541,7 @@ function buildMapUI() {
     btn.append(img, live, name, en);
     btn.addEventListener('mouseenter', () => setStageMapVisual(map));
     btn.addEventListener('click', () => {
-      selected = map;
-      updateSelectedMap();
-      remember();
+      selectMap(map);
     });
     return btn;
   });
@@ -1519,12 +1559,13 @@ document.querySelectorAll('[data-quick-mode]').forEach(btn => {
     quickMode = btn.dataset.quickMode;
     syncQuickModePills();
     remember();
-    refreshQuickJoin();
+    updateSelectedMap();
   });
 });
 syncQuickModePills();
 
 function launchQuickOffline() {
+  if (quickMode === 'infection') return;
   const mapId = selected?.id || 'de_dust2';
   const mode = quickMode === 'deathmatch' ? 'deathmatch' : 'defuse';
   const bots = customBots > 0 ? customBots : 9;
@@ -1562,7 +1603,12 @@ document.querySelectorAll('[data-custom-difficulty]').forEach(btn => {
   });
 });
 document.querySelectorAll('[data-custom-mode]').forEach(btn => {
-  btn.addEventListener('click', () => { customMode = btn.dataset.customMode; syncCustomUI(); remember(); });
+  btn.addEventListener('click', () => {
+    customMode = btn.dataset.customMode;
+    if (customMode === 'infection') customMatchType = 'online';
+    syncCustomUI();
+    remember();
+  });
 });
 document.querySelectorAll('[data-custom-team]').forEach(btn => {
   btn.addEventListener('click', () => { customTeam = btn.dataset.customTeam; syncCustomUI(); remember(); });
@@ -1575,26 +1621,26 @@ $('customBotPlus')?.addEventListener('click', () => { if (customBots < 9) { cust
 $('customRoomPassword')?.addEventListener('input', () => syncCustomUI());
 
 $('customLaunchBtn')?.addEventListener('click', async () => {
-  if (!selected) return;
+  const map = mapForMode(customMode);
+  if (!map) return;
   const btn = $('customLaunchBtn');
   const winTarget = activeCustomTarget();
   const params = new URLSearchParams({
     autostart: '1',
     matchMode: customMode,
-    winTarget: String(winTarget),
-    bots: String(customBots),
-    team: customTeam,
+    ...(map.primaryWeapons ? {primary} : {winTarget: String(winTarget), bots: String(customBots), team: customTeam}),
   });
   if (customMatchType === 'offline') {
     stageRoomPassword(null);
     params.set('offline', '1');
     params.set('difficulty', customDifficulty || 'normal');
-    location.assign(matchRouteUrl(selected.id, params));
+    location.assign(matchRouteUrl(map.id, params));
     return;
   }
   const customPassword = ($('customRoomPassword')?.value || '').trim().slice(0, 24);
   if (customPassword) {
-    stageRoomPassword({ mode: 'create', mapId: selected.id, password: customPassword });
+    stageRoomPassword({ mode: 'create', mapId: map.id, password: customPassword });
+    if (customMode === 'infection') params.set('locked','1');
   } else {
     stageRoomPassword(null);
   }
@@ -1602,7 +1648,7 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
     if (btn) btn.disabled = true;
     try {
       const ticket = await postApiJson('/perf/api/rooms', {
-        mapId: selected.id,
+        mapId: map.id,
         mode: customMode,
         winTarget,
         visibility: 'public',
@@ -1611,7 +1657,7 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
       });
       stageJoinTicket({ ...ticket, action: 'create' });
       params.set('room', ticket.roomCode);
-      location.assign(matchRouteUrl(selected.id, params));
+      location.assign(matchRouteUrl(map.id, params));
       return;
     } catch {
       // Fall through to local/gateway route if control plane rejected.
@@ -1619,14 +1665,15 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
       if (btn) btn.disabled = false;
     }
   }
-  location.assign(matchRouteUrl(selected.id, params));
+  location.assign(matchRouteUrl(map.id, params));
 });
 
 $('quickJoinBtn')?.addEventListener('click', async () => {
   const btn = $('quickJoinBtn');
   const mode = quickMode;
-  const preferredMap = selected?.id || 'de_dust2';
-  const changed = () => mode !== quickMode || preferredMap !== (selected?.id || 'de_dust2');
+  const preferredMap = mapForMode(quickMode)?.id || 'de_dust2';
+  stageRoomPassword(null);
+  const changed = () => mode !== quickMode || preferredMap !== (mapForMode(quickMode)?.id || 'de_dust2');
   btn.disabled = true;
   $('quickJoinTitle').textContent = '正在匹配…';
   $('quickJoinHint').textContent = '正在查询可用房间';
@@ -1642,7 +1689,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
       const ticketPath = toLocalMatchUrl(ticket?.joinUrl);
       if (ticketPath) {
         stageJoinTicket(ticket);
-        const modeKey = ticket.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+        const modeKey = knownMode(ticket.mode);
         const targetUrl = ticket.action === 'create'
           ? ensureWinTargetParam(ticketPath, QUICK_JOIN_TARGETS[modeKey])
           : ticketPath;
@@ -1660,7 +1707,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
     }
     const freshPath = toLocalMatchUrl(fresh?.joinUrl);
     if (freshPath) {
-      const modeKey = fresh.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+      const modeKey = knownMode(fresh.mode);
       const targetUrl = fresh.action === 'create'
         ? ensureWinTargetParam(freshPath, QUICK_JOIN_TARGETS[modeKey])
         : freshPath;
@@ -1696,7 +1743,21 @@ async function load() {
         ...(routes.get(map.id) || {}),
       }));
     if (!maps.length) throw new Error('empty');
-    selected = [query.get('map'), saved.map, 'de_dust2'].map(id => maps.find(map => map.id === id)).find(Boolean) || maps[0];
+    selected = [query.get('map'), saved.map, 'de_dust2'].map(id => maps.find(map => !map.modes && map.id === id)).find(Boolean) || maps[0];
+    for (const map of maps) {
+      if (map.preview) images[map.id] = { thumbnail:map.preview, performance:map.preview };
+      if (map.primaryWeapons?.includes(saved.primary)) primary = saved.primary;
+    }
+    const enabled = !!mapForMode('infection');
+    for (const btn of document.querySelectorAll('[data-quick-mode="infection"],[data-custom-mode="infection"]')) {
+      btn.hidden = !enabled;
+      btn.parentElement.classList.toggle('has-extra-mode',enabled);
+    }
+    if (enabled && query.get('mode') === 'infection') quickMode = 'infection';
+    if (!mapForMode(quickMode)) quickMode = 'any';
+    if (!mapForMode(customMode)) customMode = 'defuse';
+    if (customMode === 'infection') customMatchType = 'online';
+    syncQuickModePills();
     buildMapUI();
     updateSelectedMap();
     refreshMapActivity();

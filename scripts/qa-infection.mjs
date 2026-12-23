@@ -23,7 +23,7 @@ const delayed = process.env.INFECTION_QA_DELAY === '1';
 // Model an ordered WebSocket stream with deterministic jitter in each direction.
 // No changes to the server's tick rate, input handling or reconnect policy.
 async function slowLink(page) {
-  await page.routeWebSocket('**/match', (client) => {
+  await page.routeWebSocket('**/ws', (client) => {
     const server = client.connectToServer();
     let closed = false;
     function pipe(from, to) {
@@ -100,18 +100,21 @@ try {
         });
       if (delayed) await slowLink(p);
       p.setDefaultTimeout(11000);
-      await p.goto(src);
-      await p.waitForSelector('#play:enabled', { timeout: 30000 });
+      await p.route(src + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
       return p;
     })
   );
   const [pc, mb] = pages;
+  await pc.goto(src + '/?matchMode=infection&autostart=1');
+  await pc.waitForSelector('#resume-button', { timeout: 30000 });
   await pc.screenshot({ path: output + '/menu.jpg' });
-  await pc.click('#play');
+  await pc.click('#resume-button');
   await pc.waitForSelector('#identity:not(:empty)');
-  await mb.tap('#play');
+  const code = new URL(pc.url()).searchParams.get('room');
+  const r = h.rooms.get(code);
+  await mb.goto(pc.url());
+  await mb.tap('#resume-button');
   await mb.waitForSelector('#identity:not(:empty)');
-  const r = h.rooms.get('1');
   assert.equal(r.peers.size, 2);
   // Seed 1 leaves both testers on the human side. Pause the AI so the test
   // doesn't depend on the rate at which a headless renderer can aim.
@@ -264,7 +267,7 @@ try {
   );
   await mb.tap('#touch-controls [data-action=menu]');
   await mb.tap('#leave-button');
-  await mb.waitForSelector('#play:visible');
+  await mb.waitForURL(src + '/perf/');
   console.log('shared settings, scoreboard, hidden inspect skill and leave passed');
   assert.deepEqual(errors, []);
 } finally {

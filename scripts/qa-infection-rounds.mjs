@@ -70,10 +70,12 @@ try {
     assert.ok(gl.Texture && gl.Buffer);
     return jsEventListeners;
   };
-  await page.goto('http://127.0.0.1:' + host.port);
-  await page.tap('#play:enabled');
+  const origin = 'http://127.0.0.1:' + host.port;
+  await page.route(origin + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
+  await page.goto(origin + '/?matchMode=infection&autostart=1');
+  await page.tap('#resume-button');
   await page.waitForSelector('#identity:not(:empty)');
-  const room = host.rooms.get('1');
+  const room = host.rooms.get(new URL(page.url()).searchParams.get('room'));
   const [peer] = room.peers.values();
   const socket = peer.socket;
   const phase = (n, text) =>
@@ -114,10 +116,12 @@ try {
   assert.equal(await sample(11), listenerBaseline);
   await page.tap('#touch-controls [data-action=menu]');
   await page.tap('#leave-button');
-  await page.waitForSelector('#menu');
+  await page.waitForURL(origin + '/perf/');
   for (let i = 0; i < 180 && host.rooms.size; i++) await pause(100);
   assert.equal(host.rooms.size, 0);
-  assert.ok((await sample('menu')) <= listenerBaseline);
+  await cdp.send('HeapProfiler.collectGarbage');
+  console.log('after leave', await cdp.send('Memory.getDOMCounters'));
+  assert.ok((await cdp.send('Memory.getDOMCounters')).jsEventListeners <= listenerBaseline);
   assert.deepEqual(errors, []);
   console.log('Completed 10 rotations, room reclaimed', room.wins);
 } finally {

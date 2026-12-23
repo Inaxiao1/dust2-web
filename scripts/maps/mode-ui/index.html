@@ -180,7 +180,7 @@
           <button type="button" class="cmd-pill active" data-quick-mode="any">不限模式</button>
           <button type="button" class="cmd-pill" data-quick-mode="defuse">竞技爆破</button>
           <button type="button" class="cmd-pill" data-quick-mode="deathmatch">团队死斗</button>
-          <!-- infection-playtest -->
+          <button type="button" class="cmd-pill" data-quick-mode="infection" hidden>生化对抗</button>
         </div>
       </div>
       <div class="command-meta">
@@ -216,7 +216,7 @@
         <!-- Left Column: CT Blue Accent — 9-Map Grid -->
         <section class="cs-modal-col" data-accent="blue">
           <h3>选择地图</h3>
-          <div class="cs-map-grid" id="customMapGrid" role="group" aria-label="九张对战地图"></div>
+          <div class="cs-map-grid" id="customMapGrid" role="group" aria-label="可用对战地图"></div>
         </section>
 
         <!-- Right Column: T Gold Accent — Match Settings (Zero Dropdowns, Zero UGC) -->
@@ -248,7 +248,19 @@
                 <strong>团队死斗</strong>
                 <small>自由重生 · 40 / 70 / 100 击杀</small>
               </button>
+              <button type="button" class="cs-choice" data-custom-mode="infection" hidden>
+                <strong>生化对抗</strong>
+                <small>16 人 · 感染与生存</small>
+              </button>
             </div>
+          </div>
+
+          <div class="cs-field" id="primaryField" hidden>
+            <div class="cs-field-head">
+              <span class="cs-field-label">初始主武器</span>
+              <small class="cs-field-note">随机感染 · 空位由人机补齐</small>
+            </div>
+            <div class="cs-team-row" id="primaryChoices" role="group" aria-label="初始主武器"></div>
           </div>
 
           <div class="cs-field" id="customWinTargetField">
@@ -287,7 +299,7 @@
 
           <div class="cs-field" id="customPasswordField">
             <div class="cs-field-head">
-              <span class="cs-field-label">房间密码（可选 · 1v1 约战防打扰）</span>
+              <span class="cs-field-label">房间密码（可选）</span>
               <small class="cs-field-note">留空为公开房间</small>
             </div>
             <div class="cs-password-wrap">

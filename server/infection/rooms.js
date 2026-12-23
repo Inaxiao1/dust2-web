@@ -5,8 +5,9 @@ import { InfectionMatch } from './match.js';
 
 // The transport authenticates a seat with a random resume key. The game never receives a client-selected ID.
 export class Room {
-  constructor(key, options) {
+  constructor(key, { password = '', ...options }) {
     this.key = key;
+    this.password = password;
     this.options = options;
     this.peers = new Map();
     this.round = 0;
@@ -14,6 +15,21 @@ export class Room {
     this.wins = { survivors: 0, infected: 0, draw: 0 };
     this.restart = null;
     this.start();
+  }
+  directoryEntry() {
+    const capacity = this.match.actors.size;
+    const humans = [...this.peers.values()].filter((p) => p.socket).length;
+    return {
+      code: this.key,
+      mode: 'infection',
+      humans,
+      capacity,
+      bots: capacity - humans,
+      locked: Boolean(this.password),
+      joinable: this.peers.size < capacity,
+      phase: this.match.state.phase,
+      round: this.round,
+    };
   }
   start() {
     this.match = new InfectionMatch({ ...this.options, seed: randomInt(0x100000000), round: ++this.round });
@@ -32,7 +48,7 @@ export class Room {
   connect(socket, join) {
     if (join.version !== protocol) throw Error('客户端版本不匹配');
     const weapon = Object.hasOwn(arsenals, join.weapon) && join.weapon !== 'deagle' ? join.weapon : 'ak47';
-    let peer = this.peers.get(join.resume);
+    let peer = this.peers.get(join.resumeToken);
     if (peer?.socket) throw Error('该席位仍在线');
     if (!peer) {
       const occupied = new Set([...this.peers.values()].map((p) => p.id));
@@ -47,7 +63,14 @@ export class Room {
     peer.expires = null;
     if (!peer.waiting) this.match.link(peer.id, true, peer.weapon);
     socket.send(
-      JSON.stringify({ type: 'joined', id: peer.id, resume: peer.secret, room: this.key, version: protocol })
+      JSON.stringify({
+        type: 'welcome',
+        mode: 'infection',
+        id: peer.id,
+        resumeToken: peer.secret,
+        room: this.key,
+        version: protocol,
+      })
     );
     return peer;
   }

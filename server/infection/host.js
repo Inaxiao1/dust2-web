@@ -1,3 +1,4 @@
+import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
 import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
@@ -57,6 +58,7 @@ async function createHost({
     map = await loadMap(key, root, registry);
   } catch (err) {
     if (err.code !== 'ENOENT' || key !== 'pyramid') throw err;
+    if (process.env.DUSTII_PRIVATE_MAP_ID) throw err;
     console.warn('金字塔资源缺失，使用训练仓');
     map = await loadMap('depot', root);
   }
@@ -78,7 +80,7 @@ async function createHost({
   const [shell, entry] = await Promise.all(
     ['index.html', 'client/infection/index.html'].map((file) => readFile(resolve(base, file), 'utf8'))
   );
-  const shared = shell.match(/<!-- match-ui:start -->([\s\S]+?)<!-- match-ui:end -->/);
+  const shared = shell.match(/(<div id="loading-screen"[\s\S]+?)<!-- match-ui:end -->/);
   if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
   files.set('/', ['text/html; charset=utf-8', entry.replace('<!-- match-ui -->', () => shared[1])]);
   if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
@@ -206,14 +208,20 @@ async function createHost({
       );
     }
     const file = files.get(path);
-    if (path === '/directory') {
+    if (path === '/room-directory.json' || path === '/internal-rooms.json') {
+      const rows = [...rooms.values()].map((room) => room.directoryEntry());
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(
         JSON.stringify(
-          ['1', '2', '3', '4'].map((id) => {
-            const room = rooms.get(id);
-            return { id, seats: room?.peers.size || 0, phase: room?.match.state.phase || 'warmup' };
-          })
+          path === '/room-directory.json'
+            ? rows.filter((row) => row.humans)
+            : {
+                rooms: [...rooms.keys()],
+                totalRooms: rooms.size,
+                maxRooms,
+                humans: rows.reduce((n, r) => n + r.humans, 0),
+                bots: rows.reduce((n, r) => n + r.bots, 0),
+              }
         )
       );
     }
@@ -233,17 +241,20 @@ async function createHost({
   });
   const wss = new WebSocketServer({
     server: http,
-    path: '/match',
+    path: '/ws',
     maxPayload: 1024,
     perMessageDeflate: false,
-    verifyClient: ({ origin, req }) => !origin || origin === 'http://' + req.headers.host,
+    verifyClient: ({ origin, req }) =>
+      !origin ||
+      origin === 'http://' + req.headers.host ||
+      (process.env.DUSTII_PRIVATE_MAP_ID && req.headers['x-cs2-gateway'] === '1'),
   });
   wss.on('connection', (socket) => {
     let room,
       peer,
       rate = 0,
       epoch = performance.now();
-    const timeout = setTimeout(() => socket.close(4000, '加入超时'), 5000);
+    const timeout = setTimeout(() => socket.close(4000, '加入超时'), 30000);
     socket.alive = true;
     socket.on('pong', () => (socket.alive = true));
     socket.on('error', () => socket.terminate());
@@ -262,14 +273,42 @@ async function createHost({
       try {
         const msg = JSON.parse(bytes.toString());
         if (!peer) {
-          if (msg?.type !== 'join' || msg.version !== protocol || !['1', '2', '3', '4'].includes(msg.room))
-            throw Error('无效房间或版本');
-          if (!rooms.has(msg.room)) {
-            if (rooms.size >= maxRooms) throw Error('测试节点房间已满');
-            rooms.set(msg.room, new Room(msg.room, { map, nav, catalog, roster }));
+          if (msg?.type !== 'join' || msg.version !== protocol || msg.mode !== 'infection')
+            throw Error('无效模式或版本');
+          const code = typeof msg.room === 'string' ? msg.room.trim().toUpperCase() : '';
+          const password = roomPassword(msg.password);
+          if (msg.existing || code || msg.resumeToken) {
+            room = rooms.get(code);
+            if (!room) {
+              return socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'ROOM_GONE',
+                  message: '房间已经关闭，请返回大厅重新选择',
+                })
+              );
+            }
+            if (room.password && !room.peers.has(msg.resumeToken) && !tokensMatch(room.password, password)) {
+              socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: password ? 'WRONG_PASSWORD' : 'PASSWORD_REQUIRED',
+                  message: password ? '房间密码错误，请核对后重试。' : '请输入房间密码。',
+                })
+              );
+              return;
+            }
+          } else {
+            if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
+            room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password });
           }
-          room = rooms.get(msg.room);
+          if (!room.peers.has(msg.resumeToken) && !room.directoryEntry().joinable) {
+            return socket.send(
+              JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
+            );
+          }
           peer = room.connect(socket, msg);
+          rooms.set(room.key, room);
           clearTimeout(timeout);
         } else if (msg?.type === 'input' && !peer.waiting) room.match.input(peer.id, msg);
       } catch (e) {
@@ -332,10 +371,19 @@ async function createHost({
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const host = await launch({
-    port: Number(process.env.INFECTION_PORT || 39731),
+    port: Number(process.env.PORT ?? process.env.INFECTION_PORT ?? 39731),
+    maxRooms: Number(process.env.DUST2_PRIVATE_MAX_ROOMS || 4),
     key: process.env.INFECTION_MAP || 'pyramid',
   });
-  console.log(host.map.name, 'http://127.0.0.1:' + host.port);
+  if (process.env.DUSTII_PRIVATE_MAP_ID)
+    console.log(
+      JSON.stringify({
+        service: 'dust2-private-game',
+        mapId: process.env.DUSTII_PRIVATE_MAP_ID,
+        port: host.port,
+      })
+    );
+  else console.log(host.map.name, 'http://127.0.0.1:' + host.port);
   process.once('SIGTERM', host.close);
   process.once('SIGINT', host.close);
 }

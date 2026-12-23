@@ -1,3 +1,4 @@
+import { newRoomCode, roomPassword, tokensMatch } from './room-access.js';
 import { isMusicKit, roomMusicKits } from '../shared/music-kits.js';
 import {snapshotForSide,snapshotForPlayer} from './snapshot-view.js';
 import { createServer } from 'node:http';
@@ -5,7 +6,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { PRIMARY_WEAPONS } from '../shared/weapons.js';
 import { normalizeSkinLoadout } from '../shared/skins.js';
@@ -126,7 +127,7 @@ function joinSettings(msg) {
   if (msg.visibility !== undefined && !['public','private'].includes(msg.visibility)) return { error: '无效的房间可见性。' };
   const name = (msg.name || 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20) || 'Player';
   const room = (msg.room || '').trim().toUpperCase();
-  const password = (msg.password || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 24);
+  const password = roomPassword(msg.password);
   if (room && !/^[A-Z0-9]{4,12}$/.test(room)) return { error: '房间码应为 4–12 位英文字母或数字。' };
   const mode = msg.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
   const team = ['T', 'CT'].includes(msg.team) ? msg.team : 'auto';
@@ -145,12 +146,6 @@ function joinSettings(msg) {
   const resumeToken = typeof msg.resumeToken === 'string' && /^[a-f0-9]{16,64}$/i.test(msg.resumeToken.trim()) ? msg.resumeToken.trim() : null;
   const playerUid = typeof msg.playerUid === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(msg.playerUid.trim()) ? msg.playerUid.trim() : null;
   return { name, room, password, mode, team, bots, botDifficulty, winTarget, primary, musicKit:msg.musicKit, visibility:msg.visibility, weaponLoadout:msg.weaponLoadout,skins:normalizeSkinLoadout(msg.skins),agents:normalizeAgentLoadout(msg.agents),movementProtocol:msg.movementProtocol===1?1:0,shotProtocol:msg.shotProtocol===1?1:0, resumeToken, playerUid };
-}
-
-function tokensMatch(expected, actual) {
-  if (typeof expected !== 'string' || typeof actual !== 'string') return false;
-  const a = Buffer.from(expected), b = Buffer.from(actual);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Start the authoritative server after loading collision geometry. No external services. */
@@ -732,7 +727,7 @@ export async function startGameServer({
           error(socket, 'ANTICHEAT_BANNED', `检测到异常作弊行为，当前账号已被封禁（剩余${formatBanRemaining(ban.remainingSec)}）。`);
           return;
         }
-        if (!settings.room) { do { settings.room = randomBytes(3).toString('hex').toUpperCase(); } while (rooms.has(settings.room)); }
+        if (!settings.room) settings.room = newRoomCode(rooms);
         let room = rooms.get(settings.room), created = false;
         if(effectiveMsg.existing===true&&!room){error(socket,'ROOM_GONE','房间已经关闭，请在大厅选择有玩家的房间。');return;}
         if (room && effectiveMsg.existing === true && !room.joinable) {

@@ -1,3 +1,13 @@
+import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
+import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
+import { consumeDirectoryJoin } from '../../scripts/maps/mode-ui/room-directory.js';
+import {
+  recommendSameMap,
+  consumeStagedRoomPassword,
+  clearStagedRoomPassword,
+  promptRoomPassword,
+  copyRoomInvite,
+} from '../room-access.js';
 import '../mobile-layout.css';
 import { HUD } from '../hud.js';
 import { renderMatchRadar } from '../match-radar.js';
@@ -56,6 +66,54 @@ const crosshair = new Crosshair($('crosshair'), {
   settings: preferences.readJSON('dust2.cs-settings.v1').crosshair,
   getViewport: () => ({ width: innerWidth, height: innerHeight }),
 });
+const query = new URLSearchParams(location.search);
+const route = parseMatchRoute(location.href);
+const mapId = route?.mapId || 'de_pyramid';
+const requested = consumeDirectoryJoin(new URL(location.href), () => {});
+room = requested?.code || (query.get('room') || '').toUpperCase();
+const triedRooms = new Set();
+const primary = query.get('primary') || preferences.readJSON('duskrain.map-graphics.v1').primary;
+const weapon = Object.hasOwn(arsenals, primary) && primary !== 'deagle' ? primary : 'ak47';
+let password =
+  requested?.quickJoin || (!room && !query.has('locked'))
+    ? ''
+    : consumeStagedRoomPassword(mapId, room, !!room);
+function leave() {
+  clearStagedRoomPassword();
+  playing = false;
+  clearTimeout(timeout);
+  socket?.close();
+  renderer?.setAnimationLoop(null);
+  location.replace(lobbyHref());
+}
+$('cancel-load').onclick = $('back-load').onclick = leave;
+$('retry-load').onclick = () => location.reload();
+$('loading-screen').querySelector('.wordmark').href = lobbyHref();
+$('loading-screen').querySelector('.loading-tactical img').remove();
+$('loading-screen').querySelector('h1').textContent = 'PYRAMID';
+$('loading-screen').querySelector('.loading-location').textContent = '日轮石室';
+$('loading-screen').querySelector('.loading-map-title p').textContent =
+  '占领高台，守住通道。最后三名队员可变身守卫。';
+if (location.pathname.startsWith('/perf/'))
+  $('loading-screen').style.setProperty(
+    '--loading-map-cover',
+    'url("/perf/mode-previews/' + mapId + '-thumb.jpg")'
+  );
+text('loading-mode', '生化对抗 · 16 人');
+text('loading-team', '随机感染');
+text('loading-weapon', weapon.toUpperCase());
+text('loading-tip', '枪击可以暂时击倒感染者，近战可永久淘汰。');
+text('load-bytes', '空位自动补齐 · 开战后加入下回合入场');
+function loading(step, label) {
+  text('load-label', label);
+  $('loading-screen')
+    .querySelectorAll('[data-load-step]')
+    .forEach((el, i) => el.classList.toggle('active', i === step));
+  text('load-percent', step + 1 + ' / 3');
+  $('load-fill').style.width = ((step + 1) * 100) / 3 + '%';
+}
+$('loading-screen').hidden = false;
+loading(0, '正在获取地图资源');
 hydrateHomeImages();
 const display = new HUD({ loadRadar: false });
 const time = () => performance.now() / 1000;
@@ -137,7 +195,7 @@ const input = controls({
     touch = enabled;
   },
   inspect: () => models?.inspect(),
-  leave: () => stop('已退出本局'),
+  leave,
 });
 setInterval(send, 1000 / 30);
 function resize() {
@@ -407,29 +465,99 @@ function stop(msg) {
   life = '';
   resume = null;
   retries = 0;
-  $('menu').hidden = false;
+  $('loading-screen').hidden = false;
+  $('loading-error').hidden = false;
+  $('loading-spinner').hidden = true;
   document.body.classList.remove('playing');
   $('crosshair').hidden = true;
   display.reset();
   $('hud').hidden = true;
   scope.update({ weapon: {} });
 
-  text('status', msg);
-  text('play', '进入对局');
+  $('match-password-prompt')?.remove();
+  text('loading-error-text', msg);
+}
+async function retryQuickJoin(message) {
+  triedRooms.add(room);
+  const old = socket;
+  socket = null;
+  old.close();
+  loading(2, '正在切换空闲房间');
+  const rec = await recommendSameMap('infection', mapId, triedRooms);
+  if (!playing) return;
+  if (
+    rec?.action === 'join' &&
+    rec.room?.mapId === mapId &&
+    rec.room.mode === 'infection' &&
+    !triedRooms.has(rec.room.code)
+  ) {
+    room = rec.room.code;
+  } else if (rec?.action === 'create' && rec.mapId === mapId && rec.mode === 'infection') {
+    room = '';
+  } else return stop(rec?.message || message);
+  connect();
 }
 function connect() {
-  const endpoint = new URL('match', location.href);
+  const endpoint = new URL('ws', location.href);
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = (socket = new WebSocket(endpoint));
   lastFrame = time();
-  ws.onopen = () =>
-    ws.send(JSON.stringify({ type: 'join', version: protocol, room, resume, weapon: $('loadout').value }));
+  const join = () =>
+    ws.send(
+      JSON.stringify({
+        type: 'join',
+        mode: 'infection',
+        version: protocol,
+        room,
+        existing: !!room,
+        resumeToken: resume,
+        weapon,
+        password,
+      })
+    );
+  ws.onopen = join;
   ws.onmessage = (ev) => {
     if (ws !== socket) return;
     const msg = JSON.parse(ev.data);
-    if (msg.type === 'joined') {
+    if (msg.type === 'error') {
+      if (
+        !resume &&
+        room &&
+        requested?.quickJoin &&
+        triedRooms.size < 5 &&
+        isAutoSwitchableJoinError(msg.code, msg.message)
+      ) {
+        return retryQuickJoin(msg.message);
+      }
+      if (!['PASSWORD_REQUIRED', 'WRONG_PASSWORD'].includes(msg.code)) return stop(msg.message);
+      clearStagedRoomPassword();
+      promptRoomPassword({
+        roomCode: room,
+        message: msg.message,
+        isWrong: msg.code === 'WRONG_PASSWORD',
+      }).then((value) => {
+        if (!value) return leave();
+        password = value;
+        if (ws === socket && ws.readyState === 1) join();
+      });
+      return;
+    }
+    if (msg.type === 'welcome') {
+      room = msg.room;
+      password = '';
+      clearStagedRoomPassword();
+      const invite = new URL(location.pathname, location.href);
+      invite.search = new URLSearchParams({ room, join: '1', matchMode: 'infection' });
+      history.replaceState(null, '', invite.href);
+      $('invite-button').onclick = $('pause-invite').onclick = () => copyRoomInvite(invite, room, display);
+      if (!$('loading-screen').hidden) {
+        $('loading-screen').hidden = true;
+        $('hud').hidden = false;
+        document.body.classList.add('playing');
+        input.start();
+      }
       id = msg.id;
-      resume = msg.resume;
+      resume = msg.resumeToken;
       return;
     }
     if (msg.type !== 'frame') return;
@@ -486,7 +614,8 @@ function connect() {
   };
 }
 setInterval(() => {
-  if (playing && socket?.readyState === 1 && time() - lastFrame > 5) socket.close();
+  if (playing && !$('match-password-prompt') && socket?.readyState === 1 && time() - lastFrame > 5)
+    socket.close();
 }, 1000);
 function frame() {
   const t = time(),
@@ -564,15 +693,14 @@ function frame() {
   );
 }
 async function boot() {
-  $('return').hidden = location.pathname !== '/perf/infection/';
+  if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');
+  if ((query.has('join') || query.has('room')) && !/^[A-Z0-9]{4,12}$/.test(room)) return stop('房间码无效');
   config = await (await fetch('config')).json();
+  $('loading-screen').querySelector('.loading-location').textContent = config.map.name;
+  $('loading-screen').querySelector('h1').textContent = config.map.key.toUpperCase();
   radar = radarLayer(config.map.radar);
-  text('name', config.map.name);
-  document.title = config.map.name + ' · 感染对抗';
-  for (const id of Object.keys(arsenals))
-    if (id !== 'deagle') $('loadout').add(new Option(id.toUpperCase(), id));
-  if (touch)
-    text('help', '左右开火，滑屏转向。底部切换武器，靠近补给箱长按拾取。检视键会随身份切换为技能键。');
+  document.title = config.map.name + ' · 生化对抗';
+  loading(1, '正在准备场景与武器');
   world = new T.Scene();
   camera = new T.PerspectiveCamera(75, 1, 0.03, 180);
   renderer = new T.WebGLRenderer({ canvas: $('world'), antialias: !touch, alpha: false });
@@ -584,62 +712,18 @@ async function boot() {
     prepareAssets(config.models),
   ]);
   models = actors(world, camera, config.catalog, sources);
-  models.preload($('loadout').value);
-  $('loadout').onchange = () => models.preload($('loadout').value);
+  models.preload(weapon);
   renderer.setAnimationLoop(frame);
-  text('status', config.map.name + '　·　30 Hz 对战　/　空位自动补人');
-  text('play', '进入对局');
-  $('play').disabled = false;
-  let pending = false;
-  async function refreshRooms() {
-    if (pending || playing || document.hidden) return;
-    pending = true;
-    try {
-      const rows = await (await fetch('directory', { cache: 'no-store' })).json();
-      for (const option of $('room').options) {
-        const row = rows.find((r) => r.id === option.value);
-        option.dataset.label ??= option.textContent;
-        const phase = row.phase === 'warmup' ? '准备' : row.phase === 'ended' ? '结算' : '对局';
-        option.textContent = option.dataset.label + ' · ' + row.seats + '/16 ' + (row.seats ? phase : '');
-        option.disabled = row.seats >= 16;
-      }
-      if ($('room').selectedOptions[0]?.disabled) {
-        const free = [...$('room').options].find((o) => !o.disabled);
-        if (free) $('room').value = free.value;
-      }
-      if (!playing) {
-        $('play').disabled = [...$('room').options].every((o) => o.disabled);
-        text('play', $('play').disabled ? '房间已满' : '进入对局');
-      }
-    } catch {
-      /* join validates capacity even if the directory is temporarily unavailable */
-    } finally {
-      pending = false;
-    }
-  }
-  refreshRooms();
-  setInterval(refreshRooms, 4000);
-  $('play').onclick = () => {
-    room = $('room').value;
-    playing = true;
-    $('menu').hidden = true;
-    $('hud').hidden = false;
-    document.body.classList.add('playing');
-    $('aim').hidden = touch;
-    input.start();
-    models.preload('deagle');
-    audio.preload('deagle');
-    models.preload('knife');
-    crosshair.refreshLayout();
-    for (const key of [$('loadout').value, 'slash', 'reload', 'blast']) audio.preload(key);
-    banner('正在加入…');
-    connect();
-  };
+  playing = true;
+  models.preload('deagle');
+  audio.preload('deagle');
+  models.preload('knife');
+  crosshair.refreshLayout();
+  for (const key of [weapon, 'slash', 'reload', 'blast']) audio.preload(key);
+  loading(2, '正在加入房间');
+  connect();
 }
 boot().catch((e) => {
   console.error(e);
-  text('status', '加载失败，请重新载入');
-  text('play', '重新载入');
-  $('play').disabled = false;
-  $('play').onclick = () => location.reload();
+  stop('加载失败，请重新载入');
 });

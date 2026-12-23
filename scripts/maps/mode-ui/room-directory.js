@@ -2,7 +2,7 @@ import {fetchGameApi} from './origin-failover.js';
 
 const roomCode = /^[A-Z0-9]{4,12}$/;
 const mapId = /^de_[a-z0-9_]+$/;
-const modeLabels = {defuse:'竞技爆破', deathmatch:'团队死斗'};
+export const modeLabels = {defuse:'竞技爆破', deathmatch:'团队死斗', infection:'生化对抗'};
 
 const BROAD_REGION_RULES = [
   ['华中', /华中|襄阳|十堰|武汉|宜昌|荆州|黄石|孝感|湖北|郑州|洛阳|开封|河南|长沙|株洲|湘潭|衡阳|湖南|南昌|赣州|江西|xiangyang|shiyan|wuhan|hubei|zhengzhou|henan|changsha|hunan|nanchang|jiangxi|huazhong|\bwh\b|\bxy\b/i],

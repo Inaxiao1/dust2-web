@@ -18,45 +18,6 @@ body.infection {
   pointer-events: none;
   background: radial-gradient(ellipse, transparent 38%, var(--tint) 138%);
 }
-.infection #menu {
-  background: linear-gradient(90deg, #0e1219ed, #141a23a1);
-  overflow: auto;
-  touch-action: pan-y;
-  padding: 16px;
-  align-items: safe center;
-}
-.infection #menu main {
-  width: min(100%, 500px);
-  max-height: none;
-  padding: clamp(16px, 3vw, 32px);
-  color: var(--ig-ink);
-  background: var(--ig-card);
-  border: 1px solid var(--ig-line);
-  box-shadow: 0 16px 45px #0007;
-}
-#menu h1 {
-  font-size: clamp(23px, 3.2vw, 34px);
-  margin: 10px 0;
-}
-#menu p,
-#menu #help,
-#menu #status {
-  color: var(--ig-ink-2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-#menu .row {
-  display: flex;
-  gap: 14px;
-  margin: 16px 0;
-}
-#menu label {
-  flex: 1;
-  color: var(--ig-ink-2);
-  font-size: 13px;
-}
-#menu select,
-#menu #setup,
 #aim {
   display: block;
   width: 100%;
@@ -66,23 +27,6 @@ body.infection {
   margin-top: 6px;
   padding: 10px;
   cursor: pointer;
-}
-#menu #setup,
-#menu #play {
-  min-height: 40px;
-  margin: 5px 0;
-  width: 100%;
-}
-#menu #return {
-  color: var(--ig-gold-soft);
-  display: inline-block;
-  margin: 10px 0;
-  text-decoration: none;
-}
-#menu #help {
-  font-size: 11px;
-  color: var(--ig-ink-2);
-  margin-top: 10px;
 }
 #aim {
   position: fixed;
@@ -103,7 +47,6 @@ body.infection {
 #pause-menu .settings label:not(:has(#volume)),
 #pause-menu .pause-texture-status,
 #pause-menu .utility-row button:not(#game-settings),
-#pause-invite,
 #settings-menu [data-tab='video'],
 #settings-menu .mouse-status-pills,
 #touch-controls [data-action='chatTeam'],
@@ -171,7 +114,6 @@ body.infection {
 }
 #touch-controls [hidden],
 body.infection [hidden],
-body.infection #menu[hidden],
 body.infection #aim[hidden] {
   display: none !important;
 }
@@ -186,22 +128,6 @@ body.infection #aim[hidden] {
   }
   #identity {
     bottom: 48px;
-  }
-  .infection #menu main {
-    padding: 14px;
-  }
-  #menu .row {
-    margin: 8px 0;
-  }
-  #menu h1 {
-    margin: 3px 0;
-  }
-  #menu p {
-    margin: 4px 0;
-    font-size: 12px;
-  }
-  #menu #help {
-    display: none;
   }
 }
 .infection #scoreboard .scoreboard-card {
@@ -378,4 +304,8 @@ body.infection #touch-controls [data-layout-id][hidden] {
   color: var(--ig-ink);
   background: var(--ig-btn);
   border: 1px solid var(--ig-line);
+}
+
+.infection .loading-image {
+  background-image: var(--loading-map-cover, none);
 }

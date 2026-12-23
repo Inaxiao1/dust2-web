@@ -1898,3 +1898,25 @@ html.arena-theme {
   #onlineRooms .directory-thumb { max-width:88px; }
   #onlineRooms .directory-join { min-height:44px; align-self:center; }
 }
+
+.command-mode-pills.has-extra-mode { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.command-mode-pills.has-extra-mode .cmd-pill { padding-inline: clamp(3px, .55vw, 10px); white-space: nowrap; }
+.cs-choice-row.has-extra-mode { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cs-choice-row.has-extra-mode .cs-choice { min-width: 0; padding-inline: 6px; }
+#primaryChoices { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
+#primaryChoices .cs-seg { padding-inline: 3px; }
+.cs-modal-overlay [hidden], .command-mode-pills [hidden], .stage-map-tile[hidden],
+#quickOfflineBtn[hidden], #quickOfflineMobile[hidden] { display: none !important; }
+
+.cs-map-grid.single-map { grid-template-columns: 1fr; }
+.cs-map-grid.single-map .cs-map-card { aspect-ratio: 16/9; max-height: 42dvh; padding: 12px; }
+.cs-map-grid.single-map .cs-map-card strong { font-size: clamp(14px, 1.35vw, 20px); }
+@media (max-height: 490px) {
+  #customModal.auto-roster .cs-modal-col { gap: 8px; }
+  #customModal.auto-roster .cs-field { gap: 4px; }
+  #customModal.auto-roster .cs-choice { min-height: 34px; padding-block: 5px; text-align: center; align-items: center; }
+  #customModal.auto-roster .cs-choice small,
+  #customModal.auto-roster .cs-modal-col[data-accent="gold"] > h3 { display: none; }
+  #customModal.auto-roster .cs-input { height: 34px; padding-block: 5px; }
+  #primaryChoices .cs-seg { padding-block: 5px; }
+}

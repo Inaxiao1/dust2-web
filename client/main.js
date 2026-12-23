@@ -1,3 +1,4 @@
+import { recommendSameMap, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
 import '../shared/compat-polyfill.js';
 import {replaceRoomUrl} from './room-history.js';
 import {startingPistolForTeam} from '../shared/weapon-loadout.js';
@@ -92,7 +93,7 @@ import { connectionTarget } from './connection-target.js';
 import {knifeInterval} from '../shared/melee.js';
 import {privateCompatibilityError} from './private-game-config.js';
 import {roomLocalAssets} from './room-local-assets.js';
-import {getStaticRuntime,parseMatchRoute,lobbyHref,fetchGameApi} from '../shared/static-runtime.js';
+import {getStaticRuntime,parseMatchRoute,lobbyHref} from '../shared/static-runtime.js';
 import {recordRecentMatchPlayers,cleanHttpOrigin} from '../scripts/maps/mode-ui/recent-players.js';
 
 import {expandGlassState} from '../shared/private-map-breakables.js';
@@ -100,75 +101,11 @@ import './ingame-mw.css';
 const privateMap=globalThis.__DUST2_PRIVATE_MAP__||null;
 const TICKET_STORAGE_KEY='cs.join.ticket.v1';
 const RESUME_STORAGE_KEY='cs.resume.v1';
-const ROOM_PASSWORD_STORAGE_KEY='cs.room.password.v1';
 let pendingRoomPassword='';
 let selectedWinTarget=null;
-function consumeStagedRoomPassword(expectedMapId,expectedRoomCode,isExisting){
-  try{
-    const raw=sessionStorage.getItem(ROOM_PASSWORD_STORAGE_KEY);
-    if(!raw)return '';
-    const entry=JSON.parse(raw);
-    if(!entry||typeof entry.password!=='string'||!entry.password.trim()){sessionStorage.removeItem(ROOM_PASSWORD_STORAGE_KEY);return '';}
-    if(entry.at&&Date.now()-Number(entry.at)>5*60*1000){sessionStorage.removeItem(ROOM_PASSWORD_STORAGE_KEY);return '';}
-    if(expectedMapId&&entry.mapId&&entry.mapId!==expectedMapId)return '';
-    if(isExisting){
-      if(entry.mode==='create')return '';
-      if(entry.room&&expectedRoomCode&&entry.room!==expectedRoomCode)return '';
-    }else if(entry.mode==='join'){
-      return '';
-    }
-    return entry.password.trim().slice(0,24);
-  }catch{return '';}
-}
 function clearStagedRoomPassword(){
   pendingRoomPassword='';
-  try{sessionStorage.removeItem(ROOM_PASSWORD_STORAGE_KEY);}catch{}
-}
-function promptRoomPassword({roomCode='',message='',isWrong=false}={}){
-  return new Promise(resolve=>{
-    const prev=document.getElementById('match-password-prompt');
-    if(prev)prev.remove();
-    const overlay=document.createElement('div');
-    overlay.id='match-password-prompt';
-    overlay.className='overlay';
-    overlay.style.cssText='z-index:140;background:rgba(10,16,21,0.84);backdrop-filter:blur(10px);';
-    overlay.setAttribute('role','dialog');
-    overlay.setAttribute('aria-modal','true');
-    overlay.innerHTML=`
-      <section style="width:min(420px,92vw);background:#152024fa;border:1px solid #ffffff28;padding:22px 24px;box-shadow:0 24px 80px #000b;color:#eff2ed;display:flex;flex-direction:column;gap:12px;">
-        <div>
-          <span style="display:block;font-size:10.5px;font-weight:700;letter-spacing:0.16em;color:#e3bd6b;margin-bottom:4px;">LOCKED ROOM</span>
-          <h2 style="margin:0;font-size:21px;">输入房间密码${roomCode?` · ${roomCode}`:''}</h2>
-        </div>
-        <p style="margin:0;font-size:12.5px;line-height:1.55;color:${isWrong?'#f4a4a4':'#aabac0'};"></p>
-        <form style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;border:1px solid #ffffff30;background:#0e171c;">
-            <input type="password" maxlength="24" autocomplete="off" placeholder="请输入房间密码" style="flex:1;min-width:0;border:0;background:transparent;color:#eff2ed;padding:10px 12px;font-size:13.5px;outline:none;">
-          </div>
-          <div style="display:flex;justify-content:flex-end;gap:10px;">
-            <button type="button" data-pw-cancel style="padding:9px 15px;border:1px solid #ffffff28;background:#213139;color:#e8efeb;font-size:12.5px;font-weight:600;cursor:pointer;">返回大厅</button>
-            <button type="submit" style="padding:9px 18px;border:1px solid #f0cf84;background:linear-gradient(135deg,#ecc97b 0%,#d9ae52 100%);color:#161d21;font-size:12.5px;font-weight:800;cursor:pointer;">验证并进入 →</button>
-          </div>
-        </form>
-      </section>
-    `;
-    const msgEl=overlay.querySelector('p');
-    msgEl.textContent=message||'该房间已设密码保护，请输入房间密码后加入。';
-    const input=overlay.querySelector('input');
-    const cancelBtn=overlay.querySelector('[data-pw-cancel]');
-    const form=overlay.querySelector('form');
-    const finish=(val)=>{overlay.remove();resolve(val);};
-    cancelBtn.onclick=()=>finish(null);
-    overlay.addEventListener('keydown',e=>{if(e.code==='Escape'){e.preventDefault();finish(null);}});
-    form.onsubmit=(e)=>{
-      e.preventDefault();
-      const val=input.value.trim().slice(0,24);
-      if(!val){msgEl.textContent='请输入房间密码。';msgEl.style.color='#f4a4a4';input.focus();return;}
-      finish(val);
-    };
-    document.body.append(overlay);
-    setTimeout(()=>input.focus(),20);
-  });
+  clearPassword();
 }
 function consumeJoinTicket(expectedMapId){
   try{
@@ -956,19 +893,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   $('load-bytes').textContent=cleanFailed?`房间 ${cleanFailed} 已满或已结束，无需重新加载地图`:(reasonMessage||'当前房间不可用，正在切换');
   $('load-files').textContent=`自动换房 ${autoSwitchSession.attempts}/${autoSwitchSession.maxAttempts} · 保留当前地图缓存`;
   $('load-rate').textContent='';
-  const params=new URLSearchParams({
-    mode:wantedMode,
-    preferredMap:mapId,
-    sameMap:'1',
-    ...(autoSwitchSession.triedRooms.size?{exclude:[...autoSwitchSession.triedRooms].join(',')}:{}),
-  });
-  let rec=null;
-  if(isPortalMatchRoute){
-    try{
-      const {response}=await fetchGameApi('/perf/quick-join.json?'+params,{cache:'no-store',timeoutMs:3500});
-      if(response.ok)rec=await response.json();
-    }catch{}
-  }
+  const rec=isPortalMatchRoute ? await recommendSameMap(wantedMode,mapId,autoSwitchSession.triedRooms) : null;
   if(!rec){
     const createMode=$('mode').value==='deathmatch'?'deathmatch':'defuse';
     selectedWinTarget=QUICK_JOIN_WIN_TARGETS[createMode];
@@ -1979,7 +1904,7 @@ function showMenu(){
 }
 function toggleBuy(){if(!connected)return;if(!self?.alive&&$('buy-menu').hidden){hud.toast('阵亡时无法购买，重生或下一回合后可打开商店。');return;}if($('buy-menu').hidden){$('buy-menu').hidden=false;$('pause-menu').hidden=true;mouseFire=false;resetScope();exitDragFallback();clearGameInput();shop.update({player:{...self,skins:skins.loadout,weaponLoadout:myId===connectionId?armory.loadout:null},mode,round:snapshot?.round,time:snapshot?.time});releasePointerLockSafely();$('close-buy').focus();}else{$('buy-menu').hidden=true;lockPointer({allowFallbackResume:true});}}
 
-async function invite(){if(!room)return;if(connection.offline){hud.toast('当前是本机练习；与朋友对战请使用“在线联机”启动入口');return;}let url=new URL(location.href);url.searchParams.set('room',room);if(inviteBase){url=new URL(inviteBase);url.searchParams.set('room',room);}try{await navigator.clipboard.writeText(url.href);hud.toast('邀请链接已复制，发送给朋友即可加入');}catch{hud.toast(`房间 ${room} · ${url.href}`);}}
+async function invite(){if(!room)return;if(connection.offline){hud.toast('当前是本机练习；与朋友对战请使用“在线联机”启动入口');return;}let url=new URL(location.href);url.searchParams.set('room',room);if(inviteBase){url=new URL(inviteBase);url.searchParams.set('room',room);}return copyRoomInvite(url,room,hud);}
 function syncPauseVisualUI(){
   const styleSelect=$('pause-visual-style');
   if(styleSelect&&styleSelect.value!==visualStyle)styleSelect.value=visualStyle;

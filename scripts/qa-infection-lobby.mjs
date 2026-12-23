@@ -1,0 +1,183 @@
+// Run a real loopback lobby and lazy map worker. Never contact external game nodes.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+
+const { chromium } = await import(process.env.INFECTION_PLAYWRIGHT || 'playwright');
+const output = await mkdtemp(join(tmpdir(), 'cs-mode-qa-'));
+const b = await chromium.launch({
+  executablePath: process.env.CHROME_BIN,
+  args: ['--enable-unsafe-swiftshader'],
+});
+const gateway = spawn(process.execPath, ['server/performance-maps.js'], {
+  env: {
+    ...process.env,
+    PORT: '0',
+    PERF_HOST: '127.0.0.1',
+    PERF_INFECTION: '1',
+    PERF_CONTROL_PLANE_URL: '',
+    PERF_CLUSTER_CONFIG: '',
+    PERF_CLUSTER_PEERS: '',
+  },
+  stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+});
+const exited = once(gateway, 'exit');
+let origin, url;
+const bad = [];
+async function load(t) {
+  const p = await b.newPage({
+    viewport: t ? { width: 844, height: 390 } : { width: 1366, height: 768 },
+    hasTouch: t,
+    isMobile: t,
+  });
+  await p.route('**/*', (r) =>
+    r
+      .request()
+      .url()
+      .startsWith(origin + '/')
+      ? r.continue()
+      : r.abort()
+  );
+  p.on('pageerror', (e) => {
+    bad.push(e.message);
+    console.log('ERROR', e.stack?.slice(0, 350));
+  });
+  p.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('net::ERR_FAILED'))
+      console.log('err', m.text().slice(0, 155));
+  });
+  p.on('response', (r) => {
+    if (r.status() >= 400) {
+      console.log('bad', r.status(), r.url());
+      bad.push(r.url());
+    }
+  });
+  p.on('websocket', (w) => {
+    console.log(w.url());
+    w.on('close', () => console.log('closed'));
+  });
+  p.setDefaultTimeout(9500);
+  await p.goto(url);
+  await p.waitForSelector('[data-quick-mode=infection]');
+  return p;
+}
+const shot = (p, s) => p.screenshot({ path: join(output, s + '.jpg'), quality: 78 });
+const create = (p) => p.locator('#openCustomModal:visible,#openCustomFromBar:visible').first().click();
+let pc, m;
+try {
+  while (!origin)
+    origin = String((await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0]).match(
+      /http:\/\/127\.0\.0\.1:\d+/
+    )?.[0];
+  url = origin + '/perf/';
+  console.log('Screenshots', output);
+  pc = await load(false);
+  for (const mode of ['defuse', 'deathmatch']) {
+    await pc.click('[data-quick-mode=' + mode + ']');
+    await create(pc);
+    await pc.waitForSelector('[data-custom-mode=' + mode + '].active');
+    assert.equal(await pc.locator('#customWinTargetRow button:visible').count(), 3);
+    assert.equal(await pc.locator('.cs-map-card[data-map=de_pyramid]:visible').count(), 0);
+    await pc.click('#closeCustomModal');
+  }
+  await pc.click('[data-quick-mode=infection]');
+  await pc.waitForTimeout(400);
+  await shot(pc, 'lobby');
+  await create(pc);
+  await pc.click('[data-custom-mode=deathmatch]');
+  assert.equal(await pc.locator('.cs-map-card[data-map=de_pyramid]:visible').count(), 0);
+  await pc.click('[data-custom-mode=infection]');
+  assert.equal(await pc.locator('.cs-map-card:visible').count(), 1);
+  await pc.fill('#customRoomPassword', 'test123');
+  await pc.getByText('P90', { exact: true }).first().click();
+  await pc.waitForTimeout(300);
+  await shot(pc, 'modal');
+  await pc.click('#customLaunchBtn');
+  await pc.waitForSelector('#resume-button', { timeout: 22000 });
+  assert.ok(!pc.url().includes('test123'));
+  await pc.click('#resume-button');
+  await pc.waitForSelector('#identity:not(:empty)');
+  await pc.waitForFunction(() => document.querySelector('#hud').innerText.toLowerCase().includes('p90'));
+  await shot(pc, 'pc');
+  const room = new URL(pc.url()).searchParams.get('room');
+  assert.match(room, /^[A-F0-9]{6}$/);
+  await pc.keyboard.press('Escape');
+  m = await load(true);
+  await m.click('[data-quick-mode=infection]');
+  await m.waitForTimeout(400);
+  await shot(m, 'phone');
+  await create(m);
+  await m.waitForTimeout(400);
+  await shot(m, 'create');
+  for (const [width, height] of [
+    [667, 375],
+    [1024, 768],
+    [390, 844],
+    [844, 390],
+  ]) {
+    await m.setViewportSize({ width, height });
+    await m.waitForTimeout(210);
+    const rect = await m.locator('#customLaunchBtn').boundingBox();
+    const password = await m.locator('#customRoomPassword').boundingBox();
+    assert.ok(
+      rect && password && password.y + password.height <= rect.y,
+      'Password field is clipped at ' + width
+    );
+    assert.ok(
+      rect && rect.x >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= height + 1,
+      JSON.stringify({ width, height, rect })
+    );
+    await shot(m, 'create-' + width);
+  }
+  await m.click('#closeCustomModal');
+  await m.click('[data-room="de_pyramid:' + room + '"]');
+  await m.fill('#roomPasswordInput', 'wrong');
+  await m.click('#roomPasswordSubmit');
+  await m.waitForSelector('#match-password-prompt input');
+  assert.ok(!m.url().includes('wrong'));
+  await m.fill('#match-password-prompt input', 'test123');
+  await m.click('#match-password-prompt button[type=submit]');
+  await m.tap('#resume-button');
+  await m.waitForSelector('#identity:not(:empty)');
+  await shot(m, 'match');
+  assert.equal(new URL(m.url()).searchParams.get('room'), room);
+  await m.tap('#touch-controls [data-action=menu]');
+  await m.tap('#leave-button');
+  await m.waitForURL(url);
+  await pc.close();
+  await m.click('#quickJoinBtn');
+  await m.waitForSelector('#resume-button');
+  console.log('quick', m.url());
+  await m.waitForTimeout(950);
+  const listed = await (await fetch(url + 'rooms.json')).json();
+  assert.ok(listed.rooms.some((r) => r.code === new URL(m.url()).searchParams.get('room') && !r.locked));
+  const quickRoom = new URL(m.url()).searchParams.get('room');
+  const other = await load(false);
+  await other.click('[data-quick-mode=infection]');
+  await other.click('#quickJoinBtn');
+  await other.waitForSelector('#resume-button');
+  assert.equal(new URL(other.url()).searchParams.get('room'), quickRoom);
+  await other.goto(url + 'play/de_pyramid/?matchMode=infection&room=NOPE45&join=1&quickJoin=1');
+  await other.waitForSelector('#resume-button');
+  assert.equal(new URL(other.url()).searchParams.get('room'), quickRoom);
+  console.log('public and quick retry ok', quickRoom);
+  await other.goto(url + 'play/de_pyramid/?matchMode=infection&room=NOPE45&join=1');
+  await other.waitForSelector('#loading-error:not([hidden])');
+  assert.match(await other.locator('#loading-error-text').innerText(), /房间已经关闭/);
+  await other.close();
+  assert.deepEqual(bad, []);
+} catch (e) {
+  for (const p of [pc, m])
+    if (p && !p.isClosed()) {
+      console.log(p.url(), (await p.locator('body').innerText()).slice(0, 360));
+      await shot(p, p === pc ? 'failpc' : 'failmb');
+    }
+  throw e;
+} finally {
+  await b.close();
+  gateway.kill();
+  await exited;
+}

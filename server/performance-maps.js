@@ -38,8 +38,6 @@ const port=Number(process.env.PORT || (process.platform === 'win32' ? 33440 : 32
 const host=process.env.PERF_HOST || '127.0.0.1';
 const disableLocalAssets=process.env.PERF_DISABLE_LOCAL_ASSETS==='1';
 const logicGatewayOnly=process.env.PERF_LOGIC_GATEWAY_ONLY==='1';
-const infection=host==='127.0.0.1'&&!logicGatewayOnly&&process.env.PERF_INFECTION_PORT
-  ? (await import('./infection/gateway.js')).infectionGateway(Number(process.env.PERF_INFECTION_PORT)) : null;
 const controlPlaneUrl=(process.env.PERF_CONTROL_PLANE_URL||'').trim().replace(/\/+$/,'');
 const controlPlaneWorkerAuth=(process.env.PERF_WORKER_AUTH_TOKEN||process.env.DUST2_WORKER_AUTH_TOKEN||'').trim();
 const workerMaxRooms=String(Math.max(1,Math.min(24,Number(process.env.DUST2_PRIVATE_MAX_ROOMS)||6)));
@@ -336,6 +334,16 @@ const allowedOrigins=(()=>{
 const catalogPath=path.join(root,'catalog.json');
 let cachedOfflineManifests=null;
 const maps=new Set(JSON.parse(fs.readFileSync(catalogPath)).maps.filter(m=>isPerformanceMap(m.id)).map(m=>m.id));
+// Local map assets and the mode client are available only in the development pool.
+const modeMaps = new Map();
+if(host==='127.0.0.1' && !logicGatewayOnly && !disableLocalAssets && !controlPlaneUrl &&
+   process.env.PERF_INFECTION==='1' && ['Pyramid.glb','points.json'].every(file=>
+     fs.existsSync(path.resolve(repo,'../地图评估/LostCities/Pyramid2/preview',file)))){
+  modeMaps.set('de_pyramid',{id:'de_pyramid',name:'Pyramid',nameZh:'日轮石室',modes:['infection'],
+    preview:'de_pyramid-thumb.jpg',primaryWeapons:Object.keys((await import('../shared/infection.js')).arsenals).filter(id=>id!=='deagle')});
+}
+const poolMaps=[...PERFORMANCE_MAPS,...modeMaps.values()];
+for(const id of modeMaps.keys())maps.add(id);
 const reviewAssets=path.join(repo,'scripts/maps');
 const qualityPacks=disableLocalAssets?new Map():findQualityPacks(root,maps,
   path.resolve(process.env.PERF_QUALITY_MAP_LIBRARY || path.join(root,'..','quality-library')),
@@ -706,6 +714,7 @@ async function spawnWorker(id){
     DUSTII_PERFORMANCE_DIRECTORY:'1',
     DUST2_PRIVATE_MAX_ROOMS:workerMaxRooms,
     DUSTII_PRIVATE_MAP_ID:id,
+    ...(modeMaps.has(id)?{INFECTION_MAP:id.slice(3)}:{}),
     DUSTII_PRIVATE_MAP_DIRECTORY:path.join(root,id),
     DUSTII_PRIVATE_LIBRARY_URL:'/perf',
     ...(server.address()?.port?{
@@ -718,7 +727,7 @@ async function spawnWorker(id){
       DUST2_SERVE_MAP_FILES:process.env.DUST2_SERVE_MAP_FILES??'0',
     }:{}),
   };
-  const child=spawn(process.execPath,['server/private-map-server.js'],{cwd:repo,windowsHide:true,
+  const child=spawn(process.execPath,[modeMaps.has(id)?'server/infection/host.js':'server/private-map-server.js'],{cwd:repo,windowsHide:true,
     env:workerEnv,
     stdio:['ignore','pipe','inherit']});
   const w={id,shard,child,port:0,connections:0,touched:Date.now(),retiring:false,knownRooms:new Set(),lastLoad:null};
@@ -879,7 +888,7 @@ async function selectWorkerForNewRoom(mapId) {
   return best;
 }
 
-const mapInfoById = new Map(PERFORMANCE_MAPS.map(m => [m.id, m]));
+const mapInfoById = new Map(poolMaps.map(m => [m.id, m]));
 
 function decorateClusterRoom(row) {
   const info = mapInfoById.get(row.mapId);
@@ -942,7 +951,7 @@ async function performanceRooms({localOnly=false}={}){
   }
   const active = worker => isReadyWorker(worker) && worker.connections > 0;
   const occupied = [];
-  for (const map of PERFORMANCE_MAPS) {
+  for (const map of poolMaps) {
     for (const worker of mapWorkers(map.id)) {
       if (active(worker)) occupied.push({map, worker});
     }
@@ -1008,7 +1017,10 @@ async function performanceRooms({localOnly=false}={}){
 }
 
 async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
-  const wantedMode = modeParam === 'defuse' || modeParam === 'deathmatch' ? modeParam : 'any';
+  const eligibleMaps = [...modeMaps.values()].filter(map => map.modes.includes(modeParam));
+  const modeMap = eligibleMaps.find(map => map.id === preferredMap) || eligibleMaps[0];
+  if (modeParam === 'infection' && !modeMap) return { action:'full', message:'该模式暂未开放' };
+  const wantedMode = (modeMap || modeParam === 'defuse' || modeParam === 'deathmatch') ? modeParam : 'any';
   const sameMap = options?.sameMap === true;
   const excludeSet = parseExcludeRooms(options?.exclude);
   if (controlPlaneUrl) {
@@ -1115,11 +1127,13 @@ async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
   for (const n of rankedNodes) {
     if (n.publicWsOrigin && !createWsOrigins.includes(n.publicWsOrigin)) createWsOrigins.push(n.publicWsOrigin);
   }
-  const fallbackMap = maps.has(preferredMap) ? preferredMap : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]);
-  const fallbackMode = wantedMode === 'deathmatch' ? 'deathmatch' : 'defuse';
+  const standardMap = maps.has(preferredMap) && !modeMaps.has(preferredMap)
+    ? preferredMap : (maps.has('de_dust2') ? 'de_dust2' : [...maps].find(id => !modeMaps.has(id)));
+  const fallbackMap = modeMap?.id || standardMap;
+  const fallbackMode = wantedMode === 'any' ? 'defuse' : wantedMode;
   const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
-  const timeLimitSeconds = roomTimeLimitSeconds(fallbackMode, winTarget);
-  const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(winTarget), ...(clusterPeers.length ? { node: bestNode.id } : {}) });
+  const timeLimitSeconds = winTarget ? roomTimeLimitSeconds(fallbackMode, winTarget) : undefined;
+  const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, ...(winTarget ? {winTarget:String(winTarget)} : {}), ...(clusterPeers.length ? { node: bestNode.id } : {}) });
   return {
     action: 'create',
     mapId: fallbackMap,
@@ -1273,7 +1287,27 @@ const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://localhost');
   let p=url.pathname;
-  if(infection&&p.startsWith(infection.prefix)){infection.forward(req,res);return;}
+  if(modeMaps.size && p==='/perf/infection/'){res.writeHead(302,{Location:'/perf/?mode=infection'}).end();return;}
+  const modeRoute=/^\/perf\/play\/(de_[a-z0-9]+)\/(.*)$/.exec(p);
+  if(modeRoute && modeMaps.has(modeRoute[1])){
+    const [,id,asset]=modeRoute;
+    if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|sound|models?)\/[\w.-]+)$/.test(asset)){
+      res.writeHead(404).end();return;
+    }
+    if(!asset && (!modeMaps.get(id).modes.includes(url.searchParams.get('matchMode')) || url.searchParams.has('offline'))){
+      res.writeHead(302,{Location:'/perf/?mode=infection'}).end();return;
+    }
+    const worker=await ensureWorker(id);
+    const upstream=http.get({host:'127.0.0.1',port:worker.port,path:'/'+asset,headers:{'accept-encoding':req.headers['accept-encoding']||'identity'}},reply=>{
+      res.writeHead(reply.statusCode,reply.headers);
+      reply.on('error',()=>res.destroy());
+      reply.pipe(res);
+    });
+    res.on('close',()=>upstream.destroy());
+    upstream.on('error',()=>res.headersSent?res.destroy():res.writeHead(503).end());
+    return;
+  }
+  if(modeRoute && !modeRoute[2] && url.searchParams.get('matchMode')==='infection'){res.writeHead(400).end();return;}
   const isInternalRoute=p.startsWith('/perf/internal/')||p.startsWith('/internal/');
   if(!isInternalRoute){
     applyCors(req,res);
@@ -1522,7 +1556,6 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/'){
     if(logicGatewayOnly){json(res,404,{ok:false,error:'UI_DISABLED_LOGIC_GATEWAY'});return;}
-    if(infection){await infection.lobby(path.join(reviewAssets,'mode-ui/index.html'),res);return;}
     file(req,res,path.join(reviewAssets,'mode-ui/index.html'));return;
   }
   if(p==='/perf/rooms.json'){
@@ -1594,7 +1627,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/graphics.json'){
     if(!graphicsCachedBuf){
-      graphicsCachedBuf=Buffer.from(JSON.stringify({maps:PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>({
+      graphicsCachedBuf=Buffer.from(JSON.stringify({maps:poolMaps.filter(({id})=>maps.has(id)).map(({id})=>({
         id,performanceURL:'/perf/play/'+id+'/',qualityURL:qualityPacks.has(id)?'/perf/quality/play/'+id+'/':null,
         qualitySource:qualityPacks.has(id)?'local':null
       }))}));
@@ -1608,6 +1641,9 @@ const server=http.createServer(async(req,res)=>{
     const allowed=kind==='ui'?/\.(?:css|js|mjs|woff2|ttf|svg|png|webp|jpe?g|avif)$/i:/\.(?:webp|png|jpe?g|avif)$/i;
     const directory=path.join(reviewAssets,kind==='ui'?'mode-ui':'mode-previews');
     const isPreviewManifest=kind==='mode-previews'&&name==='previews.json';
+    if(kind==='mode-previews' && [...modeMaps.values()].some(map=>map.preview===name)){
+      file(req,res,path.join(reviewAssets,'local-previews',name));return;
+    }
     const location=allowed.test(name)||isPreviewManifest?safePath(directory,name):null;
     if(!location||!fs.existsSync(location)||!fs.realpathSync(location).startsWith(fs.realpathSync(directory)+path.sep)){res.writeHead(404).end();return;}
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -1640,6 +1676,11 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/perf/catalog.json'){
     if(disableLocalAssets){json(res,404,{ok:false,error:'LOCAL_ASSETS_DISABLED'});return;}
+    if(modeMaps.size){
+      const catalog=JSON.parse(fs.readFileSync(catalogPath));
+      catalog.maps.push(...modeMaps.values());
+      json(res,200,catalog);return;
+    }
     file(req,res,catalogPath);return;
   }
   if(p==='/perf/offline-maps.json'){
@@ -1681,7 +1722,7 @@ const server=http.createServer(async(req,res)=>{
       const {status,data}=await fetchControlPlane('/api/v1/maps');
       json(res,status,data);return;
     }
-    const localPools=PERFORMANCE_MAPS.filter(({id})=>maps.has(id)).map(({id})=>{
+    const localPools=poolMaps.filter(({id})=>maps.has(id)).map(({id})=>{
       const list=mapWorkers(id).filter(isLiveWorker);
       const humans=list.reduce((n,w)=>n+(w.connections||0),0);
       const limit=maxShardsForMap(id);
@@ -2268,14 +2309,14 @@ server.on('upgrade',async(req,socket,head)=>{
   if(allowedOrigins instanceof Set && req.headers.origin && !allowedOrigins.has(req.headers.origin)){
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;
   }
-  if(infection&&req.url.startsWith(infection.prefix)){infection.upgrade(req,socket,head);return;}
   const match=/^\/perf\/(?:quality\/)?play\/(de_[a-z0-9]+)\/ws(\?.*)?$/.exec(req.url);
   if(!match||!maps.has(match[1])||(req.url.startsWith('/perf/quality/')&&!qualityPacks.has(match[1]))){socket.destroy();return;}
   const mapId=match[1],query=match[2]||'';
   if(runtimeLocal.hardMaxHumans>0&&shardWss.clients.size>=runtimeLocal.hardMaxHumans+24){
     socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;
   }
-  if(maxShardsForMap(mapId)>1||mapWorkers(mapId).length>1||runtimeLocal.hardMaxHumans>0||clusterPeers.length>0||clusterConfigPath||toyIdentityVerifier.getMode()!=='off'){
+  if(modeMaps.has(mapId) && req.headers.origin && req.headers.origin!=='http://'+req.headers.host){socket.destroy();return;}
+  if(modeMaps.has(mapId)||maxShardsForMap(mapId)>1||mapWorkers(mapId).length>1||runtimeLocal.hardMaxHumans>0||clusterPeers.length>0||clusterConfigPath||toyIdentityVerifier.getMode()!=='off'){
     shardWss.handleUpgrade(req,socket,head,clientWs=>routeShardedWebSocket(mapId,query,req,clientWs));
     return;
   }
