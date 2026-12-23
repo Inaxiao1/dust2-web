@@ -276,6 +276,8 @@ test('only previews probe capability and log fixed fields without SDK payloads',
   ctx.previewTrace('check.error',Date.now(),error,probe);
   ctx.previewTrace('profile.error',Date.now(),{type:'private',code:'private'});
   await new Promise(resolve=>setImmediate(resolve));
+  ctx.previewTrace('check.error',Date.now(),{message:'toy id not available on host'});
+  assert.equal(logs.at(-1)[2],'host_missing_id');
   assert.deepEqual(calls,['checkInputSafety']);
   assert.deepEqual(logs[0].slice(0,4),['[ToyQA]','check.error','http_error',307044]);
   assert.ok(logs.some(row=>row[1]==='support.yes'));

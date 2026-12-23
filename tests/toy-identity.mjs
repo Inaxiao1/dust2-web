@@ -49,3 +49,19 @@ test('ToyIdentity assigns persistent non-UGC guest operator ID outside Toy envir
   assert.equal(s2.displayName, s1.displayName);
   assert.equal(s2.uid, s1.uid);
 });
+
+test('missing host ID only suppresses futile authorization in author previews',async()=>{
+  for (const [pathname,message,expected] of [
+    ['/toy/preview/author_test/index.html','toy id not available on host',true],
+    ['/toy/anytime-cs/index.html','toy id not available on host',false],
+    ['/toy/preview/author_test/index.html','permission denied',false],
+  ]) {
+    const sdk={async getUserProfile(){throw new Error(message);}};
+    const id=new ToyIdentity({sdk,storage:memoryStorage(),window:{location:{pathname}},document:{}});
+    const state=await id.init();
+    assert.equal(state.previewWithoutId,expected);
+    assert.equal(state.authenticated,false);
+    sdk.getUserProfile=async()=>({toyOpenId:'example',nickname:'test'});
+    assert.equal((await id.init()).previewWithoutId,false);
+  }
+});

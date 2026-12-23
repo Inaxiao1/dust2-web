@@ -363,7 +363,7 @@ function renderToyCard() {
     }
   }
   if (authBtn) {
-    authBtn.hidden = !(s.inToy && !s.authenticated);
+    authBtn.hidden = !(s.inToy && !s.authenticated && !s.previewWithoutId);
     authBtn.disabled = s.status === 'authorizing';
     authBtn.textContent = s.status === 'authorizing' ? '授权中…' : '授权 Toy';
   }

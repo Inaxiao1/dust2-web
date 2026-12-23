@@ -16,7 +16,8 @@ const loaders = new WeakMap();
 export function previewTrace(step, start, error, probe) {
   try {
     if (!globalThis.location?.pathname?.startsWith('/toy/preview/')) return;
-    const type = ['not_logged_in','user_denied','unsupported','invalid_param','http_error','timeout','jsb_error','no_permission'].includes(error?.type)
+    const type = error?.message === 'toy id not available on host' ? 'host_missing_id'
+      : ['not_logged_in','user_denied','unsupported','invalid_param','http_error','timeout','jsb_error','no_permission'].includes(error?.type)
       ? error.type : error ? 'other' : '-';
     const code = /^-?\d{1,6}$/.test(String(error?.code)) ? Number(error.code) : '-';
     console.info('[ToyQA]', step, type, code, Date.now() - start);
@@ -389,6 +390,7 @@ export class ToyIdentity extends EventTarget {
           authenticated: true,
           inToy: true,
           status: 'ready',
+          previewWithoutId: false,
           uid: openId,
           shortId,
           displayName: nickname,
@@ -401,6 +403,8 @@ export class ToyIdentity extends EventTarget {
         return nextState;
       } catch (error) {
         previewTrace(stage + '.error', started, error);
+        const previewWithoutId = this._window?.location?.pathname?.startsWith('/toy/preview/') === true
+          && error?.message === 'toy id not available on host';
         const needsLogin = error?.type === 'not_logged_in' ||
           String(error?.code ?? '') === '-101' ||
           error?.type === 'user_denied' ||
@@ -415,8 +419,9 @@ export class ToyIdentity extends EventTarget {
           uid: this._state.uid || guest.uid,
           shortId: this._state.shortId !== '----' ? this._state.shortId : guest.shortId,
           displayName: this._state.uid ? this._state.displayName : guest.displayName,
+          previewWithoutId,
           loginRequired: needsLogin,
-          message: explicit
+          message: previewWithoutId ? '预览中使用本地身份' : explicit
             ? (needsLogin ? '请在 B站 Toy 弹窗中完成登录与身份授权' : 'Toy 身份获取失败，点击重试')
             : '点击授权 B站 Toy 身份',
         });
