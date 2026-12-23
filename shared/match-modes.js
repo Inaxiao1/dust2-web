@@ -1,0 +1,112 @@
+// Browser-safe descriptors. Only maps that advertise a mode can enable it.
+// A shared pool permits fallback between compatible rules. New modes are isolated by default.
+export const modeDefinitions = [
+  {
+    id: 'defuse',
+    label: '竞技爆破',
+    summary: '可选 5 / 10 / 16 回合制',
+    standard: true,
+    pool: 'tactical',
+    offline: true,
+    targetLabel: '胜利回合数',
+    unit: '回合胜',
+    shortUnit: '胜',
+    savedTarget: 'customDefuseTarget',
+    targets: [
+      [5, 15],
+      [10, 25],
+      [16, 35],
+    ],
+  },
+  {
+    id: 'deathmatch',
+    label: '团队死斗',
+    summary: '自由重生 · 40 / 70 / 100 击杀',
+    standard: true,
+    pool: 'tactical',
+    offline: true,
+    targetLabel: '目标击杀数',
+    unit: '击杀',
+    shortUnit: '杀',
+    savedTarget: 'customDeathmatchTarget',
+    targets: [
+      [40, 10],
+      [70, 15],
+      [100, 20],
+    ],
+  },
+  {
+    id: 'infection',
+    label: '生化对抗',
+    summary: '16 人 · 感染与生存',
+    autoRoster: true,
+    capacity: 16,
+    hint: '人机自动补位',
+  },
+];
+
+export function createModeRegistry(definitions) {
+  const modes = Object.create(null);
+  for (const def of definitions) {
+    const { id, label, targets = [] } = def;
+    if (!/^[a-z][a-z0-9_]*$/.test(id) || id === 'any' || modes[id] || !label)
+      throw Error('Invalid or duplicate mode ' + id);
+    const options = targets.map(([value, timeMinutes]) => {
+      if (
+        !Number.isSafeInteger(value) ||
+        value <= 0 ||
+        !Number.isSafeInteger(timeMinutes) ||
+        timeMinutes <= 0
+      )
+        throw Error('Invalid target in ' + id);
+      return Object.freeze({
+        value,
+        timeMinutes,
+        label: value + ' ' + def.unit,
+        sub: '限时 ' + timeMinutes + ' 分钟',
+      });
+    });
+    if (new Set(options.map((o) => o.value)).size !== options.length)
+      throw Error('Duplicate target in ' + id);
+    if (!options.length && !(Number.isInteger(def.capacity) && def.capacity > 0))
+      throw Error('Missing capacity in ' + id);
+    modes[id] = Object.freeze({
+      ...def,
+      offline: !!def.offline,
+      pool: def.pool ?? id,
+      options: Object.freeze(options),
+      quickTarget: options[0]?.value,
+      info: options[0] || Object.freeze({ label: def.capacity + ' 人', sub: def.hint || def.summary }),
+    });
+  }
+  const ids = Object.freeze(Object.keys(modes));
+  const standard = ids.filter((id) => modes[id].standard);
+  const supports = (map, id) =>
+    !!modes[id] && !!map && (Array.isArray(map.modes) ? map.modes : standard).includes(id);
+  const targetFor = (id, value) => modes[id].options.find((o) => o.value === Number(value)) || modes[id].info;
+  return Object.freeze({
+    modes: Object.freeze(modes),
+    ids,
+    supports,
+    labels: Object.freeze(Object.fromEntries(ids.map((id) => [id, modes[id].label]))),
+    available: (maps) => ids.filter((id) => maps.some((map) => supports(map, id))),
+    compatible: (id, other) => !!modes[other] && (id === 'any' || modes[id]?.pool === modes[other].pool),
+    target: targetFor,
+    targetTag: (id, value) =>
+      modes[id]?.shortUnit && Number.isInteger(value) && value > 0 ? ' · ' + value + modes[id].shortUnit : '',
+    createParams(id, map, { primary, target, bots, team } = {}) {
+      if (!supports(map, id)) throw Error('Unsupported map for ' + id);
+      const mode = modes[id];
+      const params = new URLSearchParams({ autostart: '1', matchMode: id });
+      if (mode.options.length) params.set('winTarget', String(targetFor(id, target).value));
+      if (!mode.autoRoster) {
+        if (bots != null) params.set('bots', String(bots));
+        if (team) params.set('team', team);
+      }
+      if (map.primaryWeapons?.length)
+        params.set('primary', map.primaryWeapons.includes(primary) ? primary : map.primaryWeapons[0]);
+      return params;
+    },
+  });
+}
+export const matchModes = createModeRegistry(modeDefinitions);

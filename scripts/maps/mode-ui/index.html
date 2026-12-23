@@ -178,9 +178,6 @@
         <span class="command-label">匹配模式</span>
         <div class="command-mode-pills" role="group" aria-label="快速匹配模式偏好">
           <button type="button" class="cmd-pill active" data-quick-mode="any">不限模式</button>
-          <button type="button" class="cmd-pill" data-quick-mode="defuse">竞技爆破</button>
-          <button type="button" class="cmd-pill" data-quick-mode="deathmatch">团队死斗</button>
-          <button type="button" class="cmd-pill" data-quick-mode="infection" hidden>生化对抗</button>
         </div>
       </div>
       <div class="command-meta">
@@ -239,19 +236,7 @@
 
           <div class="cs-field">
             <span class="cs-field-label">对战模式</span>
-            <div class="cs-choice-row" role="group" aria-label="选择对战模式">
-              <button type="button" class="cs-choice active" data-custom-mode="defuse">
-                <strong>竞技爆破</strong>
-                <small>可选 5 / 10 / 16 回合制</small>
-              </button>
-              <button type="button" class="cs-choice" data-custom-mode="deathmatch">
-                <strong>团队死斗</strong>
-                <small>自由重生 · 40 / 70 / 100 击杀</small>
-              </button>
-              <button type="button" class="cs-choice" data-custom-mode="infection" hidden>
-                <strong>生化对抗</strong>
-                <small>16 人 · 感染与生存</small>
-              </button>
+            <div id="customModeChoices" class="cs-choice-row" role="group" aria-label="选择对战模式">
             </div>
           </div>
 

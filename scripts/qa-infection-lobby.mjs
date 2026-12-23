@@ -212,6 +212,41 @@ try {
     await pc.waitForSelector('#scope', { state: visible ? 'visible' : 'hidden', timeout: 2500 });
   }
   console.log('fallback mouse and AWP zoom ok');
+  // This synthetic mode exists only in the browser fixture. No test switch in production.
+  const fixture = { id: 'practice', label: '模式测试', summary: '仅作回归', capacity: 8, autoRoster: true };
+  await pc.route(origin + '/shared/match-modes.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body:
+        "import {createModeRegistry,modeDefinitions} from '/shared/match-modes.js?original';export const matchModes=createModeRegistry([...modeDefinitions," +
+        JSON.stringify(fixture) +
+        ']);',
+    })
+  );
+  await pc.route('**/perf/catalog.json*', async (route) => {
+    const response = await route.fetch();
+    const catalog = await response.json();
+    const map = catalog.maps.find((m) => m.id === 'de_pyramid');
+    map.modes.push(fixture.id);
+    delete map.primaryWeapons;
+    await route.fulfill({ response, json: catalog });
+  });
+  await pc.goto(url + '?mode=practice');
+  await pc.waitForSelector('[data-quick-mode=practice].active');
+  await create(pc);
+  await pc.waitForSelector('[data-custom-mode=practice].active');
+  assert.equal(await pc.locator('#primaryField:visible,#customWinTargetField:visible').count(), 0);
+  assert.match(await pc.innerText('#customLaunchSummary'), /8 人/);
+  await pc.route('**/perf/play/de_pyramid/?*', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'fixture' })
+  );
+  await pc.click('#customLaunchBtn');
+  await pc.waitForURL('**/perf/play/de_pyramid/?*');
+  assert.deepEqual(Object.fromEntries(new URL(pc.url()).searchParams), {
+    autostart: '1',
+    matchMode: fixture.id,
+  });
+  console.log('fourth mode registration, picker and creation parameters ok');
   assert.deepEqual(bad, []);
 } catch (e) {
   for (const p of [pc, m])

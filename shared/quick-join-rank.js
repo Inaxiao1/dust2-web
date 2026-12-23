@@ -1,3 +1,4 @@
+import { matchModes } from './match-modes.js';
 const AUTO_SWITCH_CODES = new Set([
   'ROOM_UNAVAILABLE',
   'ROOM_FULL',
@@ -35,16 +36,17 @@ export function parseExcludeRooms(raw) {
  */
 export function rankQuickJoinCandidates(rooms, {
   mode = 'any',
+  registry = matchModes,
   preferredMap = '',
   sameMap = false,
   exclude = null,
 } = {}) {
-  const wantedMode = mode === 'defuse' || mode === 'deathmatch' || mode === 'infection' ? mode : 'any';
+  const wantedMode = registry.modes[mode] ? mode : 'any';
   const excludeSet = exclude instanceof Set ? exclude : parseExcludeRooms(exclude);
   const candidates = (Array.isArray(rooms) ? rooms : []).filter((r) => {
     if (!r || r.joinable !== true || r.locked === true || r.phase === 'matchEnded') return false;
     // The tactical modes can substitute for one another. Never cross into a different ruleset.
-    if (wantedMode !== 'any' && (wantedMode === 'infection') !== (r.mode === 'infection')) return false;
+    if (!registry.compatible(wantedMode,r.mode)) return false;
     const humans = Math.max(0, Number(r.humans) || 0);
     const capacity = Math.max(1, Number(r.capacity) || 10);
     if (humans >= capacity) return false;

@@ -1899,9 +1899,9 @@ html.arena-theme {
   #onlineRooms .directory-join { min-height:44px; align-self:center; }
 }
 
-.command-mode-pills.has-extra-mode { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.command-mode-pills.has-extra-mode { grid-template-columns: repeat(var(--mode-count), minmax(4.6em, 1fr)); overflow-x: auto; }
 .command-mode-pills.has-extra-mode .cmd-pill { padding-inline: clamp(3px, .55vw, 10px); white-space: nowrap; }
-.cs-choice-row.has-extra-mode { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cs-choice-row.has-extra-mode { grid-template-columns: repeat(var(--mode-count), minmax(0, 1fr)); }
 .cs-choice-row.has-extra-mode .cs-choice { min-width: 0; padding-inline: 6px; }
 #primaryChoices { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
 #primaryChoices .cs-seg { padding-inline: 3px; }

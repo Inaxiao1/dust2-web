@@ -1,8 +1,10 @@
+import {matchModes} from '../../../shared/match-modes.js';
+export {matchModes};
 import {fetchGameApi} from './origin-failover.js';
 
 const roomCode = /^[A-Z0-9]{4,12}$/;
 const mapId = /^de_[a-z0-9_]+$/;
-export const modeLabels = {defuse:'竞技爆破', deathmatch:'团队死斗', infection:'生化对抗'};
+export const modeLabels = matchModes.labels;
 
 const BROAD_REGION_RULES = [
   ['华中', /华中|襄阳|十堰|武汉|宜昌|荆州|黄石|孝感|湖北|郑州|洛阳|开封|河南|长沙|株洲|湘潭|衡阳|湖南|南昌|赣州|江西|xiangyang|shiyan|wuhan|hubei|zhengzhou|henan|changsha|hunan|nanchang|jiangxi|huazhong|\bwh\b|\bxy\b/i],
@@ -106,9 +108,7 @@ export function mountRoomDirectory(section, {
     const locked = room.locked === true;
     const card = node('article', 'directory-room' + (locked ? ' is-locked' : ''), '');
     const name = room.mapNameZh || room.mapName || room.mapId;
-    const targetTag = Number.isInteger(room.winTarget) && room.winTarget > 0
-      ? (room.mode === 'deathmatch' ? ` · ${room.winTarget}杀` : ` · ${room.winTarget}胜`)
-      : '';
+    const targetTag = matchModes.targetTag(room.mode,room.winTarget);
     const heading = node('div', 'directory-match', '');
     const mode = node('div', 'directory-mode', '');
     mode.append(node('span', '', modeLabels[room.mode] + targetTag));

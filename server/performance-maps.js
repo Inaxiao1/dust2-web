@@ -11,6 +11,8 @@ import {fileURLToPath} from 'node:url';
 import {WebSocketServer, WebSocket} from 'ws';
 import {createRtcGateway} from './rtc-gateway.js';
 import {createTelemetryStore, percentiles} from './telemetry-store.js';
+import {matchModes} from '../shared/match-modes.js';
+import {localModeMaps} from './local-mode-maps.js';
 import {PERFORMANCE_MAPS, isPerformanceMap} from '../shared/performance-map-pool.js';
 import {findQualityPacks} from './performance-quality.js';
 import {SKINS} from '../shared/skins.js';
@@ -335,13 +337,9 @@ const catalogPath=path.join(root,'catalog.json');
 let cachedOfflineManifests=null;
 const maps=new Set(JSON.parse(fs.readFileSync(catalogPath)).maps.filter(m=>isPerformanceMap(m.id)).map(m=>m.id));
 // Local map assets and the mode client are available only in the development pool.
-const modeMaps = new Map();
-if(host==='127.0.0.1' && !logicGatewayOnly && !disableLocalAssets && !controlPlaneUrl &&
-   process.env.PERF_INFECTION==='1' && ['Pyramid.glb','points.json'].every(file=>
-     fs.existsSync(path.resolve(repo,'../地图评估/LostCities/Pyramid2/preview',file)))){
-  modeMaps.set('de_pyramid',{id:'de_pyramid',name:'Pyramid',nameZh:'日轮石室',modes:['infection'],
-    preview:'de_pyramid-thumb.jpg',primaryWeapons:Object.keys((await import('../shared/infection.js')).arsenals).filter(id=>id!=='deagle')});
-}
+const {catalog:modeMaps,workers:modeWorkers}=localModeMaps({
+  enabled:host==='127.0.0.1' && !logicGatewayOnly && !disableLocalAssets && !controlPlaneUrl, repo, reserved:maps
+});
 const poolMaps=[...PERFORMANCE_MAPS,...modeMaps.values()];
 for(const id of modeMaps.keys())maps.add(id);
 const reviewAssets=path.join(repo,'scripts/maps');
@@ -714,7 +712,7 @@ async function spawnWorker(id){
     DUSTII_PERFORMANCE_DIRECTORY:'1',
     DUST2_PRIVATE_MAX_ROOMS:workerMaxRooms,
     DUSTII_PRIVATE_MAP_ID:id,
-    ...(modeMaps.has(id)?{INFECTION_MAP:id.slice(3)}:{}),
+    ...modeWorkers.get(id)?.env,
     DUSTII_PRIVATE_MAP_DIRECTORY:path.join(root,id),
     DUSTII_PRIVATE_LIBRARY_URL:'/perf',
     ...(server.address()?.port?{
@@ -727,7 +725,7 @@ async function spawnWorker(id){
       DUST2_SERVE_MAP_FILES:process.env.DUST2_SERVE_MAP_FILES??'0',
     }:{}),
   };
-  const child=spawn(process.execPath,[modeMaps.has(id)?'server/infection/host.js':'server/private-map-server.js'],{cwd:repo,windowsHide:true,
+  const child=spawn(process.execPath,[modeWorkers.get(id)?.entry??'server/private-map-server.js'],{cwd:repo,windowsHide:true,
     env:workerEnv,
     stdio:['ignore','pipe','inherit']});
   const w={id,shard,child,port:0,connections:0,touched:Date.now(),retiring:false,knownRooms:new Set(),lastLoad:null};
@@ -1019,8 +1017,9 @@ async function performanceRooms({localOnly=false}={}){
 async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
   const eligibleMaps = [...modeMaps.values()].filter(map => map.modes.includes(modeParam));
   const modeMap = eligibleMaps.find(map => map.id === preferredMap) || eligibleMaps[0];
-  if (modeParam === 'infection' && !modeMap) return { action:'full', message:'该模式暂未开放' };
-  const wantedMode = (modeMap || modeParam === 'defuse' || modeParam === 'deathmatch') ? modeParam : 'any';
+  const requested=matchModes.modes[modeParam];
+  if (requested && !requested.standard && !modeMap) return { action:'full', message:'该模式暂未开放' };
+  const wantedMode = requested ? modeParam : 'any';
   const sameMap = options?.sameMap === true;
   const excludeSet = parseExcludeRooms(options?.exclude);
   if (controlPlaneUrl) {
@@ -1287,15 +1286,19 @@ const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://localhost');
   let p=url.pathname;
-  if(modeMaps.size && p==='/perf/infection/'){res.writeHead(302,{Location:'/perf/?mode=infection'}).end();return;}
-  const modeRoute=/^\/perf\/play\/(de_[a-z0-9]+)\/(.*)$/.exec(p);
+  if(p==='/shared/match-modes.js' && !logicGatewayOnly){file(req,res,path.join(repo,'shared/match-modes.js'));return;}
+  const alias=modeMaps.size && /^\/perf\/([a-z][a-z0-9_]*)\/$/.exec(p)?.[1];
+  if(alias && [...modeMaps.values()].some(m=>m.modes.includes(alias))){
+    res.writeHead(302,{Location:'/perf/?mode='+alias}).end();return;
+  }
+  const modeRoute=/^\/perf\/play\/(de_[a-z0-9_]+)\/(.*)$/.exec(p);
   if(modeRoute && modeMaps.has(modeRoute[1])){
     const [,id,asset]=modeRoute;
     if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
       res.writeHead(404).end();return;
     }
     if(!asset && (!modeMaps.get(id).modes.includes(url.searchParams.get('matchMode')) || url.searchParams.has('offline'))){
-      res.writeHead(302,{Location:'/perf/?mode=infection'}).end();return;
+      res.writeHead(302,{Location:'/perf/?mode='+modeMaps.get(id).modes[0]}).end();return;
     }
     const worker=await ensureWorker(id);
     const upstream=http.get({host:'127.0.0.1',port:worker.port,path:'/'+asset,headers:{'accept-encoding':req.headers['accept-encoding']||'identity'}},reply=>{
@@ -1307,7 +1310,8 @@ const server=http.createServer(async(req,res)=>{
     upstream.on('error',()=>res.headersSent?res.destroy():res.writeHead(503).end());
     return;
   }
-  if(modeRoute && !modeRoute[2] && url.searchParams.get('matchMode')==='infection'){res.writeHead(400).end();return;}
+  const routeMode=modeRoute && matchModes.modes[url.searchParams.get('matchMode')];
+  if(routeMode && !modeRoute[2] && !routeMode.standard){res.writeHead(400).end();return;}
   const isInternalRoute=p.startsWith('/perf/internal/')||p.startsWith('/internal/');
   if(!isInternalRoute){
     applyCors(req,res);

@@ -1,4 +1,4 @@
-import {modeLabels, mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
+import {matchModes, modeLabels, mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
 import {ToyIdentity, seenVideos, videoNoticeKey} from './toy-identity.js';
 import {bindCheckedText, checkToyText} from './toy-input-safety.js';
 import {mountToyContainer} from './toy-container.js';
@@ -62,8 +62,8 @@ const matchRouteUrl = (mapId, params) => {
 
 const storageKey = 'duskrain.map-graphics.v1';
 const knownMode = mode => Object.hasOwn(modeLabels, mode) ? mode : 'defuse';
-const standardModes = ['defuse', 'deathmatch'];
-const supportsMode = (map, mode) => (map.modes || standardModes).includes(mode === 'any' ? 'defuse' : mode);
+const rules = matchModes.modes;
+const supportsMode = (map, mode) => matchModes.supports(map,knownMode(mode));
 const mapPreferences = new Map();
 function mapForMode(mode) {
   const preferred = mapPreferences.get(mode) || selected;
@@ -78,24 +78,7 @@ function selectMap(map) {
 }
 let primary = 'ak47';
 const teamLabels = { auto: '自动平衡', T: 'T · 恐怖分子', CT: 'CT · 反恐精英' };
-const WIN_TARGET_OPTIONS = {
-  infection: [{ label:'16 人', sub:'人机自动补位' }],
-  defuse: [
-    { value: 5, label: '5 回合胜', sub: '限时 15 分钟', timeMinutes: 15 },
-    { value: 10, label: '10 回合胜', sub: '限时 25 分钟', timeMinutes: 25 },
-    { value: 16, label: '16 回合胜', sub: '限时 35 分钟', timeMinutes: 35 },
-  ],
-  deathmatch: [
-    { value: 40, label: '40 击杀', sub: '限时 10 分钟', timeMinutes: 10 },
-    { value: 70, label: '70 击杀', sub: '限时 15 分钟', timeMinutes: 15 },
-    { value: 100, label: '100 击杀', sub: '限时 20 分钟', timeMinutes: 20 },
-  ],
-};
-const QUICK_JOIN_TARGETS = { defuse: 5, deathmatch: 40 };
-const targetOptionFor = (mode, target) => {
-  const list = WIN_TARGET_OPTIONS[knownMode(mode)];
-  return list.find(o => o.value === Number(target)) || list[0];
-};
+const targetOptionFor = matchModes.target;
 const ensureWinTargetParam = (urlStr, target) => {
   if (typeof urlStr !== 'string' || !urlStr || !target) return urlStr;
   const qIdx = urlStr.indexOf('?');
@@ -124,10 +107,11 @@ try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 let quickMode = Object.hasOwn(modeLabels, saved.quickMode) ? saved.quickMode : 'any';
 let customMatchType = saved.customMatchType === 'offline' ? 'offline' : 'online';
 let customMode = knownMode(saved.customMode);
-let customDefuseTarget = [5, 10, 16].includes(Number(saved.customDefuseTarget)) ? Number(saved.customDefuseTarget) : 5;
-let customDeathmatchTarget = [40, 70, 100].includes(Number(saved.customDeathmatchTarget)) ? Number(saved.customDeathmatchTarget) : 40;
+const customTargets = Object.fromEntries(matchModes.ids.filter(id=>rules[id].quickTarget).map(id=>[
+  id, targetOptionFor(id, saved.customTargets?.[id] ?? saved[rules[id].savedTarget]).value
+]));
 let customTeam = ['auto', 'T', 'CT'].includes(saved.customTeam) ? saved.customTeam : 'auto';
-const activeCustomTarget = () => ({ deathmatch:customDeathmatchTarget, defuse:customDefuseTarget })[customMode];
+const activeCustomTarget = () => customTargets[customMode];
 let customBots = Number.isInteger(saved.customBots) && saved.customBots >= 0 && saved.customBots <= 9 ? saved.customBots : 9;
 let customDifficulty = ['easy', 'normal', 'hard', 'vitality'].includes(saved.customDifficulty) ? saved.customDifficulty : 'normal';
 let previewFaction = saved.previewFaction === 'T' ? 'T' : 'CT';
@@ -602,7 +586,8 @@ $('roomPasswordForm')?.addEventListener('submit', async (event) => {
 });
 
 const directory = mountRoomDirectory($('onlineRooms'), {
-  thumbnail: id => imageURL(images[id]?.thumbnail || (id + (id === 'de_pyramid' ? '-thumb.jpg' : '-thumb.webp'))),
+  visible: () => maps.length > 0,
+  thumbnail: id => images[id]?.thumbnail ? imageURL(images[id].thumbnail) : null,
   graphics: () => 'performance',
   onJoin: async (event, room) => {
     if (room?.locked) {
@@ -641,7 +626,7 @@ function openCustomModal() {
   closeReportModal();
   lastFocusedBeforeModal = document.activeElement;
   if (quickMode !== 'any') customMode = quickMode;
-  if (customMode === 'infection') customMatchType = 'online';
+  if (!rules[customMode].offline) customMatchType = 'online';
   syncCustomUI();
   customModal.hidden = false;
   $('closeCustomModal')?.focus();
@@ -1173,8 +1158,8 @@ function remember() {
       primary,
       customMatchType,
       customMode,
-      customDefuseTarget,
-      customDeathmatchTarget,
+      customTargets,
+      ...Object.fromEntries(matchModes.ids.filter(id=>rules[id].savedTarget).map(id=>[rules[id].savedTarget,customTargets[id]])),
       customTeam,
       customBots,
       customDifficulty,
@@ -1195,7 +1180,7 @@ function setStageMapVisual(map) {
   if ($('stageMapZh')) $('stageMapZh').textContent = map.nameZh;
   if ($('stageMapEn')) $('stageMapEn').textContent = map.name;
   if ($('stageMapSize')) {
-    $('stageMapSize').textContent = map.modes?.includes('infection') ? '16 人 · 生化对抗' : Number.isFinite(map.gzipBytes)
+    $('stageMapSize').textContent = map.modes && rules[quickMode] ? rules[quickMode].info.label+' · '+modeLabels[quickMode] : Number.isFinite(map.gzipBytes)
       ? `极速加载 · ${(map.gzipBytes / 1e6).toFixed(1)} MB`
       : '5v5 经典地图';
   }
@@ -1268,9 +1253,7 @@ function renderQuickJoinUI(rec) {
     const r = rec.room;
     const mapLabel = r.mapNameZh || r.mapName || r.mapId;
     const modeLabel = modeLabels[r.mode] || '对战';
-    const targetTag = Number.isInteger(r.winTarget) && r.winTarget > 0
-      ? (r.mode === 'deathmatch' ? ` · ${r.winTarget}杀` : ` · ${r.winTarget}胜`)
-      : '';
+    const targetTag = matchModes.targetTag(r.mode,r.winTarget);
     const regionLabel = formatBroadRegion(r.nodeLabel, r.nodeId);
     const nodeTag = regionLabel ? `${regionLabel} · ` : '';
     title.textContent = `快速加入 · ${mapLabel}`;
@@ -1280,7 +1263,7 @@ function renderQuickJoinUI(rec) {
     const mapLabel = mapObj?.nameZh || '炙热沙城 II';
     const modeKey = knownMode(rec.mode);
     const modeLabel = modeLabels[modeKey] || '竞技爆破';
-    const opt = targetOptionFor(modeKey, rec.winTarget || QUICK_JOIN_TARGETS[modeKey]);
+    const opt = targetOptionFor(modeKey, rec.winTarget || rules[modeKey].quickTarget);
     const regionLabel = formatBroadRegion(rec.nodeLabel, rec.nodeId);
     const nodeTag = regionLabel ? `${regionLabel} · ` : '';
     title.textContent = `快速开战 · ${mapLabel}`;
@@ -1299,7 +1282,7 @@ async function refreshQuickJoin() {
       rec.joinUrl = toLocalMatchUrl(rec.joinUrl);
       if (rec.action === 'create') {
         const modeKey = knownMode(rec.mode);
-        const qt = QUICK_JOIN_TARGETS[modeKey];
+        const qt = rules[modeKey].quickTarget;
         rec.winTarget = qt;
         rec.joinUrl = ensureWinTargetParam(rec.joinUrl, qt);
       }
@@ -1375,14 +1358,17 @@ function syncCustomUI() {
     btn.classList.toggle('active', btn.dataset.customDifficulty === customDifficulty);
   });
   const map = mapForMode(customMode);
-  const automatic = customMode === 'infection';
+  const rule = rules[customMode];
+  const automatic = !!rule.autoRoster;
   $('customModal').classList.toggle('auto-roster', automatic);
   syncModeMaps(modalMapCards, customMode);
   $('customMapGrid').classList.toggle('single-map', modalMapCards.filter(card => !card.hidden).length === 1);
-  document.querySelector('[data-custom-match-type="offline"]').closest('.cs-field').hidden = automatic;
-  for (const field of [$('customWinTargetField'), $('customBotMinus').closest('.cs-field'), document.querySelector('[data-custom-team]').closest('.cs-field')]) field.hidden = automatic;
+  document.querySelector('[data-custom-match-type="offline"]').closest('.cs-field').hidden = !rule.offline;
+  $('customWinTargetField').hidden = !rule.options.length;
+  for (const field of [ $('customBotMinus').closest('.cs-field'), document.querySelector('[data-custom-team]').closest('.cs-field')]) field.hidden = automatic;
   $('primaryField').hidden = !map?.primaryWeapons;
-  if (map?.primaryWeapons) {
+  if (map?.primaryWeapons?.length) {
+    if (!map.primaryWeapons.includes(primary)) primary=map.primaryWeapons[0];
     $('primaryChoices').replaceChildren(...map.primaryWeapons.map(id => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -1392,14 +1378,13 @@ function syncCustomUI() {
       return button;
     }));
   }
-  const isDm = customMode === 'deathmatch';
-  const targetOpts = automatic ? [] : WIN_TARGET_OPTIONS[customMode];
+  const targetOpts = rule.options;
   const curTarget = activeCustomTarget();
   const curOpt = targetOptionFor(customMode, curTarget);
   const targetLabel = $('customWinTargetLabel');
-  if (targetLabel) targetLabel.textContent = isDm ? '目标击杀数' : '胜利回合数';
+  if (targetLabel) targetLabel.textContent = rule.targetLabel || '';
   const timeNote = $('customTimeLimitNote');
-  if (timeNote && !automatic) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
+  if (timeNote && targetOpts.length) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
   const targetRow = $('customWinTargetRow');
   if (targetRow) {
     targetRow.replaceChildren(...targetOpts.map(opt => {
@@ -1413,8 +1398,7 @@ function syncCustomUI() {
       sm.textContent = opt.sub;
       btn.append(st, sm);
       btn.addEventListener('click', () => {
-        if (customMode === 'deathmatch') customDeathmatchTarget = opt.value;
-        else customDefuseTarget = opt.value;
+        customTargets[customMode] = opt.value;
         syncCustomUI();
         remember();
       });
@@ -1447,9 +1431,10 @@ function syncCustomUI() {
       : '在线联机';
     const hasPw = customMatchType !== 'offline' && Boolean(($('customRoomPassword')?.value || '').trim());
     const pwTag = hasPw ? ' · 已设密码' : '';
-    $('customLaunchSummary').textContent = automatic
-      ? [modeTag, map.nameZh, modeLabels[customMode], '16 人', primary.toUpperCase()].join(' · ') + pwTag
-      : `${modeTag} · ${selected.nameZh} · ${modeLabels[customMode]} (${curOpt.label}/${curOpt.timeMinutes}分钟) · ${teamLabels[customTeam]} · ${customBots} 名人机${pwTag}`;
+    const summary=[modeTag,map.nameZh,modeLabels[customMode],curOpt.label+(curOpt.timeMinutes?' / '+curOpt.timeMinutes+'分钟':'')];
+    if(!automatic) summary.push(teamLabels[customTeam],customBots+' 名人机');
+    if(map.primaryWeapons?.length) summary.push(primary.toUpperCase());
+    $('customLaunchSummary').textContent=summary.join(' · ')+pwTag;
   }
 }
 
@@ -1470,7 +1455,7 @@ function updateSelectedMap() {
   if ($('commandSelectedMap')) $('commandSelectedMap').textContent = '首选地图：' + map.nameZh;
   syncModeMaps(stageTiles,quickMode);
   syncMapPager();
-  for (const id of ['quickOfflineBtn','quickOfflineMobile','offlineFromError']) if ($(id)) $(id).hidden = quickMode === 'infection';
+  for (const id of ['quickOfflineBtn','quickOfflineMobile','offlineFromError']) if ($(id)) $(id).hidden = !rules[knownMode(quickMode)].offline;
   syncCustomUI();
   refreshQuickJoin();
   $('announce').textContent = '已选择 ' + map.nameZh;
@@ -1554,32 +1539,57 @@ function syncQuickModePills() {
     btn.classList.toggle('active', btn.dataset.quickMode === quickMode);
   });
 }
-document.querySelectorAll('[data-quick-mode]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    quickMode = btn.dataset.quickMode;
-    syncQuickModePills();
-    remember();
-    updateSelectedMap();
-  });
-});
-syncQuickModePills();
+function renderModes(available) {
+  const quick = document.querySelector('.command-mode-pills');
+  const custom = $('customModeChoices');
+  const option = (mode, compact) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if(compact){
+      btn.className = 'cmd-pill';
+      btn.dataset.quickMode = mode;
+      btn.textContent = modeLabels[mode] || '不限模式';
+      btn.onclick = () => {
+        quickMode = mode;
+        syncQuickModePills();
+        remember();
+        updateSelectedMap();
+      };
+    }else{
+      btn.className = 'cs-choice';
+      btn.dataset.customMode = mode;
+      const title = document.createElement('strong'), hint = document.createElement('small');
+      title.textContent = modeLabels[mode];
+      hint.textContent = rules[mode].summary;
+      btn.append(title,hint);
+      btn.onclick = () => {
+        customMode = mode;
+        if (!rules[mode].offline) customMatchType = 'online';
+        syncCustomUI();
+        remember();
+      };
+    }
+    return btn;
+  };
+  quick.replaceChildren(...['any',...available].map(id=>option(id,true)));
+  custom.replaceChildren(...available.map(id=>option(id,false)));
+  for(const row of [quick,custom]){
+    row.classList.toggle('has-extra-mode',available.length>2);
+    row.style.setProperty('--mode-count', String(row.childElementCount));
+  }
+  syncQuickModePills();
+}
 
 function launchQuickOffline() {
-  if (quickMode === 'infection') return;
-  const mapId = selected?.id || 'de_dust2';
-  const mode = quickMode === 'deathmatch' ? 'deathmatch' : 'defuse';
+  if (!rules[knownMode(quickMode)].offline) return;
+  const mode = knownMode(quickMode);
   const bots = customBots > 0 ? customBots : 9;
-  const winTarget = QUICK_JOIN_TARGETS[mode];
-  const params = new URLSearchParams({
-    offline: '1',
-    autostart: '1',
-    matchMode: mode,
-    winTarget: String(winTarget),
-    bots: String(bots),
-    team: customTeam || 'auto',
-    difficulty: customDifficulty || 'normal',
-  });
-  location.assign(matchRouteUrl(mapId, params));
+  const map=mapForMode(mode);
+  if(!map)return;
+  const params=matchModes.createParams(mode,map,{primary,bots,team:customTeam || 'auto'});
+  params.set('offline','1');
+  params.set('difficulty',customDifficulty || 'normal');
+  location.assign(matchRouteUrl(map.id, params));
 }
 
 $('quickOfflineBtn')?.addEventListener('click', launchQuickOffline);
@@ -1602,14 +1612,6 @@ document.querySelectorAll('[data-custom-difficulty]').forEach(btn => {
     remember();
   });
 });
-document.querySelectorAll('[data-custom-mode]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    customMode = btn.dataset.customMode;
-    if (customMode === 'infection') customMatchType = 'online';
-    syncCustomUI();
-    remember();
-  });
-});
 document.querySelectorAll('[data-custom-team]').forEach(btn => {
   btn.addEventListener('click', () => { customTeam = btn.dataset.customTeam; syncCustomUI(); remember(); });
 });
@@ -1625,11 +1627,8 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
   if (!map) return;
   const btn = $('customLaunchBtn');
   const winTarget = activeCustomTarget();
-  const params = new URLSearchParams({
-    autostart: '1',
-    matchMode: customMode,
-    ...(map.primaryWeapons ? {primary} : {winTarget: String(winTarget), bots: String(customBots), team: customTeam}),
-  });
+  const params = matchModes.createParams(customMode,map,{primary,target:winTarget,bots:customBots,team:customTeam});
+  if(!rules[customMode].offline) customMatchType='online';
   if (customMatchType === 'offline') {
     stageRoomPassword(null);
     params.set('offline', '1');
@@ -1640,7 +1639,7 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
   const customPassword = ($('customRoomPassword')?.value || '').trim().slice(0, 24);
   if (customPassword) {
     stageRoomPassword({ mode: 'create', mapId: map.id, password: customPassword });
-    if (customMode === 'infection') params.set('locked','1');
+    if (!rules[customMode].standard) params.set('locked','1');
   } else {
     stageRoomPassword(null);
   }
@@ -1691,7 +1690,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
         stageJoinTicket(ticket);
         const modeKey = knownMode(ticket.mode);
         const targetUrl = ticket.action === 'create'
-          ? ensureWinTargetParam(ticketPath, QUICK_JOIN_TARGETS[modeKey])
+          ? ensureWinTargetParam(ticketPath, rules[modeKey].quickTarget)
           : ticketPath;
         location.assign(targetUrl);
         return;
@@ -1709,7 +1708,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
     if (freshPath) {
       const modeKey = knownMode(fresh.mode);
       const targetUrl = fresh.action === 'create'
-        ? ensureWinTargetParam(freshPath, QUICK_JOIN_TARGETS[modeKey])
+        ? ensureWinTargetParam(freshPath, rules[modeKey].quickTarget)
         : freshPath;
       location.assign(targetUrl);
       return;
@@ -1748,16 +1747,14 @@ async function load() {
       if (map.preview) images[map.id] = { thumbnail:map.preview, performance:map.preview };
       if (map.primaryWeapons?.includes(saved.primary)) primary = saved.primary;
     }
-    const enabled = !!mapForMode('infection');
-    for (const btn of document.querySelectorAll('[data-quick-mode="infection"],[data-custom-mode="infection"]')) {
-      btn.hidden = !enabled;
-      btn.parentElement.classList.toggle('has-extra-mode',enabled);
-    }
-    if (enabled && query.get('mode') === 'infection') quickMode = 'infection';
-    if (!mapForMode(quickMode)) quickMode = 'any';
-    if (!mapForMode(customMode)) customMode = 'defuse';
-    if (customMode === 'infection') customMatchType = 'online';
-    syncQuickModePills();
+    const available = matchModes.available(maps);
+    if (!available.length) throw Error('No playable modes');
+    if (available.includes(query.get('mode'))) quickMode = query.get('mode');
+    if (quickMode!=='any' && !available.includes(quickMode)) quickMode = 'any';
+    if (!available.includes(customMode)) customMode = available[0];
+    if (!rules[customMode].offline) customMatchType = 'online';
+    renderModes(available);
+    directory.syncVisibility();
     buildMapUI();
     updateSelectedMap();
     refreshMapActivity();

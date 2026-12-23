@@ -509,7 +509,10 @@ const hashedToyContainerJs = writeHashedToyBuffer('ui/toy-container.js', Buffer.
 hashedShellMap['ui/toy-container.js'] = hashedToyContainerJs;
 const hashedRecentPlayersJs = hashUiLeaf('recent-players.js');
 
+const hashedMatchModesJs = writeHashedToyBuffer('ui/match-modes.js', fs.readFileSync(path.join(ROOT,'shared/match-modes.js')));
+hashedShellMap['ui/match-modes.js'] = hashedMatchModesJs;
 const roomDirSrc = fs.readFileSync(path.join(MODE_UI, 'room-directory.js'), 'utf8')
+  .replaceAll('../../../shared/match-modes.js', './' + path.posix.basename(hashedMatchModesJs))
   .replaceAll('./origin-failover.js', './' + path.posix.basename(hashedOriginFailoverJs));
 const hashedRoomDirJs = writeHashedToyBuffer('ui/room-directory.js', Buffer.from(roomDirSrc, 'utf8'));
 hashedShellMap['ui/room-directory.js'] = hashedRoomDirJs;

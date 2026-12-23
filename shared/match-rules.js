@@ -1,3 +1,4 @@
+import { matchModes } from './match-modes.js';
 // MR12 derives from Valve's competitive cfg; repeat MR3 is this room's tie policy.
 // Supports configurable match win targets:
 //   - Defuse: 5 / 10 / 16 wins (plus legacy 13 for backward compatibility)
@@ -11,22 +12,19 @@ export const MATCH_RULES = Object.freeze({
   deathmatchWinTarget: 100,
 });
 
-export const DEFUSE_WIN_TARGETS = Object.freeze([5, 10, 16]);
-export const DEATHMATCH_WIN_TARGETS = Object.freeze([40, 70, 100]);
-export const QUICK_JOIN_WIN_TARGETS = Object.freeze({
-  defuse: 5,
-  deathmatch: 40,
-});
+const targetsFor = id => Object.freeze(matchModes.modes[id].options.map(o=>o.value));
+export const DEFUSE_WIN_TARGETS = targetsFor('defuse');
+export const DEATHMATCH_WIN_TARGETS = targetsFor('deathmatch');
+const scoredModes=matchModes.ids.filter(id=>matchModes.modes[id].options.length);
+export const QUICK_JOIN_WIN_TARGETS = Object.freeze(Object.fromEntries(scoredModes.map(id=>[id,matchModes.modes[id].quickTarget])));
 
 // Room hard-termination countdowns (seconds), calibrated from production room durations
 // (215 live rooms: defuse MR12 avg 11.6m / p90 29.9m; deathmatch 100 avg 8.3m / p90 16.0m / max AFK 54.9m).
-export const ROOM_TIME_LIMIT_SECONDS = Object.freeze({
-  defuse: Object.freeze({ 5: 900, 10: 1500, 13: 1800, 16: 2100 }),
-  deathmatch: Object.freeze({ 40: 600, 70: 900, 100: 1200 }),
-});
-
-const ALLOWED_DEFUSE_TARGETS = new Set([...DEFUSE_WIN_TARGETS, MATCH_RULES.regulationWinTarget]);
-const ALLOWED_DEATHMATCH_TARGETS = new Set(DEATHMATCH_WIN_TARGETS);
+export const ROOM_TIME_LIMIT_SECONDS = Object.freeze(Object.fromEntries(scoredModes.map(id=>{
+  const seconds=Object.fromEntries(matchModes.modes[id].options.map(o=>[o.value,o.timeMinutes*60]));
+  if(id==='defuse')seconds[MATCH_RULES.regulationWinTarget]=1800;
+  return [id,Object.freeze(seconds)];
+})));
 
 export const TEAM_IDS = Object.freeze(['A', 'B']);
 export const oppositeSide = side => side === 'CT' ? 'T' : 'CT';
@@ -34,23 +32,21 @@ export function botCount(value, fallback = 6) { return Number.isInteger(value) &
 
 export function isAllowedWinTarget(mode, value) {
   const n = Number(value);
-  if (!Number.isInteger(n)) return false;
-  return mode === 'deathmatch' ? ALLOWED_DEATHMATCH_TARGETS.has(n) : ALLOWED_DEFUSE_TARGETS.has(n);
+  return Number.isInteger(n) && Object.hasOwn(ROOM_TIME_LIMIT_SECONDS[mode] ?? {}, n);
 }
 
 export function normalizeWinTarget(mode, value, fallback = null) {
-  const isDm = mode === 'deathmatch';
-  const n = Number(value);
-  if (Number.isInteger(n) && isAllowedWinTarget(isDm ? 'deathmatch' : 'defuse', n)) return n;
-  if (Number.isInteger(fallback) && isAllowedWinTarget(isDm ? 'deathmatch' : 'defuse', fallback)) return fallback;
-  return isDm ? MATCH_RULES.deathmatchWinTarget : MATCH_RULES.regulationWinTarget;
+  if (!matchModes.modes[mode]) mode = 'defuse';
+  if (isAllowedWinTarget(mode, value)) return Number(value);
+  if (Number.isInteger(fallback) && isAllowedWinTarget(mode, fallback)) return fallback;
+  if (mode === 'defuse') return MATCH_RULES.regulationWinTarget;
+  if (mode === 'deathmatch') return MATCH_RULES.deathmatchWinTarget;
+  return QUICK_JOIN_WIN_TARGETS[mode] ?? null;
 }
 
 export function roomTimeLimitSeconds(mode, winTarget) {
-  const isDm = mode === 'deathmatch';
-  const target = normalizeWinTarget(isDm ? 'deathmatch' : 'defuse', winTarget);
-  const table = isDm ? ROOM_TIME_LIMIT_SECONDS.deathmatch : ROOM_TIME_LIMIT_SECONDS.defuse;
-  return table[target] ?? (isDm ? 1200 : 1800);
+  if (!matchModes.modes[mode]) mode = 'defuse';
+  return ROOM_TIME_LIMIT_SECONDS[mode]?.[normalizeWinTarget(mode, winTarget)];
 }
 
 /** Decisions apply between rounds. Scores belong to teams, never their current side. */

@@ -62,10 +62,13 @@ test(
     const json = async (path) => (await fetch(base + '/perf/' + path)).json();
     const quick = (mode) => json('quick-join.json?mode=' + mode);
     const lobby = await (await fetch(base + '/perf/')).text();
-    for (const mode of ['defuse', 'deathmatch', 'infection']) {
-      assert.ok(lobby.includes('data-quick-mode="' + mode + '"'));
-      assert.ok(lobby.includes('data-custom-mode="' + mode + '"'));
-    }
+    assert.match(lobby,/id="customModeChoices"/);
+    assert.match(lobby,/data-quick-mode="any"/);
+    const definitions=await fetch(base+'/shared/match-modes.js');
+    assert.ok(definitions.ok);
+    assert.match(definitions.headers.get('content-type'),/javascript/);
+    const catalog=await json('catalog.json');
+    assert.deepEqual(catalog.maps.find(m=>m.id==='de_pyramid').modes,['infection']);
     assert.doesNotMatch(lobby, /infection-entry/);
     const create = await quick('infection');
     assert.equal(create.action, 'create');
