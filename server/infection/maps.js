@@ -1,3 +1,4 @@
+import { pyramidDefense } from './pyramid-defense.js';
 import { pyramidWalls } from './pyramid-walls.js';
 import { wallPositions } from '../../shared/infection-walls.js';
 import { readFile } from 'node:fs/promises';
@@ -12,6 +13,7 @@ export const maps = {
     name: '日轮石室',
     lighting: 'skylight',
     walls: pyramidWalls(),
+    defense: pyramidDefense,
     file: 'LostCities/Pyramid2/preview/Pyramid.glb',
     points: 'LostCities/Pyramid2/preview/points.json',
     ao: 'LostCities/Pyramid2/ao.txt',
@@ -147,6 +149,7 @@ export async function loadMap(key, root, registry = maps) {
     center,
     ladders,
     walls,
+    defense: registry[key].defense,
     exclude,
     lighting,
     spawns,

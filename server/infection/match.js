@@ -3,7 +3,7 @@ import { infectionRoles, tickRate } from '../../shared/infection.js';
 import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
 import { loadout, combat, Drops, fly, push } from './combat.js';
 import { spawnFor } from './maps.js';
-import { think } from './bots.js';
+import { defenses, think } from './bots.js';
 
 const dt = 1 / tickRate;
 const live = (a) => a.state.status === 'alive';
@@ -26,6 +26,7 @@ export class InfectionMatch {
     this.map = map;
     this.catalog = catalog;
     this.nav = nav;
+    this.defenses = defenses(nav, seed);
     this.frames = 0;
     this.round = round;
     this.events = [];
@@ -64,6 +65,13 @@ export class InfectionMatch {
       slow: 1,
       shots: 0,
       picking: null,
+      order: null,
+      route: null,
+      retryAt: 0,
+      failed: null,
+      retreatUntil: 0,
+      focus: null,
+      focusUntil: 0,
       thinkAt: 0,
       nextHop: 0,
       lastInput: -1,
@@ -74,6 +82,7 @@ export class InfectionMatch {
     const a = this.actors.get(id);
     if (!a) return;
     a.bot = false;
+    a.order = a.route = null;
     a.input = {};
     a.edges = {};
     a.lastSeq = -1;
@@ -161,6 +170,7 @@ export class InfectionMatch {
     const fighting = phase !== 'warmup';
     if (fighting) this.drops.step(now, this.signal);
     const alive = [...this.actors.values()].filter(live);
+    if (this.frames % 4 === 1) this.defenses?.update(alive, now);
     const commands = [];
     const queue = (a, t, type, extra = {}) =>
       commands.push({
