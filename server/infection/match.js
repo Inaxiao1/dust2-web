@@ -1,0 +1,290 @@
+import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
+import { infectionRoles, tickRate } from '../../shared/infection.js';
+import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
+import { loadout, combat, Drops, fly, push } from './combat.js';
+import { spawnFor } from './maps.js';
+import { think } from './bots.js';
+
+const dt = 1 / tickRate;
+const live = (a) => a.state.status === 'alive';
+const fixed = (n) => Math.round(n * 100) / 100;
+const clamp = (n, limit) => (Number.isFinite(n) ? Math.max(-limit, Math.min(limit, n)) : 0);
+
+export class InfectionMatch {
+  constructor({
+    map,
+    count = 16,
+    seed = 1,
+    round = 1,
+    catalog = infectionRoles,
+    roster = {},
+    nav,
+    weapon = 'ak47',
+  }) {
+    const ids = Array.from({ length: count }, (_, i) => String(i + 1));
+    this.game = createInfectionRound({ ids, seed, round, catalog, roster, protection: 1.6 });
+    this.map = map;
+    this.catalog = catalog;
+    this.nav = nav;
+    this.frames = 0;
+    this.round = round;
+    this.events = [];
+    this.serial = 0;
+    this.grenades = [];
+    this.links = [];
+    this.drops = new Drops(rules.warmup, map.spawns, seed);
+    this.state = this.game.snapshot();
+    this.actors = new Map(
+      this.state.players.map((state, i) => {
+        const id = state.id;
+        const a = {
+          state,
+          id,
+          bot: true,
+          body: createPlayerState(map.spawns[(i + (seed >>> 0)) % map.spawns.length]),
+          weapon,
+        };
+        this.reset(a);
+        return [id, a];
+      })
+    );
+  }
+  reset(a) {
+    a.spec = this.catalog[a.state.role];
+    Object.assign(a, {
+      input: {},
+      edges: {},
+      held: null,
+      kit: a.spec.gun ? loadout(a.weapon) : null,
+      now: this.state.time,
+      lastCombat: this.state.time,
+      ready: 0,
+      pending: null,
+      slowUntil: 0,
+      slow: 1,
+      shots: 0,
+      picking: null,
+      thinkAt: 0,
+      nextHop: 0,
+      lastInput: -1,
+      lastSeq: -1,
+    });
+  }
+  link(id, connected, weapon) {
+    const a = this.actors.get(id);
+    if (!a) return;
+    a.bot = false;
+    a.input = {};
+    a.edges = {};
+    a.lastSeq = -1;
+    if (connected && this.state.phase === 'warmup' && weapon && a.weapon !== weapon) {
+      a.weapon = weapon;
+      a.kit = loadout(weapon);
+    }
+    this.links.push({ round: this.round, id, type: connected ? 'reconnect' : 'disconnect' });
+  }
+  input(id, msg) {
+    const a = this.actors.get(id);
+    if (
+      !a ||
+      a.bot ||
+      msg?.round !== this.round ||
+      msg.life !== a.state.life ||
+      !Number.isSafeInteger(msg.seq) ||
+      msg.seq <= a.lastSeq
+    )
+      return false;
+    a.lastSeq = msg.seq;
+    a.lastInput = this.frames;
+    const i = {
+      yaw: clamp(msg.yaw, Math.PI * 2),
+      pitch: clamp(msg.pitch, 1.48),
+      forward: clamp(msg.forward, 1),
+      right: clamp(msg.right, 1),
+    };
+    for (const k of ['jump', 'crouch', 'fire', 'alt', 'use', 'skill', 'throw', 'reload'])
+      i[k] = msg[k] === true;
+    if (Number.isInteger(msg.slot) && msg.slot >= 0 && msg.slot < 3) i.slot = msg.slot;
+    // Preserve a press and release that both arrive between two simulation steps.
+    for (const key of ['jump', 'fire', 'alt', 'skill', 'throw', 'reload'])
+      if (i[key] && !a.input[key]) a.edges[key] = true;
+    if (i.slot !== undefined) a.edges.slot = i.slot;
+    a.input = i;
+    return true;
+  }
+  signal = (kind, id, data = {}) => {
+    this.events.push({ seq: ++this.serial, kind, id, ...data });
+    if (this.events.length > 48) this.events.shift();
+  };
+  resolve(now, commands) {
+    const changes = this.game.step(now, commands);
+    if (!commands.length && now === this.state.time && !changes.length) return;
+    this.state = this.game.snapshot();
+    for (const state of this.state.players) {
+      const a = this.actors.get(state.id),
+        prior = a.state;
+      a.state = state;
+      if (prior.life !== state.life) {
+        this.reset(a);
+        if (prior.status === 'down') this.relocate(a);
+      }
+      if (!live(a)) {
+        a.pending = null;
+        a.picking = null;
+        a.input = {};
+      }
+    }
+    for (const e of changes) {
+      this.signal(e.kind, e.id, { by: e.by });
+      if (e.kind === 'hit') {
+        const victim = this.actors.get(e.id);
+        victim.lastCombat = now;
+        const hit = commands.find((c) => c.target === e.id && c.id === e.by && !c.applied);
+        if (hit) hit.applied = true;
+        if (hit?.impulse && live(victim))
+          push(victim, hit.from ?? this.actors.get(e.by).body, hit.impulse, hit.head, now);
+      }
+    }
+  }
+  relocate(a) {
+    const peers = [...this.actors.values()]
+      .filter((q) => q !== a && live(q))
+      .map((q) => ({ ...q.body, team: q.spec.team }));
+    a.body = createPlayerState(spawnFor(this.map.spawns, peers, a.spec.team));
+  }
+  step() {
+    if (this.state.phase === 'ended') return;
+    const now = ++this.frames * dt;
+    this.resolve(now, this.links.splice(0));
+    const { phase } = this.state;
+    if (phase === 'ended') return;
+    const fighting = phase !== 'warmup';
+    if (fighting) this.drops.step(now, this.signal);
+    const alive = [...this.actors.values()].filter(live);
+    const commands = [];
+    const queue = (a, t, type, extra = {}) =>
+      commands.push({
+        round: this.round,
+        id: a.id,
+        life: a.state.life,
+        type,
+        target: t?.id,
+        targetLife: t?.state.life,
+        ...extra,
+      });
+    const foes = (a) => alive.filter((t) => a.spec.team !== t.spec.team);
+    for (const a of alive) {
+      a.now = now;
+      if (a.bot) think(a, foes(a), this.nav, phase, this.drops.boxes);
+      else if (this.frames - a.lastInput > 12 || a.state.disconnectedAt !== null) a.input = {};
+      if (!a.bot) {
+        a.held = a.input;
+        // Held fire repeats. A held throw or skill must not consume the next charge.
+        a.input = { ...a.input, throw: false, skill: false, ...a.edges };
+        a.edges = {};
+      }
+      const { body: b, input: i, spec } = a;
+      const jumping = b.grounded;
+      const scale = spec.speed * (now < a.slowUntil ? a.slow : 1) * (1 + 0.025 * (a.state.level - 1));
+      stepPlayer(b, { ...i, speedScale: scale }, dt);
+      if (jumping && !b.grounded && b.vy > JUMP_SPEED - 1) b.vy += JUMP_SPEED * (Math.sqrt(spec.jump) - 1);
+      if (b.outOfWorld || b.y < -8) this.relocate(a);
+      if (i.skill && spec.skill && fighting) queue(a, null, spec.skill);
+    }
+    // Horizontal separation only: never use another player as a step through the ceiling.
+    for (let k = 0; k < alive.length; k++)
+      for (let j = k + 1; j < alive.length; j++) {
+        const a = alive[k].body,
+          b = alive[j].body;
+        if (a.y >= b.y + b.height || b.y >= a.y + a.height) continue;
+        const dx = a.x - b.x,
+          dz = a.z - b.z,
+          l = Math.hypot(dx, dz);
+        if (l > 0.63) continue;
+        const bias = (0.64 - l) * 0.5;
+        for (const p of [a, b]) {
+          const f = p === a ? bias : -bias;
+          const x = p.x + f * (l ? dx / l : 1),
+            z = p.z + f * (l ? dz / l : 0);
+          if (isHullClear({ x, z, y: p.y }, p.height)) {
+            p.x = x;
+            p.z = z;
+          }
+        }
+      }
+    const release = () => {
+      for (const a of alive)
+        if (a.held) {
+          a.input = a.held;
+          a.held = null;
+        }
+    };
+    if (!fighting) {
+      release();
+      return;
+    }
+    // Skills resolve before hit queries. An old-life action cannot survive a transformation.
+    if (commands.length) this.resolve(now, commands.splice(0));
+    for (const a of alive) {
+      if (a.state.disconnectedAt !== null) continue;
+      this.drops.pickup(a, this.signal);
+      combat(a, foes(a), queue, this.signal, this.grenades);
+      if (a.spec.claw && a.state.hp < a.state.maxHp && now - a.lastCombat > 4 && this.frames % 6 === 0)
+        queue(a, null, 'heal', { amount: Math.hypot(a.body.vx, a.body.vz) > 0.3 ? 10 : 30 });
+    }
+    release();
+    fly(this.grenades, this.actors, dt, now, queue, this.signal);
+    if (commands.length) this.resolve(now, commands);
+  }
+  snapshot() {
+    const { phase, winner, time, deadline, morale } = this.state;
+    return {
+      round: this.round,
+      time: fixed(time),
+      phase,
+      winner,
+      remaining: Math.ceil((phase === 'warmup' ? rules.warmup : deadline) - time),
+      morale,
+      events: this.events.slice(),
+      drops: this.drops.boxes,
+      grenades: this.grenades.map((g) => g.pos.toArray().map(fixed)),
+      players: Array.from(this.actors.values(), (a) => {
+        const { id, state: s, body: b } = a;
+        return {
+          id,
+          bot: a.bot,
+          life: s.life,
+          role: s.role,
+          hp: Math.ceil(s.hp),
+          maxHp: s.maxHp,
+          status: s.status,
+          score: s.score,
+          level: s.level,
+          down: s.respawnAt ? Math.ceil(s.respawnAt - time) : 0,
+          shield: s.shieldUntil > time,
+          immune: s.immuneUntil > time,
+          x: fixed(b.x),
+          y: fixed(b.y),
+          z: fixed(b.z),
+          yaw: fixed(b.yaw),
+          pitch: fixed(b.pitch),
+          height: b.height,
+          ladder: !!b.ladderId,
+          ground: b.grounded,
+          moving: Math.hypot(b.vx, b.vz) > 0.35,
+          weapon: a.kit?.slots[a.kit.slot].id ?? null,
+        };
+      }),
+    };
+  }
+  personal(id) {
+    const a = this.actors.get(id);
+    if (!a) return null;
+    return {
+      kit: a.kit,
+      cooldown: Math.max(0, Math.ceil(a.state.readyAt - this.state.time)),
+      pickup: a.picking?.at,
+      seq: a.lastSeq,
+    };
+  }
+}

@@ -1,0 +1,264 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { build } from 'vite';
+import { loadMap } from './maps.js';
+import { navigation } from './bots.js';
+import { resolveRoster } from '../infection-round.js';
+import { Room } from './rooms.js';
+import { tickRate, protocol, infectionRoles } from '../../shared/infection.js';
+import { infectionModelPath } from '../../client/infection-models.js';
+
+const base = fileURLToPath(new URL('../../', import.meta.url));
+// shared/physics.js has one global collision world per JS worker.
+let running = false;
+export async function launch(options) {
+  if (running) throw Error('Use a separate process for each infection map');
+  running = true;
+  try {
+    const host = await createHost(options);
+    let closed = false;
+    return {
+      ...host,
+      close() {
+        if (closed) return;
+        closed = true;
+        try {
+          host.close();
+        } finally {
+          running = false;
+        }
+      },
+    };
+  } catch (error) {
+    running = false;
+    throw error;
+  }
+}
+async function createHost({
+  port = 39731,
+  root = resolve(base, '../地图评估'),
+  key = 'pyramid',
+  maxRooms = 4,
+  catalog = infectionRoles,
+  roster = {},
+  registry,
+} = {}) {
+  resolveRoster(catalog, roster);
+  const rooms = new Map(),
+    files = new Map();
+  let map;
+  try {
+    map = await loadMap(key, root, registry);
+  } catch (err) {
+    if (err.code !== 'ENOENT' || key !== 'pyramid') throw err;
+    console.warn('金字塔资源缺失，使用训练仓');
+    map = await loadMap('depot', root);
+  }
+  const nav = navigation(map);
+  const bundle = await build({
+    configFile: false,
+    publicDir: false,
+    logLevel: 'error',
+    build: {
+      write: false,
+      lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['iife'], name: 'InfectionPlay' },
+    },
+  });
+  files.set('/play.js', [
+    'application/javascript',
+    (Array.isArray(bundle) ? bundle[0] : bundle).output[0].code,
+  ]);
+  files.set('/', ['text/html; charset=utf-8', await readFile(resolve(base, 'client/infection/index.html'))]);
+  if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
+  const models = {};
+  for (const role of new Set(
+    Object.values(catalog)
+      .map((r) => r.model)
+      .filter(Boolean)
+  )) {
+    models[role] = {};
+    for (const view of ['first', 'third']) {
+      const file = resolve(
+        root,
+        'InfectionActors',
+        view === 'first' ? 'Fitted' : '.',
+        infectionModelPath(role, view)
+      );
+      const url = '/' + role + '-' + view + '.glb';
+      try {
+        files.set(url, ['model/gltf-binary', await readFile(file)]);
+        models[role][view] = url;
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+    }
+  }
+  files.set('/config', [
+    'application/json',
+    JSON.stringify({
+      catalog,
+      models,
+      map: {
+        key: map.key,
+        name: map.name,
+        center: map.center,
+        boxes: map.boxes,
+        ladders: map.ladders,
+        exclude: map.exclude,
+        lighting: map.lighting,
+        ao: map.shading,
+      },
+    }),
+  ]);
+  const gear = new Map([
+    ['arms', 'characters-cs2/arms/ct-sas.glb'],
+    ['motion', 'viewmodel/animations.glb'],
+  ]);
+  for (const id of ['m249', 'p90', 'negev']) gear.set(id + '-motion', 'viewmodel/optional/' + id + '.glb');
+  for (const name of [
+    'ak47-vulcan',
+    'm4a4-howl',
+    'awp-dragon-lore',
+    'deagle-printstream',
+    'nova-hyper-beast',
+    'm249-nebula-crusader',
+    'negev-power-loader',
+    'p90-asiimov',
+    'bizon-judgement-of-anubis',
+  ])
+    gear.set(name.split('-')[0], 'weapons/cs2-loadout/' + name + '.glb');
+  const http = createServer(async (req, res) => {
+    const path = req.url.split('?')[0];
+    if (path.startsWith('/gear/') && gear.has(path.slice(6))) {
+      try {
+        const content = await readFile(resolve(base, 'public/assets', gear.get(path.slice(6))));
+        res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'private, max-age=900' });
+        return res.end(content);
+      } catch {
+        res.writeHead(404);
+        return res.end();
+      }
+    }
+    const file = files.get(path);
+    if (path === '/health') return res.end(JSON.stringify({ protocol, map: map.key, rooms: rooms.size }));
+    if (!file) {
+      res.writeHead(404);
+      return res.end();
+    }
+    res.writeHead(200, {
+      'Content-Type': file[0],
+      'Cache-Control': path.endsWith('.glb') ? 'private, max-age=120' : 'no-store',
+    });
+    res.end(file[1]);
+  });
+  const wss = new WebSocketServer({
+    server: http,
+    path: '/match',
+    maxPayload: 1024,
+    perMessageDeflate: false,
+    verifyClient: ({ origin, req }) => !origin || origin === 'http://' + req.headers.host,
+  });
+  wss.on('connection', (socket) => {
+    let room,
+      peer,
+      rate = 0,
+      epoch = performance.now();
+    const timeout = setTimeout(() => socket.close(4000, '加入超时'), 5000);
+    socket.alive = true;
+    socket.on('pong', () => (socket.alive = true));
+    socket.on('error', () => socket.terminate());
+    socket.on('close', () => {
+      clearTimeout(timeout);
+      if (peer) room.disconnect(peer, socket);
+    });
+    socket.on('message', (bytes, binary) => {
+      if (binary) return socket.close(4000, '仅接受 JSON');
+      const now = performance.now();
+      if (now - epoch >= 1000) {
+        epoch = now;
+        rate = 0;
+      }
+      if (++rate > 100) return socket.close(4000, '输入过于频繁');
+      try {
+        const msg = JSON.parse(bytes.toString());
+        if (!peer) {
+          if (msg?.type !== 'join' || msg.version !== protocol || !['1', '2', '3', '4'].includes(msg.room))
+            throw Error('无效房间或版本');
+          if (!rooms.has(msg.room)) {
+            if (rooms.size >= maxRooms) throw Error('测试节点房间已满');
+            rooms.set(msg.room, new Room(msg.room, { map, nav, catalog, roster }));
+          }
+          room = rooms.get(msg.room);
+          peer = room.connect(socket, msg);
+          clearTimeout(timeout);
+        } else if (msg?.type === 'input' && !peer.waiting) room.match.input(peer.id, msg);
+      } catch (e) {
+        socket.close(
+          e.message === '该席位仍在线' ? 4010 : 4000,
+          e instanceof SyntaxError ? 'JSON 格式错误' : e.message.slice(0, 36)
+        );
+      }
+    });
+  });
+  let next = performance.now(),
+    ping = next;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    if (now >= ping) {
+      ping = now + 5000;
+      for (const s of wss.clients) {
+        if (!s.alive) s.terminate();
+        else {
+          s.alive = false;
+          s.ping();
+        }
+      }
+    }
+    for (let step = 0; now >= next && step < 3; step++, next += 1000 / tickRate) {
+      for (const [k, room] of rooms) {
+        if (![...room.peers.values()].some((p) => p.socket)) {
+          room.emptySince ??= now;
+          if (now - room.emptySince > 14000) {
+            rooms.delete(k);
+            continue;
+          }
+        } else room.emptySince = null;
+        try {
+          room.tick();
+        } catch (err) {
+          console.error('暂停异常房间', k, err);
+          rooms.delete(k);
+          for (const p of room.peers.values()) p.socket?.close(1011, '房间重置');
+        }
+      }
+    }
+    if (now - next > 100) next = now + 1000 / tickRate;
+  }, 8);
+  function close() {
+    clearInterval(timer);
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+    http.close();
+    http.closeAllConnections();
+  }
+  await new Promise((ok, fail) => {
+    http.once('error', fail);
+    http.listen(port, '127.0.0.1', ok);
+  }).catch((e) => {
+    close();
+    throw e;
+  });
+  return { port: http.address().port, rooms, close, map };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const host = await launch({
+    port: Number(process.env.INFECTION_PORT || 39731),
+    key: process.env.INFECTION_MAP || 'pyramid',
+  });
+  console.log(host.map.name, 'http://127.0.0.1:' + host.port);
+  process.once('SIGTERM', host.close);
+  process.once('SIGINT', host.close);
+}

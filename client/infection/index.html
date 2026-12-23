@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <link rel="icon" href="data:," />
+    <title>日轮石室 · 感染对抗</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        touch-action: none;
+        background: #12191c;
+        color: #fff;
+        font:
+          15px/1.4 system-ui,
+          'PingFang SC',
+          sans-serif;
+        --gold: #ffcf76;
+        --blue: #88e2dc;
+        --red: #ff8876;
+        --s: clamp(14px, 2vw, 34px);
+        --left: max(var(--s), env(safe-area-inset-left));
+        --right: max(var(--s), env(safe-area-inset-right));
+        --top: max(16px, env(safe-area-inset-top));
+        --bottom: max(19px, env(safe-area-inset-bottom));
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #world,
+      #hud,
+      #touch,
+      #menu,
+      #veil,
+      #look {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #world {
+        z-index: -2;
+      }
+      #menu {
+        display: flex;
+        align-items: center;
+        background: linear-gradient(95deg, #0b151bf7 3%, #08151bea 25%, #07101594 52%, #0000 94%);
+        padding: var(--top) var(--right) var(--bottom) max(6vw, var(--left));
+        overflow: auto;
+      }
+      main {
+        width: min(480px, 100%);
+        margin: auto 0;
+      }
+      small,
+      .label {
+        font-size: 12px;
+        letter-spacing: 2.5px;
+        color: var(--gold);
+        font-weight: 700;
+      }
+      h1 {
+        font-size: clamp(34px, 5.5vw, 76px);
+        line-height: 1.1;
+        margin: 0.2em 0;
+        letter-spacing: 0.055em;
+      }
+      p {
+        max-width: 420px;
+        color: #d5e0e0;
+        line-height: 1.7;
+      }
+      button,
+      select {
+        color: white;
+        background: #192931ea;
+        font: inherit;
+        font-weight: 600;
+        border: 1px solid #9db2b752;
+        cursor: pointer;
+        border-radius: 3px;
+        padding: 11px 14px;
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--gold);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      #play {
+        color: #142029;
+        background: var(--gold);
+        font-size: 18px;
+        width: 100%;
+        margin: 12px 0;
+        letter-spacing: 4px;
+      }
+      .row {
+        display: flex;
+        gap: 12px;
+      }
+      label {
+        flex: 1;
+        color: #bac9c8;
+        font-size: 13px;
+      }
+      select {
+        display: block;
+        width: 100%;
+        margin-top: 6px;
+        font-size: 15px;
+      }
+      #status,
+      #help {
+        font-size: 13px;
+        color: #b8c9cc;
+      }
+      #status {
+        color: var(--gold);
+        min-height: 20px;
+      }
+      #help {
+        line-height: 1.9;
+        margin-top: 12px;
+      }
+      #hud {
+        pointer-events: none;
+        text-shadow: 0 2px 5px #1119;
+        font-weight: 650;
+      }
+      #top,
+      #banner,
+      #hint,
+      #toast,
+      #cross {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
+      }
+      #top {
+        top: var(--top);
+        text-align: center;
+      }
+      #teams {
+        display: flex;
+        align-items: center;
+        font-size: 17px;
+        background: #111c24df;
+        border-bottom: 2px solid #edbe76;
+      }
+      #teams > * {
+        padding: 7px 16px;
+      }
+      #clock {
+        font-size: 22px;
+        font-variant-numeric: tabular-nums;
+        background: #0005;
+      }
+      #blue {
+        color: var(--blue);
+      }
+      #red {
+        color: var(--red);
+      }
+      #phase {
+        display: inline-block;
+        padding: 4px 12px;
+        background: #121c23bc;
+        color: var(--gold);
+        font-size: 13px;
+      }
+      #banner {
+        top: 25%;
+        text-align: center;
+        color: #ffe1ac;
+        font-size: clamp(21px, 3.2vw, 45px);
+        letter-spacing: 3px;
+      }
+      #toast {
+        top: 36%;
+        color: white;
+        font-size: 16px;
+      }
+      #hint {
+        bottom: 19%;
+        font-size: 14px;
+        color: #ffdf99;
+        background: #0b161cc4;
+        padding: 6px 12px;
+      }
+      #hint:empty {
+        display: none;
+      }
+      #cross {
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: 4px;
+        height: 4px;
+        background: white;
+        box-shadow:
+          0 -7px #fff,
+          0 7px #fff,
+          7px 0 #fff,
+          -7px 0 #fff;
+        outline: 1px solid #0005;
+        border-radius: 50%;
+      }
+      #cross.hit {
+        background: #ff994c;
+        box-shadow:
+          8px 8px #ff994c,
+          -8px 8px #ff994c,
+          -8px -8px #ff994c,
+          8px -8px #ff994c;
+      }
+      #life,
+      #weapon {
+        position: absolute;
+        bottom: var(--bottom);
+        padding: 10px 15px;
+        background: #0a151bd9;
+        min-width: 184px;
+      }
+      #life {
+        left: var(--left);
+        border-left: 3px solid var(--blue);
+      }
+      #weapon {
+        right: var(--right);
+        text-align: right;
+        border-right: 3px solid var(--gold);
+      }
+      #hp,
+      #ammo {
+        font-size: 24px;
+        font-variant-numeric: tabular-nums;
+      }
+      #bar {
+        height: 4px;
+        background: #fff3;
+      }
+      #fill {
+        background: var(--blue);
+        height: 100%;
+      }
+      #radar {
+        position: absolute;
+        top: var(--top);
+        left: var(--left);
+        width: clamp(84px, 13vw, 158px);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        border: 1px solid #aabbba80;
+        background: #0a141dcc;
+      }
+      #feed {
+        position: absolute;
+        top: calc(var(--top) + 44px);
+        right: var(--right);
+        font-size: 13px;
+        line-height: 2;
+        text-align: right;
+        color: #ffe3b5;
+        white-space: pre;
+      }
+      #veil {
+        z-index: -1;
+        opacity: 0;
+        box-shadow: inset 0 0 120px 16px #db412a;
+        transition: opacity 0.15s;
+        pointer-events: none;
+      }
+      #back,
+      #aim {
+        position: absolute;
+        right: var(--right);
+        pointer-events: auto;
+        background: #0f191fbd;
+        font-size: 13px;
+        padding: 7px 10px;
+        z-index: 4;
+      }
+      #back {
+        top: var(--top);
+      }
+      #aim {
+        top: 42%;
+      }
+      #touch {
+        pointer-events: none;
+      }
+      #look,
+      #stick,
+      #touch button {
+        pointer-events: auto;
+      }
+      #stick {
+        position: absolute;
+        left: calc(var(--left) + 3%);
+        bottom: 22%;
+        width: clamp(82px, 17vh, 144px);
+        aspect-ratio: 1;
+        background: #0c171c42;
+        border-radius: 50%;
+        border: 1px solid #fff7;
+      }
+      #knob {
+        position: absolute;
+        inset: 30%;
+        border-radius: 50%;
+        background: #ffffff88;
+      }
+      #touch button {
+        position: absolute;
+        width: clamp(43px, 10vh, 76px);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        padding: 0;
+        font-size: 13px;
+        background: #11212b8a;
+        border-color: #fff6;
+      }
+      #touch button:active {
+        background: #987142c9;
+      }
+      #touch #fire {
+        bottom: 27%;
+        right: calc(var(--right) + 9%);
+        width: clamp(60px, 14vh, 104px);
+        font-size: 16px;
+      }
+      #alt {
+        right: var(--right);
+        bottom: 24%;
+      }
+      #jump {
+        right: var(--right);
+        bottom: 42%;
+      }
+      #duck {
+        right: calc(var(--right) + 20%);
+        bottom: 28%;
+      }
+      #skill {
+        right: calc(var(--right) + 10%);
+        bottom: 48%;
+        color: var(--gold);
+      }
+      #use {
+        left: calc(var(--left) + 23%);
+        bottom: 29%;
+      }
+      #cycle {
+        right: calc(var(--right) + 21%);
+        bottom: 9%;
+      }
+      #reload {
+        right: calc(var(--right) + 30%);
+        bottom: 10%;
+      }
+      #frag {
+        left: var(--left);
+        bottom: 51%;
+      }
+      @media (max-height: 550px), (max-width: 640px) {
+        body {
+          font-size: 13px;
+          --top: max(8px, env(safe-area-inset-top));
+          --bottom: max(9px, env(safe-area-inset-bottom));
+        }
+        #help {
+          font-size: 11px;
+          line-height: 1.5;
+          margin-top: 2px;
+        }
+        main {
+          max-width: 380px;
+        }
+        #play,
+        select {
+          padding: 8px;
+        }
+        #play {
+          margin: 8px 0;
+          font-size: 15px;
+        }
+        p {
+          margin: 6px 0;
+        }
+        #top #teams > * {
+          font-size: 13px;
+          padding: 6px 10px;
+        }
+        #phase,
+        #hint,
+        #toast {
+          font-size: 11px;
+        }
+        #life,
+        #weapon {
+          font-size: 11px;
+          min-width: 115px;
+          padding: 4px 8px;
+        }
+        #hp,
+        #ammo {
+          font-size: 16px;
+        }
+        #feed {
+          font-size: 10px;
+          top: 47px;
+        }
+        #radar {
+          width: min(19vw, 25vh);
+        }
+        #banner {
+          top: 23%;
+        }
+      }
+      @media (orientation: portrait) {
+        #feed {
+          top: 16%;
+        }
+        #menu {
+          background: linear-gradient(#09131b66, #0b161beb 48%);
+        }
+        #stick {
+          width: min(25vw, 125px);
+          bottom: 24%;
+        }
+        #touch button {
+          width: clamp(42px, 13vw, 68px);
+        }
+        #cycle {
+          bottom: 14%;
+          right: 36%;
+        }
+        #reload {
+          bottom: 14%;
+          right: 55%;
+        }
+        #duck {
+          right: 39%;
+          bottom: 24%;
+        }
+        #touch #fire {
+          width: clamp(54px, 18vw, 90px);
+          right: 19%;
+        }
+        #alt {
+          bottom: 18%;
+        }
+        #skill {
+          bottom: 39%;
+          right: 24%;
+        }
+        #jump {
+          bottom: 40%;
+        }
+        #use {
+          bottom: 43%;
+          left: 9%;
+        }
+        #frag {
+          bottom: 56%;
+        }
+        #hint {
+          bottom: 10%;
+        }
+        #teams {
+          max-width: 54vw;
+        }
+        #top #teams > * {
+          padding: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="world"></canvas>
+    <div id="veil"></div>
+    <section id="touch" hidden>
+      <div id="look"></div>
+      <div id="stick"><div id="knob"></div></div>
+      <button id="fire">开火</button><button id="alt">瞄准</button><button id="jump">跳</button>
+      <button id="duck">蹲</button><button id="skill">技能</button><button id="use">拾取</button>
+      <button id="cycle">换枪</button><button id="reload">换弹</button><button id="frag">手雷</button>
+    </section>
+    <section id="hud" hidden>
+      <canvas id="radar" width="240" height="240"></canvas>
+      <div id="top">
+        <div id="teams"><span id="blue"></span><span id="clock"></span><span id="red"></span></div>
+        <div id="phase"></div>
+      </div>
+      <button id="back">退出</button><button id="aim">恢复鼠标控制</button>
+      <div id="feed"></div>
+      <div id="banner"></div>
+      <div id="toast"></div>
+      <div id="cross"></div>
+      <div id="hint"></div>
+      <div id="life">
+        <div id="identity"></div>
+        <div id="hp"></div>
+        <div id="bar"><div id="fill"></div></div>
+      </div>
+      <div id="weapon">
+        <div id="gear"></div>
+        <div id="ammo"></div>
+      </div>
+    </section>
+    <section id="menu">
+      <main>
+        <small>INFECTION　 /　 16 人本地内测</small>
+        <h1 id="name">感染对抗</h1>
+        <p>守住高台，击退感染者。枪击只能暂时击倒，近战击杀可永久淘汰。最后三名队员可以选择变身守卫。</p>
+        <div class="row">
+          <label
+            >训练房<select id="room">
+              <option value="1">01　石门</option>
+              <option value="2">02　暗廊</option>
+              <option value="3">03　天井</option>
+              <option value="4">04　回声</option>
+            </select></label
+          >
+          <label>主武器<select id="loadout"></select></label>
+        </div>
+        <button id="play" disabled>正在载入地图</button>
+        <div id="status"></div>
+        <div id="help">
+          WASD 移动　空格跳跃　C 蹲下　左键攻击　右键瞄准或重击<br />1–3 切换武器　R 换弹　G 手雷　E 拾取　F
+          护盾或变身<br />空位由机器人补齐，开战后加入的玩家下回合入场。
+        </div>
+      </main>
+    </section>
+    <script src="/play.js"></script>
+  </body>
+</html>

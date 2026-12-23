@@ -1,0 +1,184 @@
+// End-to-end loopback smoke test. Only this process can stage the role transitions.
+// No debug commands or client-controlled damage are exposed to the WebSocket host.
+import { launch } from '../server/infection/host.js';
+import { InfectionMatch } from '../server/infection/match.js';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+import { setTimeout as pause } from 'node:timers/promises';
+const { chromium } = await import(process.env.INFECTION_PLAYWRIGHT || 'playwright');
+const output = resolve('artifacts/infection-local');
+mkdirSync(output, { recursive: true });
+const lab = resolve(output, 'lab.html');
+execFileSync(process.execPath, ['scripts/infection-lab.mjs', lab]);
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_BIN,
+  args: ['--enable-unsafe-swiftshader'],
+});
+let h;
+const errors = [];
+try {
+  h = await launch({ port: 0 });
+  const wait = async (f, desc) => {
+    for (let j = 0; j < 150; j++) {
+      if (f()) return;
+      await pause(50);
+    }
+    throw Error('Timeout ' + desc);
+  };
+  const offline = await browser.newPage();
+  offline.on('pageerror', (e) => errors.push(e.message));
+  await offline.goto(pathToFileURL(lab).href);
+  for (let i = 0; i < 30 && (await offline.isEnabled('#next')); i++) await offline.click('#next');
+  console.log('offline', await offline.textContent('#stats'));
+  assert.match(await offline.textContent('#stats'), /幸存方胜/);
+  await offline.close();
+  const src = 'http://127.0.0.1:' + h.port;
+  const pages = await Promise.all(
+    [false, true].map(async (touch) => {
+      const p = await browser.newPage({
+        viewport: touch ? { width: 844, height: 390 } : { width: 1152, height: 672 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      p.on('pageerror', (e) => {
+        errors.push(e.message);
+        console.log('page error', e.message);
+      });
+      p.on('console', (m) => {
+        if (m.type() === 'error' || m.type() === 'warning') console.log(m.type(), m.text().slice(0, 160));
+      });
+      p.on('response', (r) => {
+        if (r.status() >= 400) errors.push(r.url());
+      });
+      p.setDefaultTimeout(11000);
+      await p.goto(src);
+      await p.waitForSelector('#play:enabled', { timeout: 30000 });
+      return p;
+    })
+  );
+  const [pc, mb] = pages;
+  await pc.screenshot({ path: output + '/menu.jpg' });
+  await pc.click('#play');
+  await pc.waitForSelector('#identity:not(:empty)');
+  await mb.tap('#play');
+  await mb.waitForSelector('#identity:not(:empty)');
+  const r = h.rooms.get('1');
+  assert.equal(r.peers.size, 2);
+  // Seed 1 leaves both testers on the human side. Pause the AI so the test
+  // doesn't depend on the rate at which a headless renderer can aim.
+  const m = (r.match = new InfectionMatch({ ...r.options, round: ++r.round, seed: 1 }));
+  for (const a of m.actors.values()) m.link(a.id, true);
+  r.baseline = null;
+  while (m.state.phase === 'warmup') m.step();
+  const [s, t] = m.actors.values();
+  await Promise.all(
+    pages.map((p) => p.waitForFunction(() => document.querySelector('#phase').textContent.includes('士气')))
+  );
+  await pc.bringToFront();
+  if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#aim');
+  await pc.mouse.down();
+  await pause(300);
+  await pc.mouse.up();
+  await wait(() => s.shots, 'pc fire');
+  await mb.bringToFront();
+  await mb.tap('#fire');
+  await wait(() => t.shots, 'mobile fire');
+  console.log('shots pc+mobile', s.shots, t.shots);
+  await mb.tap('#cycle');
+  await wait(() => t.kit.slot === 1, 'sidearm');
+  await pause(1100);
+  await mb.tap('#cycle');
+  await wait(() => t.kit.slot === 2, 'knife');
+  await mb.waitForFunction(() => document.querySelector('#gear').textContent.includes('KNIFE'));
+  await mb.tap('#cycle');
+  await wait(() => t.kit.slot === 0, 'main');
+  await pause(650);
+  await mb.screenshot({ path: output + '/mobile.jpg' });
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [375, 667],
+    [390, 844],
+    [768, 1024],
+    [667, 375],
+    [1024, 768],
+    [844, 390],
+  ]) {
+    await mb.setViewportSize({ width, height });
+    const overlaps = await mb.evaluate(() => {
+      const transient = [...document.querySelectorAll('#touch button[hidden]')];
+      for (const button of transient) button.hidden = false;
+      const nodes = [...document.querySelectorAll('#touch button,#stick,#life,#weapon,#back')].filter(
+        (n) => n.getClientRects().length
+      );
+      const overlaps = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i].getBoundingClientRect();
+        if (a.x < 0 || a.y < 0 || a.bottom > innerHeight || a.right > innerWidth)
+          overlaps.push([nodes[i].id, 'offscreen']);
+        for (const b of nodes.slice(i + 1)) {
+          const r = b.getBoundingClientRect();
+          if (
+            Math.min(a.right, r.right) - Math.max(a.left, r.left) > 2 &&
+            Math.min(a.bottom, r.bottom) - Math.max(a.top, r.top) > 2
+          )
+            overlaps.push([nodes[i].id, b.id]);
+        }
+      }
+      for (const button of transient) button.hidden = true;
+      return overlaps;
+    });
+    if (width === 390) {
+      await pause(800);
+      await mb.screenshot({ path: output + '/portrait.jpg' });
+    }
+    if (overlaps.length) errors.push([width, height, overlaps]);
+  }
+  await pc.bringToFront();
+  await pause(500);
+  await pc.screenshot({ path: output + '/pc.jpg' });
+  const p = [...r.peers.values()][0],
+    orig = p.socket;
+  p.socket.terminate();
+  await wait(() => p.socket && p.socket !== orig, 'resume websocket');
+  await pause(500);
+  console.log('reconnected', p.id, 'ammo', s.kit.slots[0].ammo);
+  assert.equal(s.kit.slots[0].ammo, 30 - s.shots);
+  const a = [...m.actors.values()].find((a) => a.spec.base === 'alpha');
+  const infect = (t) => ({
+    round: m.round,
+    type: 'claw',
+    id: a.id,
+    life: a.state.life,
+    target: t.id,
+    targetLife: t.state.life,
+  });
+  m.resolve(m.state.time, [infect(t)]);
+  await mb.bringToFront();
+  await mb.waitForFunction(() => document.querySelector('#identity').textContent.includes('幽灵'));
+  await pause(900);
+  await mb.screenshot({ path: output + '/ghost.jpg' });
+  await mb.tap('#alt');
+  await wait(() => m.events.some((e) => e.id === t.id && e.kind === 'heavy'), 'ghost heavy');
+  m.resolve(
+    m.state.time,
+    [...m.actors.values()]
+      .filter((q) => q.kit && q !== s)
+      .slice(0, 10)
+      .map(infect)
+  );
+  await pc.bringToFront();
+  await pc.waitForFunction(() => document.querySelector('#phase').textContent.includes('最后防线'));
+  await pc.keyboard.press('KeyF');
+  await wait(() => s.spec.base === 'guardian', 'transform');
+  await pause(900);
+  await pc.screenshot({ path: output + '/guard.jpg' });
+  console.log('finale', s.spec.name, t.spec.name, 'errors', errors);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  h?.close();
+}

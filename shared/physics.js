@@ -328,8 +328,8 @@ class MapCollision {
   }
 }
 
-export function initPhysics(positions, surfaceMaterials = null, {mapPatches=true,bulletPositions=null,grenadePositions=null,sharedChannelMask=null,copyPositions=true,airMovement='legacy',triangleEnabled=null,map=null,collisionKey=null}={}) {
-  ladders=map?laddersForMap(map):[];ladderIO.landings.clear();
+export function initPhysics(positions, surfaceMaterials = null, {mapPatches=true,bulletPositions=null,grenadePositions=null,sharedChannelMask=null,copyPositions=true,airMovement='legacy',triangleEnabled=null,map=null,collisionKey=null,customLadders=null}={}) {
+  ladders=customLadders??(map?laddersForMap(map):[]);ladderIO.landings.clear();
   ladderIO.collisionKey=collisionKey;
   sourceAirMovement=airMovement==='source';
   if(mapPatches){const patched=patchMapCollision(positions,surfaceMaterials);positions=patched.positions;surfaceMaterials=patched.materials;}

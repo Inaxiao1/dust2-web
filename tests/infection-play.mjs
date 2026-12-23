@@ -1,0 +1,393 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
+import { WebSocket } from 'ws';
+import { once } from 'node:events';
+import { setTimeout as pause } from 'node:timers/promises';
+import { createPlayerState, stepPlayer } from '../shared/physics.js';
+import { protocol, roleCatalog, arsenals } from '../shared/infection.js';
+import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
+import { loadMap, maps } from '../server/infection/maps.js';
+import { InfectionMatch } from '../server/infection/match.js';
+import { Room } from '../server/infection/rooms.js';
+import { navigation } from '../server/infection/bots.js';
+import { launch } from '../server/infection/host.js';
+
+const root = fileURLToPath(new URL('../../地图评估/', import.meta.url));
+const step = (m, n) => {
+  for (let i = 0; i < n; i++) m.step();
+};
+let seq = 0;
+const press = (m, a, fields) => m.input(a.id, { round: m.round, life: a.state.life, seq: ++seq, ...fields });
+const put = (a, x, z, yaw = 0) => {
+  a.body = createPlayerState({ x, z, y: 0.02, yaw });
+};
+async function simulation(params = {}) {
+  const map = await loadMap('depot', root);
+  const m = new InfectionMatch({ map, ...params });
+  for (const a of m.actors.values()) m.link(a.id, true);
+  step(m, 450);
+  const list = [...m.actors.values()];
+  const scouts = list.filter((a) => a.kit);
+  const alpha = list.find((a) => a.spec.base === 'alpha'),
+    carrier = list.find((a) => a.spec.base === 'carrier');
+  put(alpha, 10, -2, Math.PI);
+  put(scouts[0], 10, 4);
+  put(carrier, -10, 0);
+  return { m, alpha, carrier, scouts };
+}
+
+test('input authority: one-tick taps, life and sequence, no client damage, ammo, reload, knockback', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation();
+  const shot = { fire: true, damage: 100000, target: alpha.id, seq: 500 };
+  assert.equal(press(m, s, shot), true);
+  assert.equal(press(m, s, shot), false);
+  assert.equal(press(m, s, { seq: 501, life: 999 }), false);
+  assert.equal(press(m, s, { seq: 501, round: 42 }), false);
+  press(m, s, { seq: 502 });
+  m.step();
+  assert.equal(s.kit.slots[0].ammo, 29);
+  assert.ok(alpha.state.hp < 7000 && alpha.state.hp >= 6910);
+  assert.ok(alpha.body.vz < 0);
+  const hp = alpha.state.hp;
+  step(m, 10);
+  assert.equal(alpha.state.hp, hp);
+  press(m, s, { seq: 503, reload: true });
+  m.step();
+  assert.ok(s.kit.reload);
+  step(m, 76);
+  assert.equal(s.kit.slots[0].ammo, 30);
+  assert.equal(s.kit.slots[0].reserve, 179);
+  step(m, 135);
+  assert.equal(alpha.state.hp, 7000);
+});
+
+test('melee resolves after windup with line of sight and lifecycle checks', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation();
+  press(m, alpha, { fire: true, yaw: Math.PI });
+  step(m, 7);
+  assert.ok(s.kit, 'out of reach');
+  put(alpha, 10, 2.8, Math.PI);
+  step(m, 13);
+  press(m, alpha, { fire: true, yaw: Math.PI });
+  m.step();
+  assert.ok(s.kit);
+  step(m, 5);
+  assert.equal(s.state.role, 'carrier');
+  assert.equal(s.kit, null);
+  assert.equal(m.state.morale, 1);
+  assert.equal(press(m, s, { life: 1, fire: true }), false);
+});
+
+test('line of sight blocks shots and pickups through geometry; shotgun impulse capped', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation({ weapon: 'nova' });
+  put(s, 5, 6);
+  put(alpha, 5, -6);
+  press(m, s, { fire: true });
+  m.step();
+  assert.equal(alpha.state.hp, 7000);
+  put(s, 3, 0);
+  m.drops.boxes = [{ id: 23, x: 4, y: 0, z: 0, type: 'grenade', expires: 60 }];
+  for (let i = 0; i < 20; i++) {
+    press(m, s, { use: true });
+    m.step();
+  }
+  assert.equal(s.kit.grenades, 1);
+  assert.equal(m.drops.boxes.length, 1);
+  put(s, 10, 3);
+  put(alpha, 10, 1);
+  step(m, 40);
+  press(m, s, { fire: true });
+  m.step();
+  assert.ok(alpha.state.hp < 7000);
+  assert.ok(Math.abs(alpha.body.vz) <= 9);
+});
+
+test('shield precedes same-frame shot and survives disconnect without resetting cooldown', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation();
+  press(m, s, { fire: true });
+  press(m, alpha, { skill: true });
+  m.step();
+  assert.ok(alpha.state.hp >= 6973 && alpha.state.hp < 7000);
+  const cooldown = alpha.state.readyAt;
+  m.link(alpha.id, false);
+  step(m, 12);
+  m.link(alpha.id, true);
+  m.step();
+  assert.equal(alpha.state.readyAt, cooldown);
+});
+
+test('one supply, two contenders, no duplicate pickup or reconnect grant', async () => {
+  const {
+    m,
+    scouts: [a, b],
+  } = await simulation();
+  put(a, 11, 2);
+  put(b, 12, 2);
+  m.drops.boxes = [{ id: 98, x: 11.5, y: 0, z: 2, type: 'grenade', expires: 80 }];
+  for (let i = 0; i < 24; i++) {
+    for (const p of [a, b]) press(m, p, { use: true });
+    m.step();
+  }
+  assert.equal(a.kit.grenades + b.kit.grenades, 3);
+  assert.equal(m.events.filter((e) => e.kind === 'pickup').length, 1);
+  m.link(a.id, false);
+  m.step();
+  m.link(a.id, true);
+  step(m, 3);
+  assert.equal(a.kit.grenades + b.kit.grenades, 3);
+  press(m, b, { throw: true });
+  m.step();
+  assert.equal(m.grenades.length, 1);
+  step(m, 45);
+  assert.equal(m.grenades.length, 0);
+  assert.equal(m.events.filter((e) => e.kind === 'blast').length, 1);
+});
+
+test('a role variant is supplied without editing round logic; invalid configs rejected', async () => {
+  const catalog = roleCatalog({ runner: { name: '追击者', base: 'carrier', speed: 1.3, hp: 1900 } });
+  const { carrier, m, scouts } = await simulation({ catalog, roster: { carrier: 'runner' } });
+  assert.equal(carrier.state.hp, 1900);
+  for (let i = 0; i < 4; i++) {
+    const target = scouts[i];
+    m.resolve(m.state.time, [
+      {
+        type: 'claw',
+        id: carrier.id,
+        life: carrier.state.life,
+        target: target.id,
+        targetLife: target.state.life,
+        round: 1,
+      },
+    ]);
+    assert.equal(target.state.role, 'runner');
+  }
+  assert.equal(carrier.state.level, 3);
+  assert.equal(carrier.state.maxHp, 4500);
+  assert.throws(() => roleCatalog({ runner: { base: 'carrier', speed: Infinity } }));
+  assert.throws(() => roleCatalog({ runner: { base: 'carrier', evolution: [[1, 2000]] } }));
+  assert.throws(() => roleCatalog({ runner: { base: 'carrier', claw: [] } }));
+  assert.ok(Object.isFrozen(catalog.runner.claw));
+  assert.throws(() => new InfectionMatch({ map: m.map, roster: { alpha: 'guardian' } }));
+});
+
+test(
+  'map adapter validates GLB triangles, excludes roof and reaches both landings',
+  { skip: !existsSync(root + 'LostCities/Pyramid2/preview/Pyramid.glb') },
+  async () => {
+    const map = await loadMap('pyramid', root);
+    assert.equal(map.triangles, 22461);
+    assert.equal(map.spawns.length, 20);
+    for (const rail of map.ladders) {
+      const b = createPlayerState({ x: rail.bottom[0], z: 10.95 });
+      for (let i = 0; i < 55; i++) stepPlayer(b, { forward: 1, yaw: Math.PI }, 1 / 30);
+      assert.equal(b.ladderId, 0);
+      assert.ok(b.y > 3.6 && b.z > 12);
+    }
+  }
+);
+
+test('round rotation: participants and queued arrivals, baseline reset, reconnect and backpressure', async () => {
+  const map = await loadMap('depot', root);
+  const room = new Room('1', { map, nav: navigation(map) });
+  const socket = () => ({
+    readyState: 1,
+    bufferedAmount: 0,
+    send(packet) {
+      this.last = JSON.parse(packet);
+    },
+  });
+  const a = socket(),
+    join = { version: protocol, weapon: 'bizon' };
+  const p = room.connect(a, join);
+  room.tick();
+  room.tick();
+  assert.equal(a.last.me.kit.slots[0].id, 'bizon');
+  assert.throws(() => room.connect(socket(), { ...join, resume: p.secret }));
+  a.bufferedAmount = 200000;
+  room.tick();
+  room.tick();
+  a.bufferedAmount = 0;
+  room.tick();
+  room.tick();
+  assert.equal(a.last.state.type, 'snapshot');
+  room.disconnect(p, a);
+  const b = socket();
+  assert.equal(room.connect(b, { ...join, resume: p.secret }).id, p.id);
+  while (room.match.state.phase === 'warmup') room.tick();
+  const late = room.connect(socket(), join);
+  assert.ok(late.waiting);
+  while (room.round === 1 && room.frame < 6200) room.tick();
+  assert.equal(room.round, 2);
+  assert.equal(late.waiting, false);
+  assert.equal(
+    Object.values(room.wins).reduce((a, b) => a + b),
+    1
+  );
+});
+
+test(
+  '16 real WebSockets: delta, full capacity rejection, recovery and separate room',
+  { timeout: 20000 },
+  async (t) => {
+    const h = await launch({ port: 0, key: 'depot', root: '/no-local-models' });
+    await assert.rejects(launch({ port: 0, key: 'pyramid' }), /separate process/);
+    const sockets = [];
+    t.after(() => {
+      for (const ws of sockets) ws.terminate();
+      h.close();
+    });
+    async function join(room = '1', resume = null) {
+      const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/match');
+      sockets.push(ws);
+      ws.on('message', (buf) => {
+        const m = JSON.parse(buf);
+        if (m.type === 'joined') ws.joined = m;
+        if (m.type === 'frame') {
+          ws.delta ||= m.state.type === 'snapshotDelta';
+          ws.frame = applyDeltaSnapshot(m.state, ws.frame);
+        }
+      });
+      await once(ws, 'open');
+      const ready = once(ws, 'message').then(() => true);
+      const closed = once(ws, 'close').then(() => false);
+      ws.send(JSON.stringify({ type: 'join', version: protocol, room, resume }));
+      return (await Promise.race([ready, closed])) ? ws : null;
+    }
+    const clients = await Promise.all(Array.from({ length: 16 }, () => join()));
+    assert.equal(new Set(clients.map((s) => s.joined.id)).size, 16);
+    assert.equal(await join(), null);
+    const other = await join('2');
+    assert.equal(other.joined.id, '1');
+    for (let i = 0; i < 60 && !clients.every((s) => s.delta); i++) await pause(50);
+    for (const ws of clients) {
+      assert.ok(ws.delta);
+      assert.equal(ws.frame.players.length, 16);
+    }
+    const first = clients[0];
+    first.close();
+    await once(first, 'close');
+    const back = await join('1', first.joined.resume);
+    assert.equal(back.joined.id, first.joined.id);
+  }
+);
+
+test('mixed role slots, independent map registration and spawn constraints', async () => {
+  const catalog = roleCatalog({ runner: { base: 'carrier', speed: 1.3, hp: 1900 } });
+  const { m, scouts, alpha } = await simulation({ catalog, roster: { carrier: ['carrier', 'runner'] } });
+  m.resolve(
+    m.state.time,
+    scouts
+      .slice(0, 4)
+      .map((t) => ({
+        type: 'claw',
+        id: alpha.id,
+        life: alpha.state.life,
+        target: t.id,
+        targetLife: t.state.life,
+        round: 1,
+      }))
+  );
+  assert.deepEqual(new Set(scouts.slice(0, 4).map((a) => a.state.role)), new Set(['carrier', 'runner']));
+  assert.throws(() => new InfectionMatch({ map: m.map, catalog, roster: { carrier: [] } }));
+  const registry = { hall: { ...maps.depot, name: '训练大厅', points: maps.depot.points.slice(0, 16) } };
+  const hall = await loadMap('hall', root, registry);
+  assert.equal(hall.spawns.length, 16);
+  await assert.rejects(loadMap('unknown', root, registry), /Unknown map/);
+  await assert.rejects(
+    loadMap('bad', root, { bad: { ...registry.hall, points: Array(16).fill([0, 0, 0]) } }),
+    /safe spawns/
+  );
+});
+
+test('a held grenade button consumes one charge, every starting firearm resolves on the server', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation();
+  s.kit.grenades = 3;
+  for (let n = 0; n < 38; n++) {
+    press(m, s, { throw: true });
+    m.step();
+  }
+  assert.equal(s.kit.grenades, 2);
+  assert.equal(m.grenades.length, 1);
+  for (const weapon of Object.keys(arsenals)) {
+    if (weapon === 'deagle') continue;
+    s.weapon = weapon;
+    m.reset(s);
+    put(s, 10, 4);
+    put(alpha, 10, -2);
+    const slot = s.kit.slots[0],
+      original = slot.ammo,
+      hp = alpha.state.hp;
+    press(m, s, { fire: true });
+    m.step();
+    assert.equal(slot.ammo, original - 1, weapon);
+    assert.ok(alpha.state.hp < hp, weapon);
+  }
+});
+
+test('revival grace stops incoming hits and ends on attack, never restores a prior life', async () => {
+  const {
+    m,
+    scouts: [s],
+    alpha,
+  } = await simulation();
+  const shot = () => ({
+    round: 1,
+    type: 'shot',
+    id: s.id,
+    life: s.state.life,
+    target: alpha.id,
+    targetLife: alpha.state.life,
+    damage: 1000,
+  });
+  m.resolve(m.state.time, Array.from({ length: 7 }, shot));
+  assert.equal(alpha.state.status, 'down');
+  const stale = shot();
+  step(m, 150);
+  assert.equal(alpha.state.status, 'alive');
+  m.resolve(m.state.time, [shot()]);
+  assert.equal(alpha.state.hp, 7000);
+  press(m, alpha, { alt: true });
+  m.step();
+  assert.equal(alpha.state.immuneUntil, 0);
+  m.resolve(m.state.time, [shot(), stale]);
+  assert.equal(alpha.state.hp, 6000);
+});
+
+test('an abandoned slot is released for next round without allowing a mid-round respawn', async () => {
+  const room = new Room('1', { map: await loadMap('depot', root) });
+  const socket = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const old = socket(),
+    join = { version: protocol };
+  const peer = room.connect(old, join);
+  for (const a of room.match.actors.values()) a.bot = false;
+  while (room.match.state.phase === 'warmup') room.tick();
+  room.disconnect(peer, old);
+  for (let i = 0; i < 370; i++) room.tick();
+  assert.ok(!room.peers.has(peer.secret));
+  const other = room.connect(socket(), { ...join, resume: peer.secret });
+  assert.notEqual(peer.secret, other.secret);
+  assert.ok(other.waiting);
+  assert.equal(room.match.actors.get(other.id).state.status, 'out');
+});

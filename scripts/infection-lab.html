@@ -15,7 +15,7 @@ const names={alpha:'首领',carrier:'感染者',guardian:'守卫',scout:'队员'
 const colors={alpha:'#ff9970',carrier:'#e9837c',guardian:'#ffda81',scout:'#80cbbd'};
 const stateNames={warmup:'准备中',active:'感染阶段',finale:'最后防线',ended:'回合结束'};
 const resultNames={infected:'感染方胜',survivors:'幸存方胜',draw:'平局'};
-const labels={origin:'成为初始感染者',down:'倒地',respawn:'复活',infect:'被感染',transform:'变身守卫',eliminate:'永久出局',evolve:'完成进化'};
+const labels={hit:'受到伤害',origin:'成为初始感染者',down:'倒地',respawn:'复活',infect:'被感染',transform:'变身守卫',eliminate:'永久出局',evolve:'完成进化'};
 let sim,seq=0;
 function reset(){
   sim=createInfectionRound({ids:Array.from({length:16},(_,i)=>String(i+1).padStart(2,'0')),seed:733+seq,round:++seq});
@@ -41,7 +41,7 @@ function render(){
  else if(s.phase==='warmup')next('跳过准备期','准备 15 秒后，16 人中选出一名首领和一名感染者。',()=>advance(15));
  else if(s.phase==='finale'&&scouts.length)next('主动变身','剩余队员各有一次选择权。演示中让所有人选择近战守卫。',()=>advance(s.time+1,scouts.map(p=>hit('transform',p))));
  else if(!foe)next('等待复活','所有感染者正在复活，幸存方尚未获胜。',()=>advance(s.time+5));
- else if(guards.length)next('近战终结 '+foe.id,'演示守卫连续近战命中。被终结者本回合不能复活。',()=>advance(s.time+1,Array(Math.ceil(foe.hp/2000)).fill(hit('blade',friend,foe))));
+ else if(guards.length)next('近战终结 '+foe.id,'演示守卫连续近战命中。被终结者本回合不能复活。',()=>advance(s.time+1,Array(Math.ceil(foe.hp/infectionRoles.guardian.blade[0])).fill(hit('blade',friend,foe))));
  else next('感染 '+scouts[0].id,'每感染一人，幸存方枪械伤害提高 12%，上限 72%。剩余三人时开启变身。',()=>advance(s.time+1,[hit('claw',foe,scouts[0])]));
  action('gun','集火击倒',foe&&scouts.length?()=>advance(s.time+1,Array(10).fill(hit('shot',scouts[0],foe))):null);
  action('wait','推进 5 秒',()=>advance(s.time+5));

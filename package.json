@@ -25,6 +25,7 @@
     "cdn:verify": "node scripts/cdn/verify-public.mjs",
     "cdn:test": "node --test tests/cdn-*.test.mjs",
     "start:perf": "node server/performance-maps.js",
+    "play:infection": "node server/infection/host.js",
     "moderation": "node ops/moderation/server.js",
     "moderation:key": "node ops/moderation/server.js --key"
   },
