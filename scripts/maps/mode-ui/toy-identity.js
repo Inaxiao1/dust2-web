@@ -12,11 +12,17 @@ const TOKEN_REFRESH_LEAD_MS = 90 * 1000;
 const BVID_PATTERN = /^BV1[0-9A-Za-z]{9}$/;
 const loaders = new WeakMap();
 
+// toy-sdk.js prefixes errors forwarded by toy-host.js.
+function missingHostId(error) {
+  return error?.message === 'toy id not available on host'
+    || error?.message === '[ToySDK] toy id not available on host';
+}
+
 // Only fixed labels and SDK result codes may reach the preview console.
 export function previewTrace(step, start, error, probe) {
   try {
     if (!globalThis.location?.pathname?.startsWith('/toy/preview/')) return;
-    const type = error?.message === 'toy id not available on host' ? 'host_missing_id'
+    const type = missingHostId(error) ? 'host_missing_id'
       : ['not_logged_in','user_denied','unsupported','invalid_param','http_error','timeout','jsb_error','no_permission'].includes(error?.type)
       ? error.type : error ? 'other' : '-';
     const code = /^-?\d{1,6}$/.test(String(error?.code)) ? Number(error.code) : '-';
@@ -404,7 +410,7 @@ export class ToyIdentity extends EventTarget {
       } catch (error) {
         previewTrace(stage + '.error', started, error);
         const previewWithoutId = this._window?.location?.pathname?.startsWith('/toy/preview/') === true
-          && error?.message === 'toy id not available on host';
+          && missingHostId(error);
         const needsLogin = error?.type === 'not_logged_in' ||
           String(error?.code ?? '') === '-101' ||
           error?.type === 'user_denied' ||

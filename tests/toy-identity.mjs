@@ -52,6 +52,7 @@ test('ToyIdentity assigns persistent non-UGC guest operator ID outside Toy envir
 
 test('missing host ID only suppresses futile authorization in author previews',async()=>{
   for (const [pathname,message,expected] of [
+    ['/toy/preview/author_test/index.html','[ToySDK] toy id not available on host',true],
     ['/toy/preview/author_test/index.html','toy id not available on host',true],
     ['/toy/anytime-cs/index.html','toy id not available on host',false],
     ['/toy/preview/author_test/index.html','permission denied',false],
