@@ -1,3 +1,5 @@
+import {rayHitPlayer} from './player-hit.js';
+export {rayHitPlayer} from './player-hit.js';
 import {isBombSpotted} from './bomb-radar.js';
 import {objectiveMvp,roundMvp,matchMvp} from './mvp.js';
 import { isMusicKit } from '../shared/music-kits.js';
@@ -49,7 +51,7 @@ import { traceBullet as defaultTraceBullet } from './bullet-penetration.js';
 import {eyePosition,accuracyForShot,sampleShotDirection} from '../shared/aim.js';
 import {PlayerTimeline,MAX_REWIND_MS,INTERPOLATION_DELAY_MS} from '../shared/player-timeline.js';
 import {MovementStream,sanitizeMoves,movementState} from '../shared/movement-commands.js';
-import {reloadProfile} from '../shared/reload-profiles.js';
+import {EQUIP_SECONDS,reloadCommitSeconds,loadAmmo,bulletDamage} from './firearm.js';
 import {traceKnife,knifeDamage,knifeInterval} from '../shared/melee.js';
 import {RevolverTrigger,revolverFireMode,weaponFireInterval} from '../shared/revolver.js';
 import {MinHeap} from '../shared/min-heap.js';
@@ -85,36 +87,6 @@ export function sanitizeInput(message) {
 export function directionFromAngles(yaw, pitch) {
   const c = Math.cos(pitch);
   return { x: -Math.sin(yaw) * c, y: Math.sin(pitch), z: -Math.cos(yaw) * c };
-}
-
-function sphereHit(origin, dir, center, radius) {
-  const ox = origin.x - center.x, oy = origin.y - center.y, oz = origin.z - center.z;
-  const b = ox * dir.x + oy * dir.y + oz * dir.z;
-  const c = ox * ox + oy * oy + oz * oz - radius * radius;
-  const discriminant = b * b - c;
-  if (discriminant < 0) return null;
-  const d = -b - Math.sqrt(discriminant);
-  return d >= 0 ? d : (-b + Math.sqrt(discriminant) >= 0 ? 0 : null);
-}
-
-function boxHit(origin, dir, lo, hi) {
-  let near = 0, far = Infinity;
-  for (const axis of ['x', 'y', 'z']) {
-    if (Math.abs(dir[axis]) < 1e-8) { if (origin[axis] < lo[axis] || origin[axis] > hi[axis]) return null; continue; }
-    let a = (lo[axis] - origin[axis]) / dir[axis], b = (hi[axis] - origin[axis]) / dir[axis];
-    if (a > b) [a, b] = [b, a];
-    near = Math.max(near, a); far = Math.min(far, b);
-    if (near > far) return null;
-  }
-  return far >= 0 ? near : null;
-}
-
-export function rayHitPlayer(origin, direction, player, maxDistance = Infinity) {
-  const height = player.crouch ? 1.1 : 1.8;
-  const head = sphereHit(origin, direction, { x: player.x, y: player.y + height - 0.18, z: player.z }, 0.22);
-  const body = boxHit(origin, direction, { x: player.x - 0.28, y: player.y + 0.08, z: player.z - 0.28 }, { x: player.x + 0.28, y: player.y + height - 0.39, z: player.z + 0.28 });
-  if (head !== null && head <= maxDistance && (body === null || head <= body)) return { distance: head, headshot: true };
-  return body !== null && body <= maxDistance ? { distance: body, headshot: false } : null;
 }
 
 function clearSight(a, b) {
@@ -549,7 +521,7 @@ export class GameRoom {
     this.cancelReload(player);
     player.burst=null;
     player.weapon = next; player.slot = slot;player.zoomLevel=0;
-    player.nextShotAt = Math.max(player.nextShotAt, this.clock() + 180);player.equipReadyAt=player.nextShotAt;
+    player.nextShotAt = Math.max(player.nextShotAt, this.clock() + EQUIP_SECONDS*1000);player.equipReadyAt=player.nextShotAt;
   }
 
   equipSkin(id,weapon,skinId){
@@ -967,7 +939,7 @@ export class GameRoom {
         hitIds.add(victim.id);
         const metadata={wallbang:result.wallbang===true,penetrations:Math.max(0,Math.min(4,Number.isInteger(result.penetrations)?result.penetrations:0))};
         const headshot=result.headshot===true,scale=Number.isFinite(result.damageScale)?clamp(result.damageScale,0,1):1;
-        const damage=w.damage*(headshot?w.headMultiplier:1)*(w.id==='knife'?1:Math.pow(w.rangeModifier??.98,result.distance/(500*.0254)))*scale;
+        const damage=bulletDamage(w,result.distance,headshot,scale);
         // Trace all pellets against a temporary armor state. A winning kill may
         // end the match before later targets are applied, including their armor.
         const total=hits.get(victim.id)||{victim,armorState:{armor:victim.armor,helmet:victim.helmet},damage:0,headshot:false,armor:false,wallbang:false,penetrations:0};
@@ -1025,15 +997,14 @@ export class GameRoom {
       p.reloadStartedAt=this.clock();p.reloadEndsAt=p.reloadStartedAt+w.reloadTime*1000;p.zoomLevel=0;
       p.reloadEmpty=ammo.ammo===0;p.reloadWeapon=p.weapon;p.reloadCommitted=false;
       hearNoise(this,p,'reload');
-      p.reloadAmmoAt=p.reloadStartedAt+(w.reloadStyle==='shell'?1:reloadProfile(p.weapon,p.reloadEmpty)?.commitFraction??1)*w.reloadTime*1000;
+      p.reloadAmmoAt=p.reloadStartedAt+reloadCommitSeconds(w,p.reloadEmpty)*1000;
     }
   }
 
   commitReload(p){
     if(!p.reloadEndsAt||p.reloadCommitted||this.clock()<p.reloadAmmoAt)return;
     const w=getWeapon(p.reloadWeapon),ammo=p.inventory[p.reloadWeapon];if(!ammo||w.reloadStyle==='shell')return;
-    const transfer=Math.min(w.reserveAmmoAsClips?w.magazine:w.magazine-ammo.ammo,ammo.reserve);
-    ammo.ammo=w.reserveAmmoAsClips?transfer:ammo.ammo+transfer;ammo.reserve-=transfer;
+    loadAmmo(w,ammo);
     ammo.reloadReadyAt=p.reloadEndsAt;p.reloadCommitted=true;
   }
 
@@ -1046,7 +1017,7 @@ export class GameRoom {
     if(!ammo){p.reloadEndsAt=0;return;}
     if(w.reloadStyle==='shell'){
       while(p.reloadEndsAt&&now>=p.reloadEndsAt){
-        if(ammo.reserve>0&&ammo.ammo<w.magazine){ammo.ammo++;ammo.reserve--;}
+        if(ammo.reserve>0&&ammo.ammo<w.magazine)loadAmmo(w,ammo);
         p.reloadStartedAt=p.reloadEndsAt;p.reloadEndsAt=ammo.reserve>0&&ammo.ammo<w.magazine?p.reloadEndsAt+w.reloadTime*1000:0;
       }
     }else{

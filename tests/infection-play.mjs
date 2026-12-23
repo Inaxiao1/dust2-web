@@ -51,6 +51,11 @@ test('input authority: one-tick taps, life and sequence, no client damage, ammo,
   assert.equal(press(m, s, { seq: 501, round: 42 }), false);
   press(m, s, { seq: 502 });
   m.step();
+  const event = m.events.find((e) => e.kind === 'shot' && e.id === s.id);
+  assert.equal(event.shotId, 500);
+  assert.equal(event.weapon, 'ak47');
+  assert.ok(event.origin.z > event.end.z && Number.isFinite(event.end.y));
+  assert.equal(m.personal(s.id).seq, 502);
   assert.equal(s.kit.slots[0].ammo, 29);
   assert.ok(alpha.state.hp < 7000 && alpha.state.hp >= 6910);
   assert.ok(alpha.body.vz < 0);
@@ -99,6 +104,10 @@ test('line of sight blocks shots and pickups through geometry; shotgun impulse c
   press(m, s, { fire: true });
   m.step();
   assert.equal(alpha.state.hp, 7000);
+  const { pellets } = m.events.find((e) => e.kind === 'shot' && e.id === s.id);
+  assert.equal(pellets.length, 9);
+  assert.ok(pellets.every((p) => p.hitWorld && Object.values(p.end).every(Number.isFinite)));
+  assert.ok(new Set(pellets.map((p) => p.end.x)).size > 1);
   put(s, 3, 0);
   m.drops.boxes = [{ id: 23, x: 4, y: 0, z: 0, type: 'grenade', expires: 60 }];
   for (let i = 0; i < 20; i++) {
@@ -329,16 +338,14 @@ test('mixed role slots, independent map registration and spawn constraints', asy
   const { m, scouts, alpha } = await simulation({ catalog, roster: { carrier: ['carrier', 'runner'] } });
   m.resolve(
     m.state.time,
-    scouts
-      .slice(0, 4)
-      .map((t) => ({
-        type: 'claw',
-        id: alpha.id,
-        life: alpha.state.life,
-        target: t.id,
-        targetLife: t.state.life,
-        round: 1,
-      }))
+    scouts.slice(0, 4).map((t) => ({
+      type: 'claw',
+      id: alpha.id,
+      life: alpha.state.life,
+      target: t.id,
+      targetLife: t.state.life,
+      round: 1,
+    }))
   );
   assert.deepEqual(new Set(scouts.slice(0, 4).map((a) => a.state.role)), new Set(['carrier', 'runner']));
   assert.throws(() => new InfectionMatch({ map: m.map, catalog, roster: { carrier: [] } }));
@@ -425,4 +432,46 @@ test('an abandoned slot is released for next round without allowing a mid-round 
   assert.notEqual(peer.secret, other.secret);
   assert.ok(other.waiting);
   assert.equal(room.match.actors.get(other.id).state.status, 'out');
+});
+
+test('held automatic fire acknowledges the press once, switching and semi-auto require a fresh trigger', async () => {
+  const {
+    m,
+    scouts: [s],
+  } = await simulation();
+  press(m, s, { seq: 1, fire: true });
+  step(m, 8);
+  const events = () => m.events.filter((e) => e.kind === 'shot' && e.id === s.id);
+  assert.deepEqual(
+    events().map((e) => e.shotId),
+    [1, 0, 0]
+  );
+  press(m, s, { seq: 2, slot: 1 });
+  step(m, 7);
+  press(m, s, { seq: 3, fire: true });
+  step(m, 13);
+  assert.equal(s.kit.slots[1].ammo, 6);
+  press(m, s, { seq: 4 });
+  press(m, s, { seq: 5, fire: true });
+  m.step();
+  assert.equal(s.kit.slots[1].ammo, 5);
+  assert.deepEqual(
+    events()
+      .slice(-2)
+      .map((e) => e.shotId),
+    [3, 5]
+  );
+});
+
+test('30 Hz simulation preserves sub-tick fire intervals during a held Negev burst', async () => {
+  const {
+    m,
+    scouts: [s],
+  } = await simulation({ weapon: 'negev' });
+  for (let i = 0; i < 30; i++) {
+    press(m, s, { fire: true });
+    m.step();
+  }
+  assert.equal(s.shots, 13);
+  assert.equal(s.kit.slots[0].ammo, 137);
 });

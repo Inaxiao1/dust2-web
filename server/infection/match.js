@@ -27,6 +27,9 @@ export class InfectionMatch {
     this.catalog = catalog;
     this.nav = nav;
     this.defenses = defenses(nav, seed);
+    // Seed only the spread sampler. Bot choices and role selection keep their own streams.
+    let spreadSeed = (seed ^ 0x531cb7a9) >>> 0;
+    const random = () => (spreadSeed = (Math.imul(1664525, spreadSeed) + 1013904223) >>> 0) / 4294967296;
     this.frames = 0;
     this.round = round;
     this.events = [];
@@ -42,6 +45,7 @@ export class InfectionMatch {
           state,
           id,
           bot: true,
+          random,
           body: createPlayerState(map.spawns[(i + (seed >>> 0)) % map.spawns.length]),
           weapon,
         };
@@ -64,6 +68,7 @@ export class InfectionMatch {
       slowUntil: 0,
       slow: 1,
       shots: 0,
+      triggerWasDown: false,
       picking: null,
       order: null,
       route: null,
@@ -85,6 +90,7 @@ export class InfectionMatch {
     a.order = a.route = null;
     a.input = {};
     a.edges = {};
+    a.triggerWasDown = false;
     a.lastSeq = -1;
     if (connected && this.state.phase === 'warmup' && weapon && a.weapon !== weapon) {
       a.weapon = weapon;
@@ -117,6 +123,8 @@ export class InfectionMatch {
     // Preserve a press and release that both arrive between two simulation steps.
     for (const key of ['jump', 'fire', 'alt', 'skill', 'throw', 'reload'])
       if (i[key] && !a.input[key]) a.edges[key] = true;
+    // Only the first simulated tick of a press can acknowledge its local preview.
+    if (i.fire && !a.input.fire) a.edges.shotId ??= msg.seq;
     if (i.slot !== undefined) a.edges.slot = i.slot;
     a.input = i;
     return true;
@@ -298,6 +306,7 @@ export class InfectionMatch {
     if (!a) return null;
     return {
       kit: a.kit,
+      readyAt: a.ready,
       cooldown: Math.max(0, Math.ceil(a.state.readyAt - this.state.time)),
       pickup: a.picking?.at,
       seq: a.lastSeq,

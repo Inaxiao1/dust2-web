@@ -1,6 +1,11 @@
-import { Vector3, Ray, Box3 } from 'three';
+import { accuracyForShot, sampleShotDirection, eyePosition } from '../../shared/aim.js';
+import { traceBullet } from '../bullet-penetration.js';
+import { rayHitPlayer } from '../player-hit.js';
+import { EQUIP_SECONDS, reloadCommitSeconds, loadAmmo, bulletDamage } from '../firearm.js';
+import { weaponFireInterval } from '../../shared/revolver.js';
+import { Vector3 } from 'three';
 import { WEAPONS } from '../../shared/weapons.js';
-import { arsenals, meleeProfiles, supplies } from '../../shared/infection.js';
+import { arsenals, meleeProfiles, supplies, tickRate } from '../../shared/infection.js';
 import { raycastWorld } from '../../shared/physics.js';
 import { clearLine } from './maps.js';
 
@@ -19,58 +24,73 @@ export function loadout(key) {
     grenades: 1,
   };
 }
-function shotTargets(a, targets, gun, precision) {
+// The same spread cone, player hit volumes and penetration solver as GameRoom.
+// Only infection's damage multipliers, morale and impulse belong to this mode.
+function fireGun(a, targets, gun, signal, queue) {
   const b = a.body,
-    origin = eye(b),
-    forward = direction(b),
-    ray = new Ray(origin, forward.clone());
-  const targetBox = new Box3(),
-    point = new Vector3(),
-    results = new Map();
-  const spread = precision
-    ? 0
-    : gun.pellets > 1
-      ? 0.073
-      : gun.id === 'awp'
-        ? 0.001
-        : b.crouch
-          ? 0.003
-          : 0.008;
-  for (let i = 0; i < gun.pellets; i++) {
-    const angle = i * 2.4 + a.shots * 1.7,
-      radius = i === 0 && gun.pellets > 1 ? 0 : spread * Math.sqrt((i + 1) / gun.pellets);
-    ray.direction.copy(forward);
-    ray.direction.x += Math.cos(angle) * radius;
-    ray.direction.y += Math.sin(angle) * radius;
-    ray.direction.z -= Math.sin(b.yaw) * Math.cos(angle) * radius;
-    ray.direction.normalize();
-    let best = raycastWorld(origin, ray.direction, gun.range) ?? gun.range,
-      victim,
-      part;
-    for (const t of targets) {
-      const { x, y, z, height: h } = t.body,
-        r = t.spec.radius;
-      targetBox.min.set(x - r, y, z - r);
-      targetBox.max.set(x + r, y + h, z + r);
-      if (!ray.intersectBox(targetBox, point)) continue;
-      const d = point.distanceTo(origin);
-      if (d >= best) continue;
-      best = d;
-      victim = t;
-      const u = (point.y - y) / h;
-      part = u > 0.82 ? 2.5 : u < 0.38 ? 0.8 : u < 0.58 ? 1.1 : 1;
-    }
-    if (!victim) continue;
-    const hit = results.get(victim) ?? { target: victim, damage: 0, head: false };
-    hit.damage += gun.damage * part * gun.rangeModifier ** (best / 12.7);
-    hit.head ||= part === 2.5;
-    results.set(victim, hit);
-  }
-  return [...results.values()].map((hit) => ({
-    ...hit,
-    damage: Math.min(1000, Math.max(1, Math.round(hit.damage * (a.kit.power > a.now ? 1.35 : 1)))),
-    impulse: arsenals[gun.id][1] * (hit.head ? 1.35 : 1),
+    origin = eyePosition(b),
+    zoomLevel = gun.zoomFovs.length > 1 && a.input.alt ? 1 : 0;
+  const accuracy = accuracyForShot(gun, b, zoomLevel);
+  const players = targets.map((t) => ({
+    id: t.id,
+    team: t.spec.team,
+    alive: t.state.status === 'alive',
+    protectionUntil: t.state.immuneUntil,
+    x: t.body.x,
+    y: t.body.y,
+    z: t.body.z,
+    crouch: t.body.crouch,
   }));
+  const shooter = { id: a.id, team: a.spec.team };
+  const results = new Map(),
+    pellets = [];
+  const point = ({ x, y, z }) => ({ x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3) });
+  for (let i = 0; i < (gun.pellets || 1); i++) {
+    const direction = sampleShotDirection(b.yaw, b.pitch, accuracy, a.random);
+    const trace = traceBullet({ origin, direction, weapon: gun, shooter, players, now: a.now, rayHitPlayer });
+    const pellet = { end: point(trace.end), hitWorld: trace.hitWorld };
+    if (trace.segments.length) pellet.segments = trace.segments.map((s) => ({ exit: point(s.exit) }));
+    pellets.push(pellet);
+    for (const hit of trace.hits) {
+      const target = targets.find((t) => t.id === hit.playerId);
+      const result = results.get(target) ?? { damage: 0, head: false };
+      result.damage += bulletDamage(gun, hit.distance, hit.headshot, hit.damageScale, 2.5);
+      result.head ||= hit.headshot;
+      results.set(target, result);
+    }
+  }
+  signal('shot', a.id, {
+    weapon: gun.id,
+    life: a.state.life,
+    shotId: a.input.shotId ?? 0,
+    origin: point(origin),
+    ...(pellets.length === 1 ? pellets[0] : { pellets }),
+  });
+  for (const [target, { damage, head }] of results)
+    queue(a, target, 'shot', {
+      head,
+      damage: Math.min(1000, Math.max(1, Math.round(damage * (a.kit.power > a.now ? 1.35 : 1)))),
+      impulse: arsenals[gun.id][1] * (head ? 1.35 : 1),
+    });
+}
+
+// A magazine commits at the authored ammo event. Switching early cancels
+// the remainder of the animation, not a committed magazine's ready time.
+function advanceReload(kit, now) {
+  if (!kit.reload) return;
+  const slot = kit.slots[kit.slot],
+    gun = WEAPONS[slot.id];
+  const shell = gun.reloadStyle === 'shell';
+  if (now >= kit.commitAt && !kit.committed) {
+    // Supply boxes grant loose rounds. Preserve the remaining rounds on a tactical reload.
+    loadAmmo(gun, slot, { replace: false });
+    slot.readyAt = kit.reload;
+    kit.committed = true;
+  }
+  if (now >= kit.reload) {
+    kit.reload = 0;
+    kit.continueShell = shell && slot.ammo < gun.magazine && slot.reserve > 0;
+  }
 }
 
 export function withinArc(a, targets, profile) {
@@ -109,26 +129,25 @@ export function push(victim, source, force, head, now) {
 export function combat(a, targets, queue, signal, grenades) {
   const { input: i, kit, now } = a;
   const spec = a.spec;
+  if (kit) advanceReload(kit, now);
   if (kit && Number.isInteger(i.slot) && kit.slots[i.slot] && i.slot !== kit.slot && !a.pending) {
     kit.reload = 0;
+    kit.continueShell = false;
     kit.slot = i.slot;
-    a.ready = Math.max(now + 0.22, a.ready);
+    a.triggerWasDown = false;
+    a.ready = Math.max(now + EQUIP_SECONDS, a.ready);
   }
   const slot = kit?.slots[kit.slot],
     gun = slot && WEAPONS[slot.id];
-  if (kit?.reload && now >= kit.reload) {
-    const fill = Math.min(slot.reserve, gun.magazine - slot.ammo);
-    slot.reserve -= fill;
-    slot.ammo += fill;
-    kit.reload = 0;
-  }
+  if (!i.fire || i.shotId) a.triggerWasDown = false;
+  if (kit?.reload && gun.reloadStyle === 'shell' && i.fire && slot.ammo > 0) kit.reload = 0;
   if (a.pending && now >= a.pending.at) {
     const { profile, heavy } = a.pending;
     a.pending = null;
     for (const t of withinArc(a, targets, profile))
       queue(a, t, spec.claw ? 'claw' : 'blade', { heavy, impulse: 1.3 });
   }
-  if (a.ready > now || kit?.reload || a.pending || a.picking) return;
+  if (a.ready > now + 1e-8 || kit?.reload || a.pending || a.picking) return;
   if (kit && i.throw && kit.grenades > 0) {
     kit.grenades--;
     a.ready = now + 0.7;
@@ -140,19 +159,32 @@ export function combat(a, targets, queue, signal, grenades) {
     return;
   }
   if (gun && gun.id !== 'knife') {
-    if ((i.reload || !slot.ammo) && slot.reserve && slot.ammo < gun.magazine) {
+    if (slot.readyAt > now) return;
+    const continueShell = kit.continueShell;
+    kit.continueShell = false;
+    if (
+      (i.reload || !slot.ammo || continueShell) &&
+      slot.reserve &&
+      slot.ammo < gun.magazine &&
+      !(gun.reloadStyle === 'shell' && i.fire && slot.ammo > 0)
+    ) {
       kit.reload = now + gun.reloadTime;
-      signal('reload', a.id);
+      kit.empty = !slot.ammo;
+      kit.commitAt = now + reloadCommitSeconds(gun, kit.empty);
+      kit.committed = false;
+      signal('reload', a.id, { weapon: gun.id });
       return;
     }
-    if (!i.fire || slot.ammo <= 0) return;
+    if (!i.fire || slot.ammo <= 0 || (!a.bot && !gun.automatic && a.triggerWasDown)) return;
+    // Keep the fraction of the tick left over from the last automatic shot.
+    // Never catch up after a pause, a switch or a reload.
+    const start = gun.automatic && a.triggerWasDown && now - a.ready < 1 / tickRate ? a.ready : now;
+    a.triggerWasDown = true;
     slot.ammo--;
     a.shots++;
     a.lastCombat = now;
-    a.ready = now + gun.fireInterval;
-    signal('shot', a.id);
-    for (const { target, ...hit } of shotTargets(a, targets, gun, i.alt && gun.id === 'awp'))
-      queue(a, target, 'shot', hit);
+    a.ready = start + weaponFireInterval(gun, 'primary');
+    fireGun(a, targets, gun, signal, queue);
     return;
   }
   if (!i.fire && !i.alt) return;
@@ -235,6 +267,9 @@ export class Drops {
       kit.slots[0] = loadout(box.type).slots[0];
       kit.slot = 0;
       kit.reload = 0;
+      kit.continueShell = false;
+      a.ready = Math.max(a.ready, now + EQUIP_SECONDS);
+      a.triggerWasDown = false;
     }
     signal('pickup', a.id, { item: box.type });
   }

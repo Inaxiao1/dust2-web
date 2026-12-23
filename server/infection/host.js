@@ -1,4 +1,4 @@
-import { motionSubset } from './motion.js';
+import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -70,10 +70,9 @@ async function createHost({
       lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['iife'], name: 'InfectionPlay' },
     },
   });
-  files.set('/play.js', [
-    'application/javascript',
-    (Array.isArray(bundle) ? bundle[0] : bundle).output[0].code,
-  ]);
+  const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
+  files.set('/play.css', ['text/css', output.find((o) => o.fileName.endsWith('.css'))?.source ?? '']);
+  files.set('/play.js', ['application/javascript', output.find((o) => o.type === 'chunk').code]);
   files.set('/', ['text/html; charset=utf-8', await readFile(resolve(base, 'client/infection/index.html'))]);
   if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
   const models = {};
@@ -121,6 +120,8 @@ async function createHost({
     ['squad', 'characters-cs2/ct-sas.glb'],
     ['stances', 'characters-cs2/animations.glb'],
     ['arms', 'characters-cs2/arms/ct-sas.glb'],
+    ['knife', 'weapons/cs2-skins/knives/default_ct.glb'],
+    ['knife-motion', 'weapons/cs2-skins/knives/default_ct-animations.glb'],
   ]);
   for (const id of ['m249', 'p90', 'negev']) gear.set(id + '-motion', 'viewmodel/optional/' + id + '.glb');
   for (const name of [
@@ -140,12 +141,9 @@ async function createHost({
   const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
   for (const key of ['ak47', 'm4a4', 'awp', 'nova', 'bizon', 'deagle', 'knife']) {
     if (common)
-      files.set('/gear/' + key + '-motion', [
+      files.set('/gear/' + (key === 'knife' ? 'dual' : key) + '-motion', [
         'model/gltf-binary',
-        motionSubset(common, (name) => {
-          const [family, action] = name.split('/');
-          return family === key && ['idle', 'shoot', 'heavy', 'reload'].includes(action);
-        }),
+        weaponMotion(common, key),
       ]);
   }
   const sounds = new Map(

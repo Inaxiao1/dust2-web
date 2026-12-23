@@ -1,6 +1,9 @@
 import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
-import { createArsenal } from './guns.js';
+import { TrainingWeapons } from './guns.js';
+import { Effects } from '../shot-effects.js';
+import { createWeaponLighting } from '../weapon-lighting.js';
+import { getWeapon } from '../../shared/weapons.js';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
@@ -33,7 +36,10 @@ export async function arena(scene, renderer, map, touch) {
   scene.fog = new T.FogExp2(0x726253, 0.009);
   const sun = new T.DirectionalLight(0xffe3bb, 4.5);
   sun.position.set(-46, 132, 36);
-  scene.add(new T.HemisphereLight(0xe7edf5, 0xffc48f, 2.1), sun);
+  const sky = new T.HemisphereLight(0xe7edf5, 0xffc48f, 2.1);
+  sky.name = 'dust2-web-sky';
+  sun.name = 'dust2-web-sun';
+  scene.add(sky, sun);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFShadowMap;
   sun.castShadow = true;
@@ -386,8 +392,8 @@ function remote(spec, sources) {
   };
 }
 export function actors(scene, camera, catalog, sources) {
-  const guns = createArsenal(blade);
-  let native;
+  const traces = new Effects(scene);
+  let native, lighting, viewerId;
   const frustum = new T.Frustum(),
     projection = new T.Matrix4(),
     bounds = new T.Sphere(new T.Vector3(), 1.65);
@@ -397,9 +403,8 @@ export function actors(scene, camera, catalog, sources) {
     attack = new Map();
   const viewScene = new T.Scene(),
     viewCam = new T.PerspectiveCamera(57, 1, 0.01, 8);
-  const keyLight = new T.DirectionalLight(0xffead1, 3.5);
-  keyLight.position.set(3, 4, 5);
-  viewScene.add(new T.HemisphereLight(0xe6efff, 0xffe1ca, 2.45), keyLight);
+  viewScene.add(viewCam);
+  const guns = new TrainingWeapons(viewCam, blade);
   let hand,
     weapon = '',
     src,
@@ -418,7 +423,8 @@ export function actors(scene, camera, catalog, sources) {
     if (!src && spec.model) sources.requestArms?.(spec.model);
     lastClip = '';
     hand = new T.Group();
-    native = guns.equip(id);
+    native = guns.ready.has(id);
+    if (!native) guns.reset();
     if (src) hand.add(src.scene);
     else if (spec.claw) {
       for (const sign of [-1, 1]) {
@@ -429,7 +435,7 @@ export function actors(scene, camera, catalog, sources) {
         claw.position.set(sign * 0.24, -0.18, -0.46);
         hand.add(claw);
       }
-    } else if (native) hand.add(native);
+    } else if (native) return;
     else if (id && !['knife', 'dual'].includes(id)) {
       guns.preload(id);
       const gun = rifle(id);
@@ -449,7 +455,12 @@ export function actors(scene, camera, catalog, sources) {
     viewScene.add(hand);
   }
   return {
-    preload: guns.preload,
+    preload: (id) => guns.preload(id),
+    inspect: () => native && guns.inspect(),
+    fire(id) {
+      if (!native || guns.id !== id) return;
+      guns.shoot();
+    },
     reset() {
       for (const r of remoteById.values()) r.dispose();
       remoteById.clear();
@@ -459,11 +470,15 @@ export function actors(scene, camera, catalog, sources) {
       for (const obj of bursts) obj.removeFromParent();
       bursts.length = 0;
       kick = tilt = 0;
-      guns.equip(null);
+      guns.reset();
+      traces.clear();
+      viewerId = null;
       hand?.removeFromParent();
       weapon = '';
     },
-    event(e, me, time) {
+    event(e, me, time, predicted = false) {
+      if (e.kind === 'shot')
+        traces.shotEvent({ ...e, shooterId: e.id }, viewerId, native ? guns : null, camera);
       if (['transform', 'origin', 'infect', 'evolve'].includes(e.kind)) {
         const r = remoteById.get(e.id);
         if (r) {
@@ -484,7 +499,8 @@ export function actors(scene, camera, catalog, sources) {
       }
       if (['shot', 'swing', 'heavy'].includes(e.kind)) {
         attack.set(e.id, time + (e.kind === 'shot' ? 0.105 : e.kind === 'heavy' ? 0.86 : 0.49));
-        if (me === e.id) {
+        if (viewerId === e.id && !predicted) {
+          if (native && (!e.weapon || e.weapon === guns.id)) guns.shoot({ heavy: e.kind === 'heavy' });
           kick = e.kind === 'shot' ? 0.045 : 0.12;
           heavy = e.kind === 'heavy';
           tilt = e.kind === 'heavy' ? 1 : 0.6;
@@ -492,7 +508,9 @@ export function actors(scene, camera, catalog, sources) {
         }
       }
     },
-    draw(renderer, state, me, dt, t, aim, reload) {
+    draw(renderer, state, me, dt, t, aim, reload, empty = false) {
+      traces.update(dt);
+      viewerId = me.id;
       for (let i = bursts.length - 1; i >= 0; i--) {
         const b = bursts[i],
           remaining = b.userData.until - t;
@@ -574,13 +592,31 @@ export function actors(scene, camera, catalog, sources) {
       if (me.status !== 'alive') return;
       showWeapon(catalog[me.role], me.weapon);
       viewCam.aspect = camera.aspect;
-      viewCam.fov = Math.max(57, (2 * Math.atan(0.9 / viewCam.aspect) * 180) / Math.PI);
+      if (!native) viewCam.fov = Math.max(57, (2 * Math.atan(0.9 / viewCam.aspect) * 180) / Math.PI);
       viewCam.updateProjectionMatrix();
       viewCam.rotation.x = src ? -0.115 : 0;
       kick *= Math.exp(-dt * 15);
       tilt *= Math.exp(-dt * 7);
       const swinging = attack.get(me.id) > t;
-      if (src) {
+      if (native) {
+        const dual = catalog[me.role].base === 'guardian';
+        const weaponId = dual ? 'knife' : me.weapon;
+        const duration = getWeapon(weaponId).reloadTime;
+        guns.update(
+          dt,
+          {
+            alive: true,
+            weapon: weaponId,
+            skinId: dual ? 'dual' : weaponId,
+            vx: me.moving ? 5 : 0,
+            reloadRemaining: reload,
+            reloadDuration: duration,
+            reloadElapsed: Math.max(0, duration - reload),
+            reloadEmpty: empty,
+          },
+          aim
+        );
+      } else if (src) {
         const clip = swinging ? 'Attack' : me.moving ? 'Run' : 'Idle';
         if (lastClip !== clip) {
           lastClip = clip;
@@ -588,18 +624,16 @@ export function actors(scene, camera, catalog, sources) {
         }
         src.mixer.update(dt * (swinging ? src.clips.get('Attack').duration / 0.55 : 1));
       } else {
-        if (native) guns.animate(dt, swinging, reload, heavy);
         hand.rotation.set(
           kick,
           me.weapon && me.weapon !== 'knife' ? 0 : tilt,
           0.02 * Math.sin(t * 10) * (me.moving ? 1 : 0)
         );
-        hand.position.set(
-          aim ? -0.052 : 0,
-          me.moving ? 0.008 * Math.sin(t * 14) : 0,
-          native ? kick * 0.23 : kick
-        );
+        hand.position.set(aim ? -0.052 : 0, me.moving ? 0.008 * Math.sin(t * 14) : 0, kick);
       }
+      lighting ??= createWeaponLighting(renderer, viewScene);
+      lighting.update(scene, camera);
+      if (aim) return;
       renderer.clearDepth();
       renderer.render(viewScene, viewCam);
     },

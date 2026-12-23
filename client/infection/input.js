@@ -6,7 +6,7 @@ import {
 import { preferences } from '../persistence.js';
 import { normalizeTouch } from '../../shared/touch-input.js';
 const $ = (id) => document.getElementById(id);
-export function controls(touch, send, unlock) {
+export function controls(touch, send, unlock, zoomed) {
   const settings = preferences.readJSON('dust2.cs-settings.v1');
   const aim = normalizeAimSettings(settings);
   const mousePrefs = normalizeMousePrefs(settings);
@@ -111,7 +111,12 @@ export function controls(touch, send, unlock) {
       turn(
         e.movementX,
         e.movementY,
-        mouseRadiansPerCount(aim.sensitivity, 'yaw', keys.has('secondary') ? 48 : 90, aim.zoomSensitivity)
+        mouseRadiansPerCount(
+          aim.sensitivity,
+          'yaw',
+          keys.has('secondary') && zoomed() ? 40 : 90,
+          aim.zoomSensitivity
+        )
       );
   });
   const drag = (node, down, move, up) => {
@@ -157,7 +162,7 @@ export function controls(touch, send, unlock) {
     turn(
       x,
       y,
-      (screen.sensitivity * (keys.has('secondary') ? 1.7 * screen.zoomSensitivity : 3)) /
+      (screen.sensitivity * (keys.has('secondary') && zoomed() ? 1.7 * screen.zoomSensitivity : 3)) /
         Math.max(innerWidth, innerHeight)
     );
   drag(

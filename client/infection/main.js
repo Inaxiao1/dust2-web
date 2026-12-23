@@ -1,3 +1,8 @@
+import { ShotPrediction, shotKick, decayKick } from '../shot-prediction.js';
+import { aimPitch, eyePosition, accuracyForShot } from '../../shared/aim.js';
+import { getWeapon } from '../../shared/weapons.js';
+import { cs2FovToVertical } from '../../shared/cs2-settings.js';
+import { ScopeOverlay } from '../scope-overlay.js';
 import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
 import { Crosshair } from '../crosshair.js';
@@ -46,6 +51,17 @@ function notice(msg, seconds = 2) {
   text('toast', msg);
   fx.notice = time() + seconds;
 }
+const prediction = new ShotPrediction();
+const scope = new ScopeOverlay($('scope'));
+let recoil = 0,
+  zoomResume = 0;
+function applyKick(weapon) {
+  ({ recoil, pitch: input.angles.pitch } = shotKick(weapon, recoil, input.angles.pitch));
+  if (weapon.unzoomsAfterShot) zoomResume = time() + weapon.fireInterval;
+}
+function zoomed() {
+  return me?.weapon === 'awp' && time() >= zoomResume && !(meData?.kit?.reload > state.time);
+}
 function send() {
   if (
     !connected ||
@@ -56,11 +72,38 @@ function send() {
     socket.bufferedAmount > 16384
   )
     return;
-  socket.send(
-    JSON.stringify({ type: 'input', seq: ++seq, round: state.round, life: me.life, ...input.packet() })
-  );
+  const packet = input.packet();
+  packet.pitch = aimPitch(packet.pitch, recoil);
+  if (me.weapon === 'awp' && !zoomed()) packet.alt = false;
+  socket.send(JSON.stringify({ type: 'input', seq: ++seq, round: state.round, life: me.life, ...packet }));
+  // Predict the trigger edge immediately. Held shots follow the server's
+  // authoritative cadence, including interrupted reloads and switch lockout.
+  const held = packet.fire;
+  if (!prediction.triggerReady(held, false)) return;
+  prediction.triggered = true;
+  const kit = meData?.kit,
+    slot = kit?.slots[kit.slot];
+  if (
+    !slot?.ammo ||
+    !['active', 'finale'].includes(state.phase) ||
+    time() - lastFrame > 1.5 ||
+    packet.reload ||
+    packet.throw ||
+    (packet.slot != null && packet.slot !== kit.slot) ||
+    meData.readyAt > state.time ||
+    slot.readyAt > state.time ||
+    meData.pickup ||
+    prediction.pending.length
+  )
+    return;
+  const w = getWeapon(slot.id);
+  if (kit.reload > state.time && w.reloadStyle !== 'shell') return;
+  prediction.reserve(seq, performance.now(), w.id);
+  models.fire(w.id);
+  audio.play(w.id, 0.52);
+  applyKick(w);
 }
-const input = controls(touch, send, unlock);
+const input = controls(touch, send, unlock, zoomed);
 setInterval(send, 1000 / 30);
 function resize() {
   camera.aspect = innerWidth / innerHeight;
@@ -85,7 +128,11 @@ const labels = {
   pickup: '获得补给',
 };
 function event(e) {
-  models.event(e, id, time());
+  const localShot = e.kind === 'shot' && e.id === id && me.life === e.life && !waiting;
+  const predicted = localShot && prediction.pending.some((p) => p.id === e.shotId && p.weapon === e.weapon);
+  models.event(e, id, time(), predicted);
+  if (predicted) return;
+  if (localShot && e.weapon === me.weapon) applyKick(getWeapon(e.weapon));
   if (waiting && e.kind !== 'blast') return;
   if (e.kind === 'hit') {
     if (e.by === id) {
@@ -101,7 +148,8 @@ function event(e) {
     const a = state.players.find((p) => p.id === e.id);
     if (a && me) {
       const d = Math.hypot(a.x - me.x, a.z - me.z);
-      if (d < 20) audio.play(e.kind === 'shot' ? a.weapon || 'ak47' : 'slash', 0.52 / (1 + 0.52 * d));
+      if (d < 20)
+        audio.play(e.kind === 'shot' ? e.weapon || a.weapon || 'ak47' : 'slash', 0.52 / (1 + 0.52 * d));
     }
   }
   if (e.kind === 'blast') audio.play('blast', 0.55);
@@ -280,7 +328,8 @@ function hud(wins) {
   $('skill').hidden = !skill || warm;
   text('skill', spec.skill === 'shield' ? '护盾' : '变身');
   text('fire', slot && slot.id !== 'knife' ? '开火' : '轻击');
-  text('alt', slot && slot.id !== 'knife' ? '瞄准' : '重击');
+  $('alt').hidden = !!slot && slot.id !== 'knife' && slot.id !== 'awp';
+  text('alt', slot?.id === 'awp' ? '开镜' : '重击');
   $('use').hidden = !near;
   $('frag').hidden = !kit?.grenades;
   $('cycle').hidden = !kit;
@@ -313,6 +362,7 @@ function stop(msg) {
   $('menu').hidden = false;
   $('touch').hidden = true;
   $('hud').hidden = true;
+  scope.update({ weapon: {} });
   $('veil').style.opacity = 0;
   text('status', msg);
   text('play', '进入对局');
@@ -360,18 +410,23 @@ function connect() {
     me = state.players.find((p) => p.id === id);
     const key = [state.round, id, me.life, waiting].join('/');
     if (key !== life) {
+      prediction.reset();
+      recoil = zoomResume = 0;
       input.angles.yaw = me.yaw;
       input.angles.pitch = me.pitch;
       life = key;
       input.reset();
       camera.position.set(me.x, me.y + me.height - 0.17, me.z);
     }
+    prediction.expire(performance.now());
     for (const e of state.events) event(e);
+    prediction.reconcile({ shotAck: meData?.seq });
     hud(msg.wins);
   };
   ws.onclose = (e) => {
     if (ws !== socket || !playing) return;
     connected = false;
+    prediction.reset();
     input.reset();
     if (e.code === 4000 || ++retries > 10) {
       stop(e.reason || '连接中断，请重新进入');
@@ -405,22 +460,54 @@ function frame() {
           p.status === 'alive' && (waiting || config.catalog[p.role].team === config.catalog[me.role].team)
       ) || me
     : me;
-  const dest = new T.Vector3(target.x, target.y + target.height - 0.17, target.z);
+  const eye = eyePosition({ ...target, crouch: target.height < 1.6 });
+  const dest = new T.Vector3(eye.x, eye.y, eye.z);
+  recoil = decayKick(recoil, dt);
   if (dest.distanceToSquared(camera.position) > 5) camera.position.copy(dest);
   else camera.position.lerp(dest, 1 - Math.exp(-dt * 23));
   camera.rotation.set(
-    observer ? target.pitch : input.angles.pitch,
+    observer ? target.pitch : aimPitch(input.angles.pitch, recoil),
     observer ? target.yaw : input.angles.yaw,
     0,
     'YXZ'
   );
-  const aim = !observer && input.packet().alt && me.weapon && me.weapon !== 'knife';
-  camera.fov = aim ? (me.weapon === 'awp' ? 27 : 57) : 75;
+  const aim = !observer && input.packet().alt && zoomed();
+  const gun = getWeapon(target.weapon);
+  const zoomLevel = aim ? 1 : 0;
+  const fov = cs2FovToVertical(gun.zoomFovs?.[zoomLevel] || 90);
+  const targetFov =
+    !aim && camera.aspect < 1
+      ? Math.min(
+          98,
+          Math.max(
+            fov,
+            (2 * Math.atan(Math.tan((32 * Math.PI) / 180) / Math.max(0.35, camera.aspect)) * 180) / Math.PI
+          )
+        )
+      : fov;
+  camera.fov = T.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt / 0.05));
+  const stance = { grounded: target.ground, crouch: target.height < 1.6, vx: target.moving ? 5 : 0 };
+  scope.update({
+    weapon: gun,
+    zoomLevel,
+    accuracy: accuracyForShot(gun, stance, zoomLevel).total,
+    verticalFov: camera.fov,
+  });
+  $('cross').hidden = observer || aim;
   camera.updateProjectionMatrix();
   $('veil').style.opacity = t < fx.damage ? 0.74 : 0;
   $('cross').classList.toggle('hit', fx.hit > t);
   $('toast').hidden = t > fx.notice;
-  models.draw(renderer, state, target, dt, t, aim, Math.max(0, (meData?.kit?.reload || 0) - state.time));
+  models.draw(
+    renderer,
+    state,
+    target,
+    dt,
+    t,
+    aim,
+    observer ? 0 : Math.max(0, (meData?.kit?.reload || 0) - state.time),
+    !!meData?.kit?.empty
+  );
 }
 async function boot() {
   $('return').hidden = location.pathname !== '/perf/infection/';
@@ -483,11 +570,26 @@ async function boot() {
     $('hud').hidden = false;
     $('aim').hidden = touch;
     input.start();
+    models.preload('deagle');
+    audio.preload('deagle');
+    models.preload('knife');
     crosshair.refreshLayout();
     for (const key of [$('loadout').value, 'slash', 'reload', 'blast']) audio.preload(key);
     text('banner', '正在加入…');
     connect();
   };
+  document.addEventListener('keydown', (event) => {
+    if (
+      playing &&
+      me?.status === 'alive' &&
+      !waiting &&
+      !event.repeat &&
+      event.code === 'KeyF' &&
+      meData?.kit &&
+      state.phase !== 'finale'
+    )
+      models.inspect();
+  });
   $('back').onclick = () => stop('已退出本局');
 }
 boot().catch((e) => {

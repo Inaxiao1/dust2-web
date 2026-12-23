@@ -507,10 +507,14 @@
       #return {margin-top:8px;display:inline-block;color:var(--gold);font-size:14px;}
       #return[hidden]{display:none}
       @media (max-width:480px){#hud #banner:not(:empty){font-size:14px;padding:4px 12px}#supply{font-size:10px}}
+      #scope {position:fixed;inset:0;pointer-events:none;z-index:-1}
+      #scope .scope-line-x,#scope .scope-line-y {position:absolute;left:50%;top:50%}
     </style>
+    <link rel="stylesheet" href="play.css" />
   </head>
   <body>
     <canvas id="world"></canvas>
+    <div id="scope" hidden><div class="scope-line-x"></div><div class="scope-line-y"></div></div>
     <div id="veil"></div><div id="pulse"></div>
     <section id="touch" hidden>
       <div id="look"></div>

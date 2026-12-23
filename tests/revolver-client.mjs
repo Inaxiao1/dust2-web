@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {getWeapon} from '../shared/weapons.js';
-import {ShotPrediction} from '../client/shot-prediction.js';
+import {ShotPrediction,shotKick} from '../client/shot-prediction.js';
 import {RevolverTrigger,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval} from '../shared/revolver.js';
 
 // Execute the production prediction function with a clock and transport, without
@@ -12,7 +12,7 @@ const main=fs.readFileSync(new URL('../client/main.js',import.meta.url),'utf8');
 const source=main.slice(main.indexOf('function localShoot('),main.indexOf('\nfunction setPauseMenuState'));
 function fixture(){
   let now=0,seq=0,lastSent=-1;const packets=[],poses=[],sounds=[];
-  const env={getWeapon,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval,
+  const env={getWeapon,shotKick,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval,
     revolverTrigger:new RevolverTrigger(),shotPrediction:new ShotPrediction(),
     performance:{now:()=>now},WebSocket:{OPEN:1},socket:{readyState:1},
     self:{alive:true,weapon:'revolver',slot:2,ammo:8,reloadRemaining:0,fireReadyRemaining:0},

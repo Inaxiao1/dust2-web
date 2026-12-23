@@ -7,7 +7,7 @@ import {frameLimit,mountFrameSettings} from './frame-settings.js';
 import {CLIENT_BUILD,RULES_VERSION,ASSET_VERSION,compatibilityError} from '../shared/online-build.js';
 import {GameChat} from './chat.js';
 import {combatPhase,equipmentPhase} from '../shared/round-actions.js';
-import {ShotPrediction} from './shot-prediction.js';
+import {ShotPrediction,shotKick,decayKick} from './shot-prediction.js';
 import {RevolverTrigger,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval} from '../shared/revolver.js';
 import {normalizeClarity,renderPixelRatio,flatDrawingBuffer,perf8DrawingBuffer,normalizeFlatScale} from '../shared/render-quality.js';
 import {mobileDevice,deviceTypeSummary,setStoredDeviceType,subscribeDeviceType} from './device-profile.js';
@@ -1513,7 +1513,7 @@ function handleEvent(e){
   if(e.type==='shot'){
     if(spectating&&e.shooterId===spectating.id)viewWeapon?.shoot({heavy:e.heavy,fireMode:e.fireMode});
     if(e.shooterId===myId)lastShotEvidence={weapon:e.weapon,burstIndex:e.burstIndex||0,shotId:e.shotId,fireMode:e.fireMode,heavy:!!e.heavy,backstab:!!e.backstab,zoomLevel:e.zoomLevel,accuracy:e.accuracy,rewindMs:e.rewindMs,aim:e.aim,origin:e.origin,end:e.end,hitId:e.hitId,at:performance.now()};
-    if(e.weapon!=='knife'&&e.origin&&e.end){const own=e.shooterId===(spectating?.id||myId),muzzle=own?viewWeapon?.getMuzzleWorldPosition(new THREE.Vector3(),camera):null;for(const pellet of e.pellets?.length?e.pellets:[e])effects.shot(e.origin,pellet.end||e.end,own,{weapon:e.weapon,shooterId:e.shooterId,muzzle,hitWorld:pellet.hitWorld??e.hitWorld,segments:pellet.segments||e.segments||[]});}
+    effects.shotEvent(e,spectating?.id||myId,viewWeapon,camera);
     if(e.shooterId===myId&&e.weapon==='pistol'&&e.shotId&&lastGlockTrigger?.id===e.shotId){
       const burst=e.burstIndex===1;
       if(burst!==lastGlockTrigger.burst&&self?.weapon==='pistol'){
@@ -1590,7 +1590,7 @@ function localShoot(input,dt){
 }
 
 function applyShotKick(w,heavy=false,fireMode='primary'){
-  viewWeapon?.shoot({heavy,fireMode});recoil=Math.min(.10,recoil+w.recoil*.55);lookPitch=Math.min(1.48,lookPitch+w.recoil*.35);
+  viewWeapon?.shoot({heavy,fireMode});({recoil,pitch:lookPitch}=shotKick(w,recoil,lookPitch));
 }
 
 let pauseTabs=null;
@@ -2419,7 +2419,7 @@ function frame(now){
   if(!loaded||!connected||!self||contextLost||document.hidden)return;
   const cpuStart=performance.now(),renderPlayers=remotePlayers.sample(now);
   fixed+=dt;networkAcc+=dt;hudAcc+=dt;pingAcc+=dt;
-  recoil=Math.max(0,recoil-dt*.15);
+  recoil=decayKick(recoil,dt);
   // Some embedded browsers miss the change event. Reconcile the real lock
   // and restore a usable action if a late grant was rejected after a timeout.
   if(!touchControls.enabled){

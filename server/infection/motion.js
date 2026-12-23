@@ -1,3 +1,12 @@
+export function weaponMotion(bytes, id) {
+  return motionSubset(
+    bytes,
+    (name) =>
+      name.startsWith(id + '/') &&
+      /^\w+\/(draw|idle|shoot|shoot2|heavy|reload|reloadEmpty|inspect)$/.test(name)
+  );
+}
+
 // Slice the project's animation-only, tightly packed float and quantized GLBs once at boot.
 // Keep all nodes and original samples. Unrecognized layouts use the full GLB.
 export function motionSubset(bytes, include) {
@@ -25,17 +34,10 @@ export function motionSubset(bytes, include) {
     if (mapping.has(index)) return mapping.get(index);
     const a = doc.accessors[index];
     const components = { SCALAR: 1, VEC3: 3, VEC4: 4 }[a.type];
-    const width=a.componentType===5126?4:a.componentType===5122&&a.type==="VEC4"?2:0;
+    const width = a.componentType === 5126 ? 4 : a.componentType === 5122 && a.type === 'VEC4' ? 2 : 0;
     const start = a.byteOffset || 0,
       size = a.count * components * width;
-    if (
-      !components ||
-      !width ||
-      a.sparse ||
-      a.bufferView !== 0 ||
-      start + size > binary.length
-    )
-      return null;
+    if (!components || !width || a.sparse || a.bufferView !== 0 || start + size > binary.length) return null;
     const out = accessors.length;
     mapping.set(index, out);
     parts.push(binary.subarray(start, start + size));

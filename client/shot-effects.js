@@ -13,6 +13,16 @@ export class Effects{
   item.life=item.max=impact?.12:sniper?.16:.085;item.fresh=true;
   item.obj.material.opacity=impact?.95:.8;this.scene.add(item.obj);this.items.push(item);
  }
+ // Both game modes submit the server trace; never raycast again in the client.
+ shotEvent(e,viewerId,weaponView,camera){
+  if(e.weapon==='knife'||!e.origin)return;
+  const own=e.shooterId===viewerId;
+  const muzzle=own&&weaponView?.id===e.weapon?weaponView.getMuzzleWorldPosition(new THREE.Vector3(),camera):null;
+  for(const pellet of e.pellets?.length?e.pellets:[e]){
+   const end=pellet.end||e.end;
+   if(end)this.shot(e.origin,end,own,{weapon:e.weapon,shooterId:e.shooterId,muzzle,hitWorld:pellet.hitWorld??e.hitWorld,segments:pellet.segments||e.segments||[]});
+  }
+ }
  shot(origin,end,own=false,{weapon='ak47',shooterId='local',muzzle=null,hitWorld=false,segments=[]}={}){
   const now=performance.now(),previous=this.counts.get(shooterId),count=!previous||now-previous.time>350?0:previous.count+1;
   this.counts.set(shooterId,{count,time:now});if(this.counts.size>24)this.counts.delete(this.counts.keys().next().value);

@@ -27,15 +27,21 @@ async function slowLink(page) {
     const server = client.connectToServer();
     let closed = false;
     function pipe(from, to) {
-      let deadline = 0,
+      let delivery = Promise.resolve(),
+        deadline = 0,
         index = 0;
       from.onMessage((message) => {
         const now = performance.now();
         const jitter = [90, 140, 70, 110, 165, 80][index++ % 6];
         deadline = Math.max(deadline + 1, now + jitter);
-        setTimeout(() => {
+        // Independent timers can run in reverse order under load. WebSocket
+        // frames in one direction must remain ordered even during a stall.
+        const due = deadline;
+        delivery = delivery.then(async () => {
+          if (closed) return;
+          if (due > performance.now()) await pause(due - performance.now());
           if (!closed) to.send(message);
-        }, deadline - now);
+        });
       });
       from.onClose(() => {
         closed = true;

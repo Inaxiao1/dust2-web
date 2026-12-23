@@ -11,3 +11,8 @@ export class ShotPrediction {
   expire(now,ping=0){this.pending=this.pending.filter(shot=>now-shot.at<Math.max(1500,Math.min(4000,ping*4)));}
   status(){return {pending:this.pending.length,lastRejected:this.lastRejected};}
 }
+
+export function shotKick(weapon, recoil, pitch) {
+  return {recoil:Math.min(.10,recoil+weapon.recoil*.55),pitch:Math.min(1.48,pitch+weapon.recoil*.35)};
+}
+export const decayKick=(recoil,dt)=>Math.max(0,recoil-dt*.15);
