@@ -347,7 +347,7 @@ async function createHost({
           clearTimeout(timeout);
         } else if (msg?.type === 'ping' && Number.isFinite(msg.time)) {
           socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
-        } else if (msg?.type === 'input' && !peer.waiting) room.match.input(peer.id, msg);
+        } else if (msg?.type === 'input') room.input(peer, msg);
       } catch (e) {
         socket.close(
           e.message === '该席位仍在线' ? 4010 : 4000,

@@ -500,3 +500,52 @@ test('explicit leave returns a warmup bot and preserves a disconnected teammate 
   assert.equal(room.peers.size,0);
   assert.ok(room.connect(socket(),join).waiting);
 });
+
+test('infection shot uses the acknowledged pose even when trigger release arrives in the same step', async () => {
+  for (const rewind of [true, false]) {
+    const {
+      m,
+      scouts: [s],
+      alpha,
+    } = await simulation();
+    const when = m.recordPoses();
+    put(alpha, 11.5, -2, Math.PI);
+    step(m, 2);
+    const before = alpha.state.hp;
+    const packet = { round: m.round, life: s.state.life, seq: 1, fire: true, viewTime: when };
+    m.input(s.id, packet, rewind ? when : null);
+    m.input(s.id, { ...packet, seq: 2, fire: false });
+    m.step();
+    const event = m.events.find((e) => e.kind === 'shot' && e.id === s.id);
+    assert.equal(event.rewindMs ?? 0, rewind ? 100 : 0);
+    assert.equal(alpha.state.hp < before, rewind);
+    assert.ok(alpha.body.x > 11, 'Shot history must not move the actor');
+  }
+});
+
+test('seat acknowledges only sent frames for this life, and reconnect clears the window', async () => {
+  const room = new Room('1', { map: await loadMap('depot', root) });
+  const socket = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const client = socket();
+  const peer = room.connect(client, { version: protocol });
+  const actor = room.match.actors.get(peer.id);
+  for (let i = 0; i < 24; i++) room.tick();
+  assert.equal(peer.views.size, 8);
+  const input = (viewTick, seq) =>
+    room.input(peer, { round: 1, life: actor.state.life, seq, viewTick, viewTime: 0 });
+  assert.ok(input(24, 1));
+  assert.equal(actor.input.viewTime, 800);
+  let sequence = 1;
+  for (const tick of [2, 23, 26]) {
+    assert.ok(input(tick, ++sequence));
+    assert.equal(actor.input.viewTime, null);
+  }
+  peer.views.get(24).life--;
+  assert.ok(input(24, ++sequence));
+  assert.equal(actor.input.viewTime, null);
+  room.disconnect(peer, client);
+  room.connect(socket(), { version: protocol, resumeToken: peer.secret });
+  assert.equal(peer.views.size, 0);
+  assert.ok(input(22, 1));
+  assert.equal(actor.input.viewTime, null);
+});

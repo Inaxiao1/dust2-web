@@ -49,6 +49,7 @@ import {recoverNavigation,navigationEdge} from './bot-navigation.js';
 import { DroppedWeapons } from './dropped-weapons.js';
 import { traceBullet as defaultTraceBullet } from './bullet-penetration.js';
 import {eyePosition,accuracyForShot,sampleShotDirection} from '../shared/aim.js';
+import {rewindShotTargets} from './shot-targets.js';
 import {PlayerTimeline,MAX_REWIND_MS,INTERPOLATION_DELAY_MS} from '../shared/player-timeline.js';
 import {MovementStream,sanitizeMoves,movementState} from '../shared/movement-commands.js';
 import {EQUIP_SECONDS,reloadCommitSeconds,loadAmmo,bulletDamage} from './firearm.js';
@@ -510,8 +511,7 @@ export class GameRoom {
       ? this.antiCheat.maxAllowedRewindMsFor(player.id,player.serverRttMs,MAX_REWIND_MS,INTERPOLATION_DELAY_MS,this.clock())
       : MAX_REWIND_MS;
     if(this.antiCheat&&player&&!player.bot)this.antiCheat.observeViewTime(player.id,{viewTime,receivedAt,maxAllowedRewindMs:maxRewindMs},receivedAt);
-    const time=clamp(viewTime,receivedAt-maxRewindMs,receivedAt),past=new Map(this.poseHistory.sample(time).map(p=>[p.id,p]));
-    return {rewindMs:Math.round(receivedAt-time),players:current.map(p=>{const old=past.get(p.id);return old?.alive&&p.alive&&old.lifeId===p.lifeId&&old.team===p.team?{...p,x:old.x,y:old.y,z:old.z,crouch:old.crouch}:p;})};
+    return rewindShotTargets(this.poseHistory,current,viewTime,receivedAt,maxRewindMs);
   }
   selectSlot(player, slot, utilityId=null) {
     const next = slot===4 ? (UTILITY_IDS.includes(utilityId)&&player.inventory[utilityId]?.ammo>0?utilityId:null) : Object.keys(player.inventory).find(id => getWeapon(id).slot === slot);

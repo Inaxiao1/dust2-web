@@ -60,6 +60,7 @@ let sight,
   meData,
   waiting,
   playing = false;
+let renderedTick = null;
 let seq = 0,
   life = '',
   timeout,
@@ -185,7 +186,16 @@ function send() {
   const packet = input.packet();
   packet.pitch = aimPitch(packet.pitch, recoil);
   if (me.weapon === 'awp' && !zoomed()) packet.alt = false;
-  socket.send(JSON.stringify({ type: 'input', seq: ++seq, round: state.round, life: me.life, ...packet }));
+  socket.send(
+    JSON.stringify({
+      type: 'input',
+      seq: ++seq,
+      round: state.round,
+      life: me.life,
+      viewTick: renderedTick,
+      ...packet,
+    })
+  );
   // Predict the trigger edge immediately. Held shots follow the server's
   // authoritative cadence, including interrupted reloads and switch lockout.
   const held = packet.fire;
@@ -691,6 +701,7 @@ function connect() {
     me = state.players.find((p) => p.id === id);
     const key = [state.round, id, me.life, waiting].join('/');
     if (key !== life) {
+      renderedTick = null;
       prediction.reset();
       recoil = zoomResume = 0;
       input.angles.yaw = me.yaw;
@@ -708,6 +719,7 @@ function connect() {
   };
   ws.onclose = (e) => {
     if (ws !== socket || !playing) return;
+    renderedTick = null;
     if (connected) rememberSeat();
     connected = false;
     prediction.reset();
@@ -804,6 +816,7 @@ function frame() {
     observer ? 0 : Math.max(0, (meData?.kit?.reload || 0) - state.time),
     !!meData?.kit?.empty
   );
+  renderedTick = observer ? null : state.tick;
 }
 async function boot() {
   if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');

@@ -37,6 +37,7 @@ export class Room {
     this.baseline = null;
     this.lastEvent = 0;
     for (const peer of this.peers.values()) {
+      peer.views.clear();
       if (!peer.socket) {
         peer.waiting = true;
         continue;
@@ -59,6 +60,7 @@ export class Room {
     }
     if (this.match.state.phase === 'warmup') peer.waiting = false;
     peer.socket = socket;
+    peer.views = new Map();
     peer.full = true;
     peer.expires = null;
     if (!peer.waiting) this.match.link(peer.id, true, peer.weapon);
@@ -94,6 +96,14 @@ export class Room {
       peer.expires = this.frame + 1 + infectionRules.grace * tickRate;
     }
   }
+  input(peer, msg) {
+    if (peer.waiting || !peer.socket || this.peers.get(peer.secret) !== peer) return false;
+    // Only use a frame sent to this seat during this life. A client never
+    // supplies a timestamp, an enemy position or an amount of compensation.
+    const view = peer.views.get(msg.viewTick);
+    const time = view && view.round === msg.round && view.life === msg.life ? view.time : null;
+    return this.match.input(peer.id, msg, time);
+  }
   tick() {
     this.frame++;
     if (this.restart !== null && this.frame >= this.restart) this.start();
@@ -108,7 +118,8 @@ export class Room {
       this.restart = this.frame + tickRate * 6;
     }
     if (this.frame % 2) return;
-    const current = { ...this.match.snapshot(), type: 'snapshot', room: this.key };
+    const current = { ...this.match.snapshot(), type: 'snapshot', room: this.key, tick: this.match.frames };
+    const time = this.match.recordPoses();
     current.events = current.events.filter((e) => e.seq > this.lastEvent);
     this.lastEvent = this.match.serial;
     // Do not alias mutable containers from the next simulation step.
@@ -132,6 +143,15 @@ export class Room {
           waiting: peer.waiting,
         })
       );
+      if (!peer.waiting) {
+        peer.views.set(current.tick, {
+          round: current.round,
+          life: this.match.actors.get(peer.id).state.life,
+          time,
+        });
+        // Eight 15 Hz frames cover network jitter. The hit query separately caps rewind at 200 ms.
+        if (peer.views.size > 8) peer.views.delete(peer.views.keys().next().value);
+      }
       peer.full = false;
     }
     this.baseline = current;

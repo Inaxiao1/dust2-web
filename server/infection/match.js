@@ -1,7 +1,8 @@
+import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
 import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
-import { loadout, combat, Drops, fly, push } from './combat.js';
+import { shotPose, loadout, combat, Drops, fly, push } from './combat.js';
 import { spawnFor } from './maps.js';
 import { defenses, think } from './bots.js';
 
@@ -31,6 +32,7 @@ export class InfectionMatch {
     let spreadSeed = (seed ^ 0x531cb7a9) >>> 0;
     const random = () => (spreadSeed = (Math.imul(1664525, spreadSeed) + 1013904223) >>> 0) / 4294967296;
     this.frames = 0;
+    this.poseHistory = new PlayerTimeline();
     this.round = round;
     this.events = [];
     this.serial = 0;
@@ -98,7 +100,12 @@ export class InfectionMatch {
     }
     this.links.push({ round: this.round, id, type: connected ? 'reconnect' : 'disconnect' });
   }
-  input(id, msg) {
+  recordPoses() {
+    const time = (this.frames * 1000) / tickRate;
+    this.poseHistory.push(time, Array.from(this.actors.values(), shotPose));
+    return time;
+  }
+  input(id, msg, viewTime = null) {
     const a = this.actors.get(id);
     if (
       !a ||
@@ -112,6 +119,7 @@ export class InfectionMatch {
     a.lastSeq = msg.seq;
     a.lastInput = this.frames;
     const i = {
+      viewTime,
       yaw: clamp(msg.yaw, Math.PI * 2),
       pitch: clamp(msg.pitch, 1.48),
       forward: clamp(msg.forward, 1),
@@ -124,7 +132,10 @@ export class InfectionMatch {
     for (const key of ['jump', 'fire', 'alt', 'skill', 'throw', 'reload'])
       if (i[key] && !a.input[key]) a.edges[key] = true;
     // Only the first simulated tick of a press can acknowledge its local preview.
-    if (i.fire && !a.input.fire) a.edges.shotId ??= msg.seq;
+    if (i.fire && !a.input.fire && a.edges.shotId == null) {
+      a.edges.shotId = msg.seq;
+      a.edges.viewTime = viewTime;
+    }
     if (i.slot !== undefined) a.edges.slot = i.slot;
     a.input = i;
     return true;
@@ -252,7 +263,7 @@ export class InfectionMatch {
     for (const a of alive) {
       if (a.state.disconnectedAt !== null) continue;
       this.drops.pickup(a, this.signal);
-      combat(a, foes(a), queue, this.signal, this.grenades);
+      combat(a, foes(a), queue, this.signal, this.grenades, this.poseHistory);
       if (a.spec.claw && a.state.hp < a.state.maxHp && now - a.lastCombat > 4 && this.frames % 6 === 0)
         queue(a, null, 'heal', { amount: Math.hypot(a.body.vx, a.body.vz) > 0.3 ? 10 : 30 });
     }
@@ -296,7 +307,7 @@ export class InfectionMatch {
           ladder: !!b.ladderId,
           ground: b.grounded,
           moving: Math.hypot(b.vx, b.vz) > 0.35,
-          quiet: !!a.input.walk || b.height<1.6,
+          quiet: !!a.input.walk || b.height < 1.6,
           weapon: a.kit?.slots[a.kit.slot].id ?? null,
         };
       }),

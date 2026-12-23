@@ -66,6 +66,7 @@ try {
         JSON.stringify({
           type: 'input',
           round: s.round,
+          viewTick: s.tick,
           life: me.life,
           seq,
           forward: 1,

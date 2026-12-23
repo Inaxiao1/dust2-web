@@ -1,3 +1,4 @@
+import { rewindShotTargets } from '../shot-targets.js';
 import { accuracyForShot, sampleShotDirection, eyePosition } from '../../shared/aim.js';
 import { traceBullet } from '../bullet-penetration.js';
 import { rayHitPlayer } from '../player-hit.js';
@@ -26,13 +27,10 @@ export function loadout(key) {
 }
 // The same spread cone, player hit volumes and penetration solver as GameRoom.
 // Only infection's damage multipliers, morale and impulse belong to this mode.
-function fireGun(a, targets, gun, signal, queue) {
-  const b = a.body,
-    origin = eyePosition(b),
-    zoomLevel = gun.zoomFovs.length > 1 && a.input.alt ? 1 : 0;
-  const accuracy = accuracyForShot(gun, b, zoomLevel);
-  const players = targets.map((t) => ({
+export function shotPose(t) {
+  return {
     id: t.id,
+    lifeId: t.state.life,
     team: t.spec.team,
     alive: t.state.status === 'alive',
     protectionUntil: t.state.immuneUntil,
@@ -40,7 +38,20 @@ function fireGun(a, targets, gun, signal, queue) {
     y: t.body.y,
     z: t.body.z,
     crouch: t.body.crouch,
-  }));
+  };
+}
+
+function fireGun(a, targets, gun, signal, queue, history) {
+  const b = a.body,
+    origin = eyePosition(b),
+    zoomLevel = gun.zoomFovs.length > 1 && a.input.alt ? 1 : 0;
+  const accuracy = accuracyForShot(gun, b, zoomLevel);
+  const { players, rewindMs } = rewindShotTargets(
+    history,
+    targets.map(shotPose),
+    a.bot ? null : a.input.viewTime,
+    a.now * 1000
+  );
   const shooter = { id: a.id, team: a.spec.team };
   const results = new Map(),
     pellets = [];
@@ -63,6 +74,7 @@ function fireGun(a, targets, gun, signal, queue) {
     weapon: gun.id,
     life: a.state.life,
     shotId: a.input.shotId ?? 0,
+    ...(rewindMs ? { rewindMs } : {}),
     origin: point(origin),
     ...(pellets.length === 1 ? pellets[0] : { pellets }),
   });
@@ -126,7 +138,7 @@ export function push(victim, source, force, head, now) {
   victim.slow = 1 - (head ? 0.56 : 0.37) * strength;
 }
 
-export function combat(a, targets, queue, signal, grenades) {
+export function combat(a, targets, queue, signal, grenades, history) {
   const { input: i, kit, now } = a;
   const spec = a.spec;
   if (kit) advanceReload(kit, now);
@@ -184,7 +196,7 @@ export function combat(a, targets, queue, signal, grenades) {
     a.shots++;
     a.lastCombat = now;
     a.ready = start + weaponFireInterval(gun, 'primary');
-    fireGun(a, targets, gun, signal, queue);
+    fireGun(a, targets, gun, signal, queue, history);
     return;
   }
   if (!i.fire && !i.alt) return;

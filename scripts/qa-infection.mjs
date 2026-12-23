@@ -136,6 +136,12 @@ try {
   await pause(300);
   await pc.mouse.up();
   await wait(() => s.shots, 'pc fire');
+  const rewinds = m.events.filter((e) => e.kind === 'shot' && e.id === s.id).map((e) => e.rewindMs || 0);
+  assert.ok(
+    rewinds.some((ms) => ms > 0) && rewinds.every((ms) => ms <= 200),
+    'Rendered frame ack should enable bounded rewind'
+  );
+  console.log('PC shot rewind (ms)', rewinds);
   await mb.bringToFront();
   await mb.tap('#touch-controls [data-action=scoreboard]');
   await mb.waitForSelector('#score-body tr.own');
