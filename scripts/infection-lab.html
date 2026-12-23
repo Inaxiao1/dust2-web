@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日轮石室 · 感染演练</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171a;color:#eee8da;font:15px system-ui}main{margin:auto;max-width:1080px;padding:4vh 4vw}small{letter-spacing:3px;color:#daba80}h1{font-size:30px;margin:10px 0}p{color:#adb8b9;line-height:1.6}header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}button{font:inherit;font-weight:600;color:#e7e4d6;background:#243339;padding:12px 17px;border:1px solid #435157;cursor:pointer;border-radius:3px}button:hover{border-color:#ffd383}button:disabled{opacity:.36;cursor:default}#next{background:#e9bb72;color:#142022}#stats{margin:18px 0;color:#edd19a;font-weight:600}#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:22px 0}article{background:#192429;padding:13px 16px;border-left:3px solid var(--c);color:var(--c)}b{font-size:16px}span{display:block;font-size:12px;color:#bac4c6;margin:6px 0}i{display:block;height:4px;background:#334147}em{display:block;background:var(--c);height:100%}#log{padding:12px 0;border-top:1px solid #394649;line-height:1.8;white-space:pre-line;color:#bfcace}
+@media(max-width:640px){#grid{grid-template-columns:repeat(2,1fr)}article{padding:10px}button{padding:10px;font-size:14px}}
+</style>
+<main><header><div><small>KHEPRI　/　16 席规则演练</small><h1>日轮石室</h1></div><button id="reset">重新演练</button></header>
+<div id="stats"></div><nav><button id="next">开始演练</button><button id="gun">集火击倒</button><button id="wait">推进 5 秒</button><button id="end">推进到超时</button></nav>
+<p id="hint"></p><div id="grid"></div><div id="log" aria-live="polite"></div>
+<p>离线规则演示 · 每次点击模拟一组由服务端确认的命中，不含移动、射线检测和网络连接。</p></main>
+<script type="module">
+/* RULES */
+const el=id=>document.getElementById(id);
+const names={alpha:'首领',carrier:'感染者',guardian:'守卫',scout:'队员'};
+const colors={alpha:'#ff9970',carrier:'#e9837c',guardian:'#ffda81',scout:'#80cbbd'};
+const stateNames={warmup:'准备中',active:'感染阶段',finale:'最后防线',ended:'回合结束'};
+const resultNames={infected:'感染方胜',survivors:'幸存方胜',draw:'平局'};
+const labels={origin:'成为初始感染者',down:'倒地',respawn:'复活',infect:'被感染',transform:'变身守卫',eliminate:'永久出局',evolve:'完成进化'};
+let sim,seq=0;
+function reset(){
+  sim=createInfectionRound({ids:Array.from({length:16},(_,i)=>String(i+1).padStart(2,'0')),seed:733+seq,round:++seq});
+  el('log').textContent='16 名队员就位。';
+  render();
+}
+function render(){
+ const s=sim.snapshot(),alive=s.players.filter(p=>p.status==='alive');
+ const scouts=alive.filter(p=>p.role==='scout'),guards=alive.filter(p=>p.role==='guardian');
+ const enemies=alive.filter(p=>['carrier','alpha'].includes(p.role));
+ const friend=guards[0]||scouts[0],foe=enemies[0],done=s.phase==='ended';
+ el('stats').textContent=[resultNames[s.winner]||stateNames[s.phase],s.time+' 秒','幸存 '+(scouts.length+guards.length),'感染方在场 '+enemies.length,'士气增伤 '+Math.round(s.morale*infectionRules.moraleStep*100)+'%'].join('　/　');
+ el('grid').innerHTML=s.players.map(p=>'<article style="--c:'+(p.status==='out'?'#797f80':colors[p.role])+'"><b>'+p.id+'　'+names[p.role]+'</b><span>'+(p.status==='down'?'复活倒计时 '+(p.respawnAt-s.time)+' 秒':p.status==='out'?'永久出局':p.hp+' / '+p.maxHp+' HP')+'　·　'+p.score+' 分</span><i><em style="width:'+p.hp/p.maxHp*100+'%"></em></i></article>').join('');
+ function advance(t,cmds=[]){
+  const changes=sim.step(t,cmds).map(e=>e.kind==='result'?resultNames[e.id]:e.kind==='finale'?'最后防线开启':(e.by?e.by+' → ':'')+e.id+' '+labels[e.kind]);
+  el('log').textContent=[t+' 秒　'+(changes.join(' · ')||'推进时间'),...el('log').textContent.split('\n')].slice(0,4).join('\n');
+  render();
+ }
+ const hit=(type,p,t)=>({type,round:s.round,id:p.id,life:p.life,target:t?.id,targetLife:t?.life,damage:700});
+ const action=(id,label,fn)=>{el(id).disabled=done||!fn;el(id).onclick=fn;el(id).textContent=label};
+ const next=(label,hint,fn)=>{action('next',label,fn);el('hint').textContent=hint};
+ if(done)next('已结算','重新演练可换一组初始感染者。',null);
+ else if(s.phase==='warmup')next('跳过准备期','准备 15 秒后，16 人中选出一名首领和一名感染者。',()=>advance(15));
+ else if(s.phase==='finale'&&scouts.length)next('主动变身','剩余队员各有一次选择权。演示中让所有人选择近战守卫。',()=>advance(s.time+1,scouts.map(p=>hit('transform',p))));
+ else if(!foe)next('等待复活','所有感染者正在复活，幸存方尚未获胜。',()=>advance(s.time+5));
+ else if(guards.length)next('近战终结 '+foe.id,'演示守卫连续近战命中。被终结者本回合不能复活。',()=>advance(s.time+1,Array(Math.ceil(foe.hp/2000)).fill(hit('blade',friend,foe))));
+ else next('感染 '+scouts[0].id,'每感染一人，幸存方枪械伤害提高 12%，上限 72%。剩余三人时开启变身。',()=>advance(s.time+1,[hit('claw',foe,scouts[0])]));
+ action('gun','集火击倒',foe&&scouts.length?()=>advance(s.time+1,Array(10).fill(hit('shot',scouts[0],foe))):null);
+ action('wait','推进 5 秒',()=>advance(s.time+5));
+ action('end','推进到超时',()=>advance(s.deadline));
+}
+el('reset').onclick=reset;reset();
+</script></html>
