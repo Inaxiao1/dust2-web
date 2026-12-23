@@ -1,3 +1,5 @@
+import {mouseRadiansPerCount,wrapAngleRad} from '../shared/cs2-settings.js';
+
 const edgeBand = size => Math.min(72, size * 0.075);
 
 // A cross-origin host may take the next event without sending mouseleave.
@@ -95,4 +97,38 @@ export function mountMouseRecovery(onResume) {
   outside.textContent = '移回画面继续转向';
   document.body.append(button, outside);
   return { button, outside };
+}
+
+export function getPointerLockElement(){
+  return document.pointerLockElement||document.webkitPointerLockElement||document.mozPointerLockElement||null;
+}
+export function supportsElementPointerLock(el){
+  return Boolean(el&&(typeof el.requestPointerLock==='function'||typeof el.webkitRequestPointerLock==='function'||typeof el.mozRequestPointerLock==='function'));
+}
+export function requestElementPointerLock(el,options){
+  if(typeof el?.requestPointerLock==='function'){
+    return options?el.requestPointerLock(options):el.requestPointerLock();
+  }
+  if(typeof el?.webkitRequestPointerLock==='function')return el.webkitRequestPointerLock();
+  if(typeof el?.mozRequestPointerLock==='function')return el.mozRequestPointerLock();
+  throw new Error('PointerLockUnsupported');
+}
+export function exitDocumentPointerLock(){
+  (document.exitPointerLock||document.webkitExitPointerLock||document.mozExitPointerLock)?.call(document);
+}
+
+// Reuse the caller's angles so high-frequency pointer events don't allocate.
+export function moveLook(angles, dx, dy, scale, fov, sensitivity, zoomSensitivity, pitchScale, invertY) {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  angles.yaw = wrapAngleRad(angles.yaw - dx * scale * mouseRadiansPerCount(sensitivity,'yaw',fov,zoomSensitivity));
+  const pitch = dy * scale * mouseRadiansPerCount(sensitivity,'pitch',fov,zoomSensitivity) * pitchScale;
+  angles.pitch = Math.min(1.48, Math.max(-1.48, angles.pitch + (invertY ? pitch : -pitch)));
+}
+
+export function holdScope(holdToZoom,source) {
+  return holdToZoom && source !== 'drag-tap' && !String(source || '').startsWith('Virtual:');
+}
+
+export function cycleScope(weapon,level) {
+  return weapon?.zoomFovs?.length > 1 ? (level+1)%weapon.zoomFovs.length : 0;
 }

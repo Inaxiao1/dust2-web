@@ -1291,7 +1291,7 @@ const server=http.createServer(async(req,res)=>{
   const modeRoute=/^\/perf\/play\/(de_[a-z0-9]+)\/(.*)$/.exec(p);
   if(modeRoute && modeMaps.has(modeRoute[1])){
     const [,id,asset]=modeRoute;
-    if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|sound|models?)\/[\w.-]+)$/.test(asset)){
+    if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
       res.writeHead(404).end();return;
     }
     if(!asset && (!modeMaps.get(id).modes.includes(url.searchParams.get('matchMode')) || url.searchParams.has('offline'))){

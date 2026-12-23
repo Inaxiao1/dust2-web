@@ -89,6 +89,7 @@ export function mountSettings({
   getSettings,
   onSettings,
   getMouseTelemetry = () => null,
+  matchContext = '对局内设置 · 视觉风格可实时切换',
   videoDefaults = { aspect: '16:9', display: 'bars' },
   isInMatch = () => false,
 }) {
@@ -657,7 +658,7 @@ export function mountSettings({
     const inMatchNow = Boolean(isInMatch());
     const ctxBadge = select('#settings-context-badge');
     if (ctxBadge) {
-      ctxBadge.textContent = inMatchNow ? '对局内设置 · 视觉风格可实时切换' : '大厅全局配置 · 全部可修改';
+      ctxBadge.textContent = inMatchNow ? matchContext : '大厅全局配置 · 全部可修改';
       ctxBadge.className = 'settings-badge ' + (inMatchNow ? 'badge-live' : 'badge-ready');
     }
 

@@ -6,7 +6,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 export async function squadAssets() {
   const loader = new GLTFLoader();
   const [{ scene }, { animations }] = await Promise.all(
-    ['squad', 'stances'].map((key) => loader.loadAsync('gear/' + key))
+    ['squad', 'stances'].map((key) => loader.loadAsync(new URL('gear/' + key, location.href).href))
   );
   const bones = new Set();
   scene.traverse((o) => bones.add(o.name));

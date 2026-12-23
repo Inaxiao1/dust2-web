@@ -26,6 +26,26 @@ try {
   });
   const cdp = await page.context().newCDPSession(page);
   await page.addInitScript(() => {
+    // A playing voice owns an onended callback until it stops. Track only
+    // currently attached callbacks and avoid retaining their source nodes.
+    const scheduled = AudioScheduledSourceNode.prototype;
+    const ended = Object.getOwnPropertyDescriptor(scheduled, 'onended');
+    const voices = new Map();
+    let serial = 0;
+    const ids = new WeakMap();
+    Object.defineProperty(scheduled, 'onended', {
+      ...ended,
+      set(value) {
+        ended.set.call(this, value);
+        if (!ids.has(this)) ids.set(this, ++serial);
+        if (ended.get.call(this)) voices.set(ids.get(this), new WeakRef(this));
+        else voices.delete(ids.get(this));
+      },
+    });
+    window.countVoices = () => {
+      for (const [id, ref] of voices) if (!ref.deref()) voices.delete(id);
+      return voices.size;
+    };
     // Count explicit WebGL allocations without keeping the objects alive.
     const counts = (window.resources = { lost: 0 });
     document.addEventListener('webglcontextlost', () => counts.lost++, true);
@@ -56,7 +76,7 @@ try {
     await cdp.send('HeapProfiler.collectGarbage');
     const heap = await cdp.send('Runtime.getHeapUsage');
     const { nodes, jsEventListeners } = await cdp.send('Memory.getDOMCounters');
-    const gl = await page.evaluate(() => window.resources);
+    const gl = await page.evaluate(() => ({ ...window.resources, voices: window.countVoices() }));
     console.log(
       JSON.stringify({
         stage,
@@ -68,13 +88,15 @@ try {
     );
     assert.equal(gl.lost, 0);
     assert.ok(gl.Texture && gl.Buffer);
-    return jsEventListeners;
+    assert.ok(gl.voices < 64, 'Active voices must remain bounded');
+    return jsEventListeners - gl.voices;
   };
   const origin = 'http://127.0.0.1:' + host.port;
   await page.route(origin + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
   await page.goto(origin + '/?matchMode=infection&autostart=1');
   await page.tap('#resume-button');
   await page.waitForSelector('#identity:not(:empty)');
+  await page.waitForLoadState('networkidle');
   const room = host.rooms.get(new URL(page.url()).searchParams.get('room'));
   const [peer] = room.peers.values();
   const socket = peer.socket;
@@ -117,7 +139,7 @@ try {
   await page.tap('#touch-controls [data-action=menu]');
   await page.tap('#leave-button');
   await page.waitForURL(origin + '/perf/');
-  for (let i = 0; i < 180 && host.rooms.size; i++) await pause(100);
+  for (let i = 0; i < 30 && host.rooms.size; i++) await pause(100);
   assert.equal(host.rooms.size, 0);
   await cdp.send('HeapProfiler.collectGarbage');
   console.log('after leave', await cdp.send('Memory.getDOMCounters'));

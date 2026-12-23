@@ -18,24 +18,6 @@ body.infection {
   pointer-events: none;
   background: radial-gradient(ellipse, transparent 38%, var(--tint) 138%);
 }
-#aim {
-  display: block;
-  width: 100%;
-  border: 1px solid var(--ig-line);
-  background: var(--ig-btn);
-  color: var(--ig-ink);
-  margin-top: 6px;
-  padding: 10px;
-  cursor: pointer;
-}
-#aim {
-  position: fixed;
-  top: 45%;
-  right: 2vw;
-  z-index: 4;
-  font-size: 13px;
-  width: auto;
-}
 #hud .hud-armor,
 #hud #money,
 #hud #armor,
@@ -47,8 +29,10 @@ body.infection {
 #pause-menu .settings label:not(:has(#volume)),
 #pause-menu .pause-texture-status,
 #pause-menu .utility-row button:not(#game-settings),
-#settings-menu [data-tab='video'],
-#settings-menu .mouse-status-pills,
+#settings-menu [data-video-group='style'],
+#settings-menu [data-video-group='texture'],
+#settings-menu #cs-display-row,
+#settings-menu #cs-aspect-row,
 #touch-controls [data-action='chatTeam'],
 #touch-controls [data-action='buy'],
 #touch-controls [data-action='bomb'],
@@ -113,8 +97,7 @@ body.infection {
   z-index: 50;
 }
 #touch-controls [hidden],
-body.infection [hidden],
-body.infection #aim[hidden] {
+body.infection [hidden] {
   display: none !important;
 }
 @media (max-height: 540px), (max-width: 900px) {
@@ -250,7 +233,6 @@ body.infection #aim[hidden] {
   }
 }
 
-.infection #settings-menu [data-nav-group='av'],
 .infection #settings-menu .controls-guard-note {
   display: none !important;
 }

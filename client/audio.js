@@ -45,7 +45,8 @@ import {getWeapon} from '../shared/weapons.js';
 import {UTILITY_AUDIO,utilitySound} from './utility-audio.js';
 
 export class GameAudio {
-  constructor({context=null}={}) {
+  constructor({context=null, initialBanks=null}={}) {
+    this.initialBanks=initialBanks;
     this.ctx = context; this.volume = 0.6; this.ready = false; this.buffers = [];
     this.banks = new Map(); this.voices = new Set(); this.loading = null;
     this.burstVoices=new Map();this.channelEpochs=new Map();this.playEpoch=0;
@@ -215,7 +216,7 @@ export class GameAudio {
     const manifest = await response.json();
     this.sampleManifest=manifest;this.sampleBase=base;this.decoded=new Map();this.decodePending=new Map();this.bankFiles=new Map();this.decodeJobs=[];this.activeDecoders=0;
     const utilityCore=new Set(Object.values(UTILITY_AUDIO).flatMap(c=>[c.detonate,c.far]));
-    const core=Object.keys(manifest.banks).filter(bank=>/^(ak47|glock|usp|knife|bomb|announce|hit|kill|headshot)/i.test(bank)||utilityCore.has(bank));
+    const core=this.initialBanks || Object.keys(manifest.banks).filter(bank=>/^(ak47|glock|usp|knife|bomb|announce|hit|kill|headshot)/i.test(bank)||utilityCore.has(bank));
     await Promise.allSettled(core.map(bank=>this.loadBank(bank)));
     // Preserve the existing CC0 footstep samples and RMS-normalize so all 5 variants
     // share consistent loudness (~10 dB below AK-47 gunfire, never silent or ear-splitting);
@@ -459,8 +460,8 @@ export class GameAudio {
     this.releaseVoice(voice);
   }
   cancelReload() {this.cancelChannel('reload');this.cancelChannel('bolt');}
-  stopAll() {
-    this.pauseLegacyKeepalive();
+  stopAll({keepSession=false}={}) {
+    if(!keepSession)this.pauseLegacyKeepalive();
     this.burstVoices.clear();
     this.fireVoices?.clear();
     this.playEpoch++;

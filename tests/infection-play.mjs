@@ -481,3 +481,22 @@ test('30 Hz simulation preserves sub-tick fire intervals during a held Negev bur
   assert.equal(s.shots, 13);
   assert.equal(s.kit.slots[0].ammo, 137);
 });
+
+test('explicit leave returns a warmup bot and preserves a disconnected teammate reservation', async () => {
+  const room = new Room('1', { map: await loadMap('depot', root) });
+  const socket = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const a = socket(), b = socket(), join = { version: protocol };
+  const one = room.connect(a, join), two = room.connect(b, join);
+  room.disconnect(two, b);
+  room.disconnect(one, a, true);
+  room.tick();
+  assert.equal(room.match.actors.get(one.id).bot, true);
+  assert.ok(!room.peers.has(one.secret));
+  assert.equal(room.peers.size, 1);
+  const back = room.connect(socket(), { ...join, resumeToken: two.secret });
+  assert.equal(back.id, two.id);
+  while (room.match.state.phase === 'warmup') room.tick();
+  room.disconnect(back,back.socket,true);
+  assert.equal(room.peers.size,0);
+  assert.ok(room.connect(socket(),join).waiting);
+});

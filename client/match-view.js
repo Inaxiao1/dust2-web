@@ -53,7 +53,12 @@ export class MatchView {
     this.bombPose=best;return best;
   }
   candidates(player, snapshot) {
-    if (!player || player.alive || snapshot?.mode !== 'defuse') return [];
+    if (!player || player.alive) return [];
+    if (snapshot?.mode === 'infection') {
+      // A late joiner has no team until the next round. Eliminated players watch allies only.
+      return snapshot.players.filter(p => p.alive && (player.waiting || (p.id !== player.id && p.team === player.team)));
+    }
+    if (snapshot?.mode !== 'defuse') return [];
     return snapshot.players.filter(p => p.id !== player.id && p.team === player.team && p.alive);
   }
   spectating(player, snapshot, now) {

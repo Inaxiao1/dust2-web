@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { ViewWeapon } from '../client/viewmodel.js';
-import { TrainingWeapons } from '../client/infection/guns.js';
+import { InfectionWeapons } from '../client/infection/guns.js';
 import { Effects } from '../client/shot-effects.js';
 
 import test from 'node:test';
@@ -38,7 +38,7 @@ test('per-weapon infection motion retains timing, bone paths and quantized rotat
 
 test('infection and team play share the same first-person actions, attachment, flash and trace effects', () => {
   const camera = new T.PerspectiveCamera();
-  const rig = new TrainingWeapons(camera);
+  const rig = new InfectionWeapons(camera);
   for (const method of [
     'buildItem',
     'equip',
@@ -49,6 +49,11 @@ test('infection and team play share the same first-person actions, attachment, f
   ]) {
     assert.equal(rig[method], ViewWeapon.prototype[method], method);
   }
+  // Replace only the asset lookup. Exercise the native equip, cache, attachment and animation methods.
+  assert.ok(rig instanceof ViewWeapon);
+  const fixtures = new Map();
+  rig.set = (id) => rig.equip(id, id, 'ct-sas', 'default');
+  rig.build = (id) => rig.buildItem({ id, skinId: id, ...fixtures.get(id) });
   for (const id of ['ak47', 'deagle']) {
     const arms = new T.Group(),
       wpn = new T.Group();
@@ -58,7 +63,7 @@ test('infection and team play share the same first-person actions, attachment, f
     const animations = ['idle', 'draw', 'shoot', 'reload', 'reloadEmpty', 'inspect'].map(
       (name) => new T.AnimationClip(id + '/' + name, 0.5, [])
     );
-    rig.ready.set(id, { source, animations, armSource: { scene: arms } });
+    fixtures.set(id, { source, animations, armSource: { scene: arms } });
   }
   const frame = (id, extra = {}) =>
     rig.update(0.016, { alive: true, weapon: id, skinId: id, ...extra }, false);

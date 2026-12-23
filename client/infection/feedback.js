@@ -1,81 +1,101 @@
+import { MatchAudio } from '../match-audio.js';
+import { GameAudio } from '../audio.js';
 import { preferences } from '../persistence.js';
 
-export function feedback() {
-  const samples = new Map(),
-    voices = new Set();
-  let ctx, bus;
+// The lobby already serves the original sound banks. Standalone QA uses its loopback fixture.
+export function feedback(primary) {
+  const audio = new GameAudio({
+    initialBanks: [primary, 'deagle', 'knife', 'bodyHit', 'kill', 'headHit', 'heExplosion'],
+  });
+  const music = new MatchAudio(audio);
+  let cue = '';
+  const steps = new Map();
+  let current = '',
+    preparing;
   function unlock() {
-    if (!window.AudioContext) return;
-    try {
-      if (!ctx) {
-        ctx = new AudioContext();
-        bus = ctx.createGain();
-        bus.connect(ctx.destination);
+    audio.setVolume(preferences.getItem('dust2.volume') ?? 0.6);
+    void audio.resume().catch(() => {});
+    if (!preparing) {
+      preparing = audio
+        .prepareSamples()
+        .then(() => {
+          for (const gun of new Set([primary, 'deagle', 'knife', current])) if (gun) audio.prepareWeapon(gun);
+        })
+        .catch(() => {
+          preparing = null;
+        });
+    }
+  }
+  function position(p, me, yaw) {
+    const x = p.x - me.x,
+      z = p.z - me.z,
+      distance = Math.hypot(x, p.y - me.y, z);
+    return { distance, pan: (x * Math.cos(yaw) - z * Math.sin(yaw)) / Math.max(1, distance) };
+  }
+  function update(state, me, yaw, teamOf, waiting, listener) {
+    if (!audio.ready) return;
+    if (!waiting) {
+      const nextCue = state.winner
+        ? state.winner === 'draw'
+          ? 'draw'
+          : (state.winner === 'survivors') === (teamOf(me) === 'CT')
+            ? 'roundWon'
+            : 'roundLost'
+        : state.phase === 'warmup'
+          ? 'roundStart'
+          : state.remaining <= 10
+            ? 'roundWarning'
+            : 'startAction';
+      if (nextCue !== cue) {
+        cue = nextCue;
+        if (cue === 'draw') music.stop();
+        else music.playPhase(cue);
       }
-      const volume = Number(preferences.getItem('dust2.volume') ?? 0.6);
-      bus.gain.value = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.6;
-      if (ctx.state !== 'running') ctx.resume().catch(() => {});
-    } catch {
-      /* Browser audio permission may be unavailable. */
     }
-  }
-  function voice(src, volume, seconds) {
-    if (voices.size >= 20) return;
-    const gain = ctx.createGain(),
-      now = ctx.currentTime;
-    gain.gain.value = volume;
-    if (seconds) gain.gain.exponentialRampToValueAtTime(0.0001, now + seconds);
-    src.connect(gain);
-    gain.connect(bus);
-    voices.add(src);
-    src.onended = () => {
-      voices.delete(src);
-      src.disconnect();
-      gain.disconnect();
-    };
-    src.start();
-    if (seconds) src.stop(now + seconds);
-  }
-  function tone(hz, duration = 0.12, vol = 0.05, type = 'triangle') {
-    if (!bus || ctx.state !== 'running') return;
-    const osc = ctx.createOscillator();
-    osc.type = type;
-    osc.frequency.value = hz;
-    osc.frequency.exponentialRampToValueAtTime(hz * 0.36, ctx.currentTime + duration);
-    voice(osc, vol, duration);
-  }
-  function preload(key) {
-    if (!key || !bus || samples.has(key)) return;
-    samples.set(key, null);
-    fetch('sound/' + key)
-      .then((r) => {
-        if (!r.ok) throw Error('audio unavailable');
-        return r.arrayBuffer();
-      })
-      .then((bytes) => ctx.decodeAudioData(bytes))
-      .then((buffer) => samples.set(key, buffer))
-      .catch(() => {});
-  }
-  function play(key, volume) {
-    if (!bus || ctx.state !== 'running') return;
-    const buffer = samples.get(key);
-    if (!buffer) {
-      preload(key);
-      tone(
-        key === 'blast' ? 80 : key === 'slash' ? 229 : 137,
-        key === 'blast' ? 0.45 : 0.09,
-        volume * 0.32,
-        'sawtooth'
-      );
-      return;
+    const next = listener.status === 'alive' ? listener.weapon || 'knife' : '';
+    if (current !== next) {
+      audio.cancelReload();
+      audio.cancelDraw();
+      if (next) {
+        audio.prepareWeapon(next);
+        audio.draw(next);
+      }
+      current = next;
     }
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    voice(source, volume);
+    for (const p of state.players) {
+      if (p.status !== 'alive') {
+        steps.delete(p.id);
+        continue;
+      }
+      const previous = steps.get(p.id);
+      const landed = previous && previous.life === p.life && !previous.ground && p.ground;
+      const walking = p.moving && p.ground && !p.quiet && !p.ladder;
+      if (landed || (walking && previous && previous.life === p.life && state.time >= previous.at)) {
+        const pos = position(p, listener, yaw);
+        if (pos.distance < 28)
+          audio.footstep({
+            ...pos,
+            isSelf: p.id === listener.id,
+            isEnemy: teamOf(p) !== teamOf(listener),
+            kind: landed ? 'landing' : 'footstep',
+          });
+      }
+      steps.set(p.id, {
+        life: p.life,
+        ground: p.ground,
+        at:
+          !walking || landed || !previous || state.time >= previous.at
+            ? state.time + (walking ? 0.34 : 0.1)
+            : previous.at,
+      });
+    }
   }
   function reset() {
-    for (const source of voices) source.stop();
-    voices.clear();
+    steps.clear();
+    cue = '';
+    music.stop();
+    current = '';
+    audio.stopAll({ keepSession: true });
   }
-  return { unlock, play, preload, tone, reset };
+  return { audio, music, unlock, update, position, reset, tone: (...args) => audio.beep(...args) };
 }

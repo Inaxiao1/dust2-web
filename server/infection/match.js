@@ -296,6 +296,7 @@ export class InfectionMatch {
           ladder: !!b.ladderId,
           ground: b.grounded,
           moving: Math.hypot(b.vx, b.vz) > 0.35,
+          quiet: !!a.input.walk || b.height<1.6,
           weapon: a.kit?.slots[a.kit.slot].id ?? null,
         };
       }),

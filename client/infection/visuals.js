@@ -1,6 +1,7 @@
+import { MeshBVH } from 'three-mesh-bvh';
 import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
-import { TrainingWeapons } from './guns.js';
+import { InfectionWeapons } from './guns.js';
 import { Effects } from '../shot-effects.js';
 import { createWeaponLighting } from '../weapon-lighting.js';
 import { getWeapon } from '../../shared/weapons.js';
@@ -72,7 +73,7 @@ export async function arena(scene, renderer, map, touch) {
     }
     return;
   }
-  const world = (await new GLTFLoader().loadAsync('arena.glb')).scene;
+  const world = (await new GLTFLoader().loadAsync(new URL('arena.glb', location.href).href)).scene;
   const ao = map.ao ? atob(map.ao) : '';
   const groups = new Map();
   let offset = 0;
@@ -140,6 +141,41 @@ export async function arena(scene, renderer, map, touch) {
   scene.traverse((o) => {
     if (o.isMesh && !map.exclude.includes(o.name)) o.receiveShadow = o.castShadow = true;
   });
+}
+
+// Capture the static map before adding characters. Indirect indexing keeps
+// the baked geometry and material groups intact. Desktop never builds the trees.
+export function mapSight(scene, exclude = []) {
+  scene.updateMatrixWorld(true);
+  const meshes = [];
+  scene.traverse((o) => {
+    if (o.isMesh && o.visible && !exclude.includes(o.name) && o.geometry?.attributes.position)
+      meshes.push({
+        geometry: o.geometry,
+        inverse: o.matrixWorld.clone().invert(),
+        matrix: o.matrixWorld.clone(),
+      });
+  });
+  const trees = new Map(),
+    worldRay = new T.Ray(),
+    local = new T.Ray();
+  return (origin, direction, limit) => {
+    worldRay.origin.copy(origin);
+    worldRay.direction.copy(direction);
+    for (const { geometry, inverse, matrix } of meshes) {
+      local.copy(worldRay).applyMatrix4(inverse);
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      if (!local.intersectsBox(geometry.boundingBox)) continue;
+      if (!trees.has(geometry))
+        trees.set(geometry, new MeshBVH(geometry, { indirect: true, targetLeafSize: 16 }));
+      const hit = trees.get(geometry).raycastFirst(local, T.DoubleSide);
+      if (hit) {
+        const distance = hit.point.applyMatrix4(matrix).distanceTo(worldRay.origin);
+        if (distance < limit - 0.03) return distance;
+      }
+    }
+    return null;
+  };
 }
 
 // Merge rigid parts once, share one geometry per silhouette, never clone textures per player.
@@ -302,7 +338,7 @@ export async function prepareAssets(models) {
         id,
         (async () => {
           try {
-            const response = await fetch(url.replace(/^\//, ''));
+            const response = await fetch(new URL(url.replace(/^\//, ''), location.href));
             if (!response.ok) throw Error('HTTP ' + response.status);
             sources[id] = await parseInfectionModel(role, view, await response.arrayBuffer());
           } catch (error) {
@@ -404,7 +440,7 @@ export function actors(scene, camera, catalog, sources) {
   const viewScene = new T.Scene(),
     viewCam = new T.PerspectiveCamera(57, 1, 0.01, 8);
   viewScene.add(viewCam);
-  const guns = new TrainingWeapons(viewCam, blade);
+  const guns = new InfectionWeapons(viewCam, blade);
   let hand,
     weapon = '',
     src,
@@ -416,6 +452,7 @@ export function actors(scene, camera, catalog, sources) {
     if (spec.base === 'guardian') id = 'dual';
     const loaded = sources[spec.model + 'first'];
     const key = spec.base + '-' + spec.model + '-' + id + '-' + guns.ready.has(id) + '-' + !!loaded;
+    if (!spec.claw && id && !guns.ready.has(id)) guns.preload(id);
     if (weapon === key) return;
     hand?.removeFromParent();
     weapon = key;
@@ -437,13 +474,11 @@ export function actors(scene, camera, catalog, sources) {
       }
     } else if (native) return;
     else if (id && !['knife', 'dual'].includes(id)) {
-      guns.preload(id);
       const gun = rifle(id);
       gun.position.set(0.176, -0.152, -0.295);
       gun.rotation.y = 0.09;
       hand.add(gun);
     } else {
-      if (id) guns.preload(id);
       for (const sign of spec.gun ? [1] : [-1, 1]) {
         const knife = blade();
         knife.position.set(0.3 * sign, -0.235, -0.59);
@@ -456,6 +491,7 @@ export function actors(scene, camera, catalog, sources) {
   }
   return {
     preload: (id) => guns.preload(id),
+    dispose: () => guns.dispose(),
     inspect: () => native && guns.inspect(),
     fire(id) {
       if (!native || guns.id !== id) return;

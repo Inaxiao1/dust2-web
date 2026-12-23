@@ -1,3 +1,4 @@
+import { readStoredResume, saveStoredResume, replaceRoomUrl } from '../room-history.js';
 import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
 import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
 import { consumeDirectoryJoin } from '../../scripts/maps/mode-ui/room-directory.js';
@@ -21,6 +22,10 @@ import { ShotPrediction, shotKick, decayKick } from '../shot-prediction.js';
 import { aimPitch, eyePosition, accuracyForShot } from '../../shared/aim.js';
 import { getWeapon } from '../../shared/weapons.js';
 import { cs2FovToVertical } from '../../shared/cs2-settings.js';
+import { FramePacer } from '../../shared/frame-pacer.js';
+import { frameLimit } from '../frame-settings.js';
+import { normalizeFlatScale, renderPixelRatio } from '../../shared/render-quality.js';
+import { MatchView } from '../match-view.js';
 import { ScopeOverlay } from '../scope-overlay.js';
 import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
@@ -28,7 +33,7 @@ import { Crosshair } from '../crosshair.js';
 import * as T from 'three';
 import { applyDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { arsenals, protocol, infectionRules, supplies } from '../../shared/infection.js';
-import { actors, arena, prepareAssets } from './visuals.js';
+import { actors, arena, prepareAssets, mapSight } from './visuals.js';
 import { controls } from './input.js';
 import '../ingame-mw.css';
 import './interface.css';
@@ -38,7 +43,9 @@ let touch = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints >
 const text = (id, value) => {
   if ($(id).textContent !== String(value)) $(id).textContent = value;
 };
-let radar,
+let sight,
+  aimPlayers = [],
+  radar,
   config,
   world,
   camera,
@@ -60,8 +67,7 @@ let seq = 0,
   lastFrame = 0,
   lastTime = 0,
   connected = false;
-const audio = feedback();
-const { tone, unlock } = audio;
+
 const crosshair = new Crosshair($('crosshair'), {
   settings: preferences.readJSON('dust2.cs-settings.v1').crosshair,
   getViewport: () => ({ width: innerWidth, height: innerHeight }),
@@ -74,15 +80,36 @@ room = requested?.code || (query.get('room') || '').toUpperCase();
 const triedRooms = new Set();
 const primary = query.get('primary') || preferences.readJSON('duskrain.map-graphics.v1').primary;
 const weapon = Object.hasOwn(arsenals, primary) && primary !== 'deagle' ? primary : 'ak47';
+const sound = feedback(weapon);
+const { tone, unlock, audio } = sound;
+const graceMs = infectionRules.grace * 1000;
+resume = readStoredResume(mapId, room);
+function rememberSeat() {
+  if (room && resume) saveStoredResume(mapId, room, resume, graceMs);
+}
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted) {
+    renderer?.setAnimationLoop(null);
+    models?.dispose();
+  }
+  if (playing) rememberSeat();
+  socket?.close();
+  sound.music.stop();
+  audio.stopAll();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && playing) rememberSeat();
+});
 let password =
   requested?.quickJoin || (!room && !query.has('locked'))
     ? ''
     : consumeStagedRoomPassword(mapId, room, !!room);
 function leave() {
+  if (resume) saveStoredResume(mapId, room, null, 0);
   clearStagedRoomPassword();
   playing = false;
   clearTimeout(timeout);
-  socket?.close();
+  socket?.close(1000, 'leave');
   renderer?.setAnimationLoop(null);
   location.replace(lobbyHref());
 }
@@ -183,10 +210,23 @@ function send() {
   if (kit.reload > state.time && w.reloadStyle !== 'shell') return;
   prediction.reserve(seq, performance.now(), w.id);
   models.fire(w.id);
-  audio.play(w.id, 0.52);
+  audio.shot(w.id);
   applyKick(w);
 }
+const observation = new MatchView();
+let spectator,
+  roster,
+  ping,
+  nextPing = 0;
 const input = controls({
+  audio,
+  music: sound.music,
+  onVideo: resize,
+  cycle(direction) {
+    if (!spectator || spectator.alive) return;
+    observation.cycle(spectator, roster, direction);
+  },
+  raycast: (...args) => (sight ? sight(...args) : 0),
   send,
   unlock,
   zoomed,
@@ -199,11 +239,31 @@ const input = controls({
 });
 setInterval(send, 1000 / 30);
 function resize() {
-  camera.aspect = innerWidth / innerHeight;
-  renderer.setPixelRatio(
-    Math.min(devicePixelRatio, touch ? 1.25 : 1.6, Math.sqrt(2350000 / (innerWidth * innerHeight)))
+  if (!renderer) return;
+  const { brightness, mobileClarity, flatRenderScale } = input.settings;
+  const w = innerWidth,
+    h = innerHeight;
+  if (!w || !h) return;
+  camera.aspect = w / h;
+  const base = renderPixelRatio({
+    width: w,
+    height: h,
+    dpr: devicePixelRatio,
+    mobile: touch,
+    quality: 'high',
+    clarity: mobileClarity,
+  });
+  const ratio = Math.min(
+    base * normalizeFlatScale(flatRenderScale),
+    touch ? 1.25 : 1.6,
+    Math.sqrt(2350000 / (w * h)),
+    renderer.capabilities.maxTextureSize / Math.max(w, h)
   );
-  renderer.setSize(innerWidth, innerHeight, false);
+  const canvas = renderer.domElement;
+  if (canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio))
+    renderer.setDrawingBufferSize(w, h, ratio);
+  canvas.style.filter = brightness === 100 ? 'none' : 'brightness(' + brightness + '%)';
+  text('cs-render-dimensions', canvas.width + ' × ' + canvas.height);
   camera.updateProjectionMatrix();
 }
 const items = { grenade: '手雷', ammo: '备用弹药', power: '强化弹药' };
@@ -220,17 +280,17 @@ const labels = {
   shield: '开启护盾',
   pickup: '获得补给',
 };
-function event(e) {
+function event(e, listener) {
   const localShot = e.kind === 'shot' && e.id === id && me.life === e.life && !waiting;
   const predicted = localShot && prediction.pending.some((p) => p.id === e.shotId && p.weapon === e.weapon);
   models.event(e, id, time(), predicted);
   if (predicted) return;
   if (localShot && e.weapon === me.weapon) applyKick(getWeapon(e.weapon));
-  if (waiting && e.kind !== 'blast') return;
+  if (waiting && !['blast', 'shot', 'swing', 'heavy'].includes(e.kind)) return;
   if (e.kind === 'hit') {
     if (e.by === id) {
       display.hit(e.head, e.damage);
-      tone(940, 0.055);
+      audio.hit({ headshot: e.head, weapon: me.weapon });
     }
     if (e.id === id) {
       display.damage();
@@ -240,13 +300,21 @@ function event(e) {
   if (e.kind === 'shot' || e.kind === 'swing' || e.kind === 'heavy') {
     const a = state.players.find((p) => p.id === e.id);
     if (a && me) {
-      const d = Math.hypot(a.x - me.x, a.z - me.z);
-      if (d < 20)
-        audio.play(e.kind === 'shot' ? e.weapon || a.weapon || 'ak47' : 'slash', 0.52 / (1 + 0.52 * d));
+      const { distance, pan } = sound.position(
+        a,
+        listener,
+        listener === me ? input.angles.yaw : listener.yaw
+      );
+      if (distance < 45)
+        audio.shot(e.kind === 'shot' ? e.weapon || a.weapon || 'ak47' : 'knife', distance, pan, {
+          remote: e.id !== listener.id,
+          heavy: e.kind === 'heavy',
+        });
     }
   }
-  if (e.kind === 'blast') audio.play('blast', 0.55);
-  if (e.kind === 'reload' && e.id === id) audio.play('reload', 0.35);
+  if (e.kind === 'blast') audio.play('heExplosion', { level: 0.55, channel: 'utility' });
+  if (e.kind === 'reload' && e.id === id)
+    audio.weaponReload(e.weapon || me.weapon, { empty: meData?.kit?.empty });
   if (e.kind === 'result')
     tone(
       state.winner === config.catalog[me.role].team ||
@@ -325,7 +393,7 @@ function hud(wins) {
   text('mode-label', '生化对抗');
   text('room-label', room);
   text('location', config.map.name);
-  text('network-status', '第 ' + state.round + ' 局');
+  text('network-status', ping == null ? '连接中' : ping + ' ms');
   text('round-time', Math.floor(state.remaining / 60) + ':' + String(state.remaining % 60).padStart(2, '0'));
   const phaseText =
     '第 ' +
@@ -341,7 +409,7 @@ function hud(wins) {
     ' : ' +
     wins.infected;
   text('phase', phaseText);
-  text('identity', waiting ? '观战席' : spec.name + '　Lv.' + me.level + '　' + me.score + ' 分');
+
   const viewer = {
     ...me,
     team: teamOf(me),
@@ -373,9 +441,25 @@ function hud(wins) {
     ...p,
     team: teamOf(p),
     alive: p.status === 'alive',
+    crouch: p.height < 1.6,
+    spawnProtectionRemaining: p.immune ? 1 : 0,
     name: '#' + p.id,
   }));
+  aimPlayers = players;
   const snapshot = { players, mode: 'infection', time: now * 1000, scores };
+  spectator = { ...viewer, waiting };
+  roster = snapshot;
+  observation.update(spectator, roster, performance.now());
+  const watching = viewer.alive ? null : players.find((p) => p.id === observation.targetId);
+  text(
+    'identity',
+    watching
+      ? '观战 #' + watching.id + '　' + config.catalog[watching.role].name
+      : waiting
+        ? '观战席'
+        : spec.name + '　Lv.' + me.level + '　' + me.score + ' 分'
+  );
+  const canCycle = !viewer.alive && observation.candidates(spectator, roster).length > 1;
   if (!$('scoreboard').hidden) {
     text('board-room', config.map.name + ' · ' + room + ' 号房');
     display.updateScoreboard(snapshot, viewer, null, {
@@ -399,7 +483,7 @@ function hud(wins) {
       ...radar,
       snapshot,
       viewer,
-      focus: { ...viewer, yaw: input.angles.yaw },
+      focus: watching || { ...viewer, yaw: input.angles.yaw },
       time: performance.now(),
       revealed: display.revealed,
       rotate: input.settings.radarRotate !== false,
@@ -448,7 +532,15 @@ function hud(wins) {
   if (meData?.pickup)
     display.interactFill.style.width =
       Math.max(0, Math.min(100, (1 - (meData.pickup - now) / supplies.hold) * 100)) + '%';
-  input.update({ kit, alive, warm, winner: state.winner, action: skill && !warm ? action : '', near });
+  input.update({
+    kit,
+    alive,
+    canCycle,
+    warm,
+    winner: state.winner,
+    action: skill && !warm ? action : '',
+    near,
+  });
 }
 function stop(msg) {
   playing = false;
@@ -459,7 +551,7 @@ function stop(msg) {
   socket = null;
   old?.close();
   models?.reset();
-  audio.reset();
+  sound.reset();
   state = null;
   me = null;
   life = '';
@@ -519,6 +611,10 @@ function connect() {
   ws.onmessage = (ev) => {
     if (ws !== socket) return;
     const msg = JSON.parse(ev.data);
+    if (msg.type === 'pong' && Number.isFinite(msg.time)) {
+      ping = Math.max(0, Math.round(performance.now() - msg.time));
+      return;
+    }
     if (msg.type === 'error') {
       if (
         !resume &&
@@ -543,12 +639,14 @@ function connect() {
       return;
     }
     if (msg.type === 'welcome') {
+      ping = null;
+      nextPing = 0;
       room = msg.room;
       password = '';
       clearStagedRoomPassword();
       const invite = new URL(location.pathname, location.href);
       invite.search = new URLSearchParams({ room, join: '1', matchMode: 'infection' });
-      history.replaceState(null, '', invite.href);
+      replaceRoomUrl(invite.href);
       $('invite-button').onclick = $('pause-invite').onclick = () => copyRoomInvite(invite, room, display);
       if (!$('loading-screen').hidden) {
         $('loading-screen').hidden = true;
@@ -558,6 +656,7 @@ function connect() {
       }
       id = msg.id;
       resume = msg.resumeToken;
+      rememberSeat();
       return;
     }
     if (msg.type !== 'frame') return;
@@ -566,13 +665,18 @@ function connect() {
     lastFrame = time();
     const prev = state;
     state = applyDeltaSnapshot(msg.state, prev);
+    if (lastFrame >= nextPing && ws.readyState === 1 && ws.bufferedAmount < 16384) {
+      nextPing = lastFrame + 2;
+      ws.send(JSON.stringify({ type: 'ping', time: performance.now() }));
+    }
     if (!state) {
       ws.close();
       return;
     }
     if (!prev || prev.round !== state.round) {
+      observation.reset();
       models.reset();
-      audio.reset();
+      sound.reset();
       display.reset();
     }
     if (
@@ -592,19 +696,22 @@ function connect() {
       input.angles.yaw = me.yaw;
       input.angles.pitch = me.pitch;
       life = key;
-      input.reset();
+      input.reset({ keepPointer: true });
       camera.position.set(me.x, me.y + me.height - 0.17, me.z);
     }
     prediction.expire(performance.now());
-    for (const e of state.events) event(e);
-    prediction.reconcile({ shotAck: meData?.seq });
     hud(msg.wins);
+    const listener = observedPlayer();
+    sound.update(state, me, listener === me ? input.angles.yaw : listener.yaw, teamOf, waiting, listener);
+    for (const e of state.events) event(e, listener);
+    prediction.reconcile({ shotAck: meData?.seq });
   };
   ws.onclose = (e) => {
     if (ws !== socket || !playing) return;
+    if (connected) rememberSeat();
     connected = false;
     prediction.reset();
-    input.reset();
+    input.reset({ keepPointer: true });
     if (e.code === 4000 || ++retries > 10) {
       stop(e.reason || '连接中断，请重新进入');
       return;
@@ -617,7 +724,12 @@ setInterval(() => {
   if (playing && !$('match-password-prompt') && socket?.readyState === 1 && time() - lastFrame > 5)
     socket.close();
 }, 1000);
+function observedPlayer() {
+  return observation.targetId == null ? me : aimPlayers.find((p) => p.id === observation.targetId) || me;
+}
+const framePacer = new FramePacer();
 function frame() {
+  if (!framePacer.due(performance.now(), frameLimit)) return;
   const t = time(),
     dt = Math.min(0.1, t - lastTime);
   lastTime = t;
@@ -632,16 +744,17 @@ function frame() {
     return;
   }
   const observer = waiting || me.status !== 'alive';
-  const target = observer
-    ? state.players.find(
-        (p) =>
-          p.status === 'alive' && (waiting || config.catalog[p.role].team === config.catalog[me.role].team)
-      ) || me
-    : me;
+  const target = observedPlayer();
   const eye = eyePosition({ ...target, crouch: target.height < 1.6 });
   const dest = new T.Vector3(eye.x, eye.y, eye.z);
   recoil = decayKick(recoil, dt);
-  input.motion(dt, !observer && connected);
+  input.motion(dt, !observer && connected, {
+    players: aimPlayers,
+    self: { alive: !observer, id, team: teamOf(me) },
+    origin: eye,
+    snapshotAge: Math.max(0, (t - lastFrame) * 1000),
+    recoil,
+  });
   if (dest.distanceToSquared(camera.position) > 5) camera.position.copy(dest);
   else camera.position.lerp(dest, 1 - Math.exp(-dt * 23));
   camera.rotation.set(
@@ -650,9 +763,9 @@ function frame() {
     0,
     'YXZ'
   );
-  const aim = !observer && input.packet().alt && zoomed();
+  const zoomLevel = observer ? 0 : input.scopeLevel();
+  const aim = zoomLevel > 0;
   const gun = getWeapon(target.weapon);
-  const zoomLevel = aim ? 1 : 0;
   const fov = cs2FovToVertical(gun.zoomFovs?.[zoomLevel] || 90);
   const targetFov =
     !aim && camera.aspect < 1
@@ -695,7 +808,7 @@ function frame() {
 async function boot() {
   if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');
   if ((query.has('join') || query.has('room')) && !/^[A-Z0-9]{4,12}$/.test(room)) return stop('房间码无效');
-  config = await (await fetch('config')).json();
+  config = await (await fetch(new URL('config', location.href))).json();
   $('loading-screen').querySelector('.loading-location').textContent = config.map.name;
   $('loading-screen').querySelector('h1').textContent = config.map.key.toUpperCase();
   radar = radarLayer(config.map.radar);
@@ -711,15 +824,15 @@ async function boot() {
     arena(world, renderer, config.map, touch),
     prepareAssets(config.models),
   ]);
+  sight = mapSight(world, config.map.exclude);
   models = actors(world, camera, config.catalog, sources);
-  models.preload(weapon);
+  const primaryReady = models.preload(weapon);
   renderer.setAnimationLoop(frame);
   playing = true;
   models.preload('deagle');
-  audio.preload('deagle');
   models.preload('knife');
   crosshair.refreshLayout();
-  for (const key of [weapon, 'slash', 'reload', 'blast']) audio.preload(key);
+  if (!resume && !room) await primaryReady;
   loading(2, '正在加入房间');
   connect();
 }

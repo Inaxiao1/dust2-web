@@ -82,7 +82,14 @@ async function createHost({
   );
   const shared = shell.match(/(<div id="loading-screen"[\s\S]+?)<!-- match-ui:end -->/);
   if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
-  files.set('/', ['text/html; charset=utf-8', entry.replace('<!-- match-ui -->', () => shared[1])]);
+  const prefix = process.env.DUSTII_PRIVATE_MAP_ID;
+  const html = prefix
+    ? entry
+        .replace('<head>', '<head><base href="/perf/">')
+        .replace('href="play.css"', 'href="play/' + prefix + '/play.css"')
+        .replace('src="play.js"', 'src="play/' + prefix + '/play.js"')
+    : entry;
+  files.set('/', ['text/html; charset=utf-8', html.replace('<!-- match-ui -->', () => shared[1])]);
   if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
   const models = {};
   for (const role of new Set(
@@ -129,23 +136,7 @@ async function createHost({
   const gear = new Map([
     ['squad', 'characters-cs2/ct-sas.glb'],
     ['stances', 'characters-cs2/animations.glb'],
-    ['arms', 'characters-cs2/arms/ct-sas.glb'],
-    ['knife', 'weapons/cs2-skins/knives/default_ct.glb'],
-    ['knife-motion', 'weapons/cs2-skins/knives/default_ct-animations.glb'],
   ]);
-  for (const id of ['m249', 'p90', 'negev']) gear.set(id + '-motion', 'viewmodel/optional/' + id + '.glb');
-  for (const name of [
-    'ak47-vulcan',
-    'm4a4-howl',
-    'awp-dragon-lore',
-    'deagle-printstream',
-    'nova-hyper-beast',
-    'm249-nebula-crusader',
-    'negev-power-loader',
-    'p90-asiimov',
-    'bizon-judgement-of-anubis',
-  ])
-    gear.set(name.split('-')[0], 'weapons/cs2-loadout/' + name + '.glb');
   // Only selected weapons download their motion. Optional weapons already
   // have separate files. Keep the fallback when external assets are absent.
   const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
@@ -156,26 +147,57 @@ async function createHost({
         weaponMotion(common, key),
       ]);
   }
-  const sounds = new Map(
-    Object.entries({
-      ak47: 'ak47_01',
-      m4a4: 'm4a1_01',
-      p90: 'p90_01',
-      bizon: 'bizon_01',
-      m249: 'm249_01',
-      negev: 'negev_01',
-      awp: 'awp_01',
-      nova: 'nova-1',
-      deagle: 'deagle_01',
-      slash: 'knife_swish_light_01',
-      hit: 'knife_hit_01',
-      blast: 'hegrenade_detonate_02',
-      reload: 'ak47_clipout_01',
-    })
-  );
   const sendAsset = assetSender();
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
+    // Standalone simulation tests use the same public files as /perf/assets/.
+    if (!prefix && /^\/assets\/asset-manifest(?:-mobile)?\.json$/.test(path)) {
+      return sendAsset(
+        req,
+        res,
+        path,
+        'application/json',
+        () => readFile(resolve(base, 'public' + path)),
+        'no-cache'
+      );
+    }
+    if (!prefix && /^\/assets\/audio\/music\/(?:manifest\.json|optional\/[\w-]+\/[\w.-]+\.mp3)$/.test(path)) {
+      return sendAsset(
+        req,
+        res,
+        path,
+        path.endsWith('.json') ? 'application/json' : 'audio/mpeg',
+        () => readFile(resolve(base, 'public' + path)),
+        'private, max-age=900'
+      );
+    }
+    if (!prefix && path === '/download-config.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(
+        JSON.stringify({
+          schemaVersion: 1,
+          assetBaseURL: null,
+          mapBaseURL: null,
+          fallbackToGameServer: false,
+        })
+      );
+    }
+    if (
+      !prefix &&
+      /^\/assets\/(?:gloves|weapons|characters-cs2\/arms|viewmodel)\/(?:[\w-]+\/)*[\w.-]+\.(?:glb|webp|png|jpg)$/.test(
+        path
+      )
+    ) {
+      const ext = path.split('.').pop();
+      return sendAsset(
+        req,
+        res,
+        path,
+        ext === 'glb' ? 'model/gltf-binary' : 'image/' + ext,
+        () => readFile(resolve(base, 'public' + path)),
+        'private, max-age=900'
+      );
+    }
     if (/^\/assets\/ui-cs2\/[a-zA-Z0-9_-]+\.svg$/.test(path)) {
       return sendAsset(
         req,
@@ -186,16 +208,26 @@ async function createHost({
         'private, max-age=900'
       );
     }
-    if (path.startsWith('/sound/') && sounds.has(path.slice(7))) {
-      try {
-        const content = await readFile(
-          resolve(base, 'public/assets/audio/cs2', sounds.get(path.slice(7)) + '.mp3')
-        );
-        res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=900' });
-        return res.end(content);
-      } catch {
-        return res.writeHead(404).end();
-      }
+    if (
+      /^\/assets\/audio\/(?:cs2\/(?:manifest\.json|[\w.-]+\.(?:mp3|wav|ogg))|footstep_concrete_00[0-4]\.ogg)$/.test(
+        path
+      )
+    ) {
+      const mime = path.endsWith('.json')
+        ? 'application/json'
+        : path.endsWith('.ogg')
+          ? 'audio/ogg'
+          : path.endsWith('.wav')
+            ? 'audio/wav'
+            : 'audio/mpeg';
+      return sendAsset(
+        req,
+        res,
+        path,
+        mime,
+        () => readFile(resolve(base, 'public' + path)),
+        'private, max-age=900'
+      );
     }
     if (path.startsWith('/gear/') && gear.has(path.slice(6))) {
       return sendAsset(
@@ -258,9 +290,12 @@ async function createHost({
     socket.alive = true;
     socket.on('pong', () => (socket.alive = true));
     socket.on('error', () => socket.terminate());
-    socket.on('close', () => {
+    socket.on('close', (code, reason) => {
       clearTimeout(timeout);
-      if (peer) room.disconnect(peer, socket);
+      if (!peer) return;
+      const left = code === 1000 && reason.toString() === 'leave';
+      room.disconnect(peer, socket, left);
+      if (left && !room.peers.size && rooms.get(room.key) === room) rooms.delete(room.key);
     });
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(4000, '仅接受 JSON');
@@ -310,6 +345,8 @@ async function createHost({
           peer = room.connect(socket, msg);
           rooms.set(room.key, room);
           clearTimeout(timeout);
+        } else if (msg?.type === 'ping' && Number.isFinite(msg.time)) {
+          socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
         } else if (msg?.type === 'input' && !peer.waiting) room.match.input(peer.id, msg);
       } catch (e) {
         socket.close(

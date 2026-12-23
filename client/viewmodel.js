@@ -33,9 +33,10 @@ export async function loadViewModels(library) {
 const BASE_VIEWMODEL_FOV = cs2FovToVertical(68);
 
 export class ViewWeapon extends WeaponView {
-  constructor(camera) {
+  constructor(camera, {animationsFor=null}={}) {
     super(camera, BASE_VIEWMODEL_FOV);
-    if (!animationSource) throw new Error('The original CS2 viewmodel assets have not loaded.');
+    this.animationsFor=animationsFor;
+    if (!animationSource && !animationsFor) throw new Error('The original CS2 viewmodel assets have not loaded.');
     this.defaultAgents=DEFAULT_AGENT_IDS;
     this.gloveId=DEFAULT_GLOVE_ID;
   }
@@ -46,7 +47,7 @@ export class ViewWeapon extends WeaponView {
     const armSource=loadedAgentArms(agentId);
     if(!armSource)throw new Error(`Missing original first-person agent arms: ${agentId}`);
     const skin=getSkin(skinId),family=skin?.animationFamily||id;
-    const animations=(skin?.animation||family!==id?source:animationSource).animations;
+    const animations=skin?.animation||family!==id ? source.animations : (this.animationsFor?.(id) ?? animationSource?.animations);
     const item=this.buildItem({id,skinId,agentId,gloveId,source,armSource,family,animations,applyGlove:applyGloveToArms});
     retainSkin(skinId);retainAgentArms(agentId);
     item.release=()=>{releaseSkin(skinId);releaseAgentArms(agentId);};

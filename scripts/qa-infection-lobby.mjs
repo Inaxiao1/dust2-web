@@ -104,6 +104,20 @@ try {
   await shot(pc, 'pc');
   const room = new URL(pc.url()).searchParams.get('room');
   assert.match(room, /^[A-F0-9]{6}$/);
+  await pc.waitForFunction(() =>
+    performance.getEntriesByType('resource').some((x) => x.name.includes('p90-vanilla.glb'))
+  );
+  await pc.waitForFunction(() => document.querySelector('#network-status').textContent.endsWith(' ms'));
+  const seat = () => pc.evaluate(() => JSON.parse(sessionStorage.getItem('cs.resume.v1'))?.resumeToken);
+  const before = await seat();
+  assert.ok(before);
+  await pc.reload();
+  await pc.waitForSelector('#resume-button', { timeout: 22000 });
+  assert.equal(new URL(pc.url()).searchParams.get('room'), room);
+  assert.ok((await seat()) === before, 'Refresh must resume the same seat in a locked room');
+  await pc.click('#resume-button');
+  await pc.waitForFunction(() => document.querySelector('#hud').innerText.toLowerCase().includes('p90'));
+  console.log('P90, RTT and locked refresh ok');
   await pc.keyboard.press('Escape');
   m = await load(true);
   await m.click('[data-quick-mode=infection]');
@@ -147,6 +161,10 @@ try {
   await m.tap('#touch-controls [data-action=menu]');
   await m.tap('#leave-button');
   await m.waitForURL(url);
+  assert.ok(
+    await m.evaluate(() => sessionStorage.getItem('cs.resume.v1') === null),
+    'Leave clears the saved seat'
+  );
   await pc.close();
   await m.click('#quickJoinBtn');
   await m.waitForSelector('#resume-button');
@@ -168,6 +186,32 @@ try {
   await other.waitForSelector('#loading-error:not([hidden])');
   assert.match(await other.locator('#loading-error-text').innerText(), /房间已经关闭/);
   await other.close();
+  await m.close();
+  pc = await load(false);
+  await pc.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = () =>
+      Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+  });
+  const yaw = [];
+  pc.on('websocket', (ws) =>
+    ws.on('framesent', ({ payload }) => {
+      const packet = JSON.parse(payload);
+      if (packet.type === 'input') yaw.push(packet.yaw);
+    })
+  );
+  await pc.goto(url + 'play/de_pyramid/?matchMode=infection&autostart=1&primary=awp');
+  await pc.click('#resume-button');
+  await pc.waitForSelector('#identity:not(:empty)');
+  await pc.waitForTimeout(500);
+  await pc.mouse.move(680, 350);
+  await pc.mouse.move(920, 350, { steps: 8 });
+  await pc.waitForTimeout(300);
+  assert.ok(new Set(yaw).size > 1, 'Look input must still turn without pointer lock');
+  for (const visible of [true, true, false]) {
+    await pc.mouse.click(810, 330, { button: 'right' });
+    await pc.waitForSelector('#scope', { state: visible ? 'visible' : 'hidden', timeout: 2500 });
+  }
+  console.log('fallback mouse and AWP zoom ok');
   assert.deepEqual(bad, []);
 } catch (e) {
   for (const p of [pc, m])

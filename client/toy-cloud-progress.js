@@ -79,6 +79,24 @@ function localProgKey(uid) {
   return LOCAL_PROG_PREFIX + clean;
 }
 
+// Local gameplay previews must not run cloud hydration, level grants or writebacks.
+export function readLocalCareer(uid, storage=preferences) {
+  try {
+    const raw=storage.readJSON(localProgKey(uid),null);
+    if(raw)return normalizeProgress(raw,uid);
+  }catch{}
+  return createEmptyProgress(uid);
+}
+
+export function readLocalEquipment(uid=getStoredOperatorUid(), storage=preferences) {
+  const progress=readLocalCareer(uid,storage);
+  return {
+    skins:enforceUnlockedSkinLoadout(storage.readJSON(SKINS_STORAGE_KEY,{}),progress),
+    agents:enforceUnlockedAgentLoadout(storage.readJSON(AGENTS_STORAGE_KEY,{}),progress),
+    glove:enforceUnlockedGlove(storage.readJSON(GLOVE_STORAGE_KEY,{})?.equipped,progress)
+  };
+}
+
 export class ToyProgressStore extends EventTarget {
   constructor({
     identity = null,
@@ -184,11 +202,7 @@ export class ToyProgressStore extends EventTarget {
   }
 
   _readLocalProgress(uid) {
-    try {
-      const raw = this.storage.readJSON(localProgKey(uid), null);
-      if (raw) return normalizeProgress(raw, uid);
-    } catch {}
-    return createEmptyProgress(uid);
+    return readLocalCareer(uid,this.storage);
   }
 
   _writeLocalProgress() {

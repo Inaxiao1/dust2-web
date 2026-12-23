@@ -1,56 +1,117 @@
 import * as T from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { WeaponView } from '../weapon-view.js';
+import { gameGLTFLoader } from '../gltf-loader.js';
+import { ViewWeapon } from '../viewmodel.js';
+import { loadSkin, loadedSkin, retainSkin, releaseSkin } from '../skin-assets.js';
+import { loadGlove, applyGloveToArms } from '../glove-assets.js';
+import { loadAgentArms, loadedAgentArms, retainAgentArms, releaseAgentArms } from '../agent-arms.js';
+import { STARTER_SKINS, STARTER_AGENTS, STARTER_GLOVE_ID } from '../../shared/progression.js';
+import { getSkin } from '../../shared/skins.js';
+import { readLocalEquipment } from '../toy-cloud-progress.js';
 
-// The training host serves a per-weapon subset of the main animation library.
-// Only asset resolution and the guardian's second blade are mode-specific.
-export class TrainingWeapons extends WeaponView {
+// First-person human weapons use the team's rig, assets, LRU and glove binding.
+// The guardian needs a distinct cache entry with two blades and a mirrored grip.
+export class InfectionWeapons extends ViewWeapon {
   constructor(camera, blade) {
-    super(camera);
+    const motion = new Map();
+    super(camera, { animationsFor: (id) => motion.get(id) });
+    this.motion = motion;
     this.blade = blade;
-    this.loader = new GLTFLoader();
-    this.files = new Map();
+    this.equipment = readLocalEquipment();
     this.ready = new Map();
-    this.loading = new Set();
+    this.loading = new Map();
+    this.retryAt = new Map();
+    this.loader = gameGLTFLoader();
   }
-  load(key) {
-    if (!this.files.has(key))
-      this.files.set(
-        key,
-        this.loader
-          .loadAsync('gear/' + key + (key.endsWith('-motion') ? '?v=2' : ''))
-          .then(({ scene, animations }) => ({ scene, animations }))
-          .catch((e) => {
-            this.files.delete(key);
-            throw e;
-          })
-      );
-    return this.files.get(key);
+  async loadAppearance() {
+    const { agents, glove } = this.equipment;
+    const [agentId, gloveId] = await Promise.all([
+      loadAgentArms(agents.CT, { timeoutMs: 8000 })
+        .then(() => agents.CT)
+        .catch(async () => {
+          await loadAgentArms(STARTER_AGENTS.CT);
+          return STARTER_AGENTS.CT;
+        }),
+      loadGlove(glove, { timeoutMs: 8000 })
+        .then(() => glove)
+        .catch(() => STARTER_GLOVE_ID),
+    ]);
+    return { agentId, gloveId };
   }
   preload(id) {
-    if (!id || this.ready.has(id) || this.loading.has(id)) return;
-    this.loading.add(id);
-    const model = id === 'dual' ? 'knife' : id;
-    return Promise.all([this.load('arms'), this.load(model), this.load(id + '-motion')])
-      .then(([armSource, source, { animations }]) => {
-        const family = id === 'knife' ? 'default_ct' : model;
-        if (!animations.some((c) => c.name === family + '/idle')) throw Error('Missing idle clip');
-        this.ready.set(id, { source, armSource, animations, family });
+    if (!id) return;
+    const loaded = this.ready.get(id);
+    if (loaded && loadedSkin(loaded.skinId)) return;
+    if (performance.now() < this.retryAt.get(id)) return;
+    if (this.loading.has(id)) return this.loading.get(id);
+    this.appearance ??= this.loadAppearance().catch((e) => {
+      this.appearance = null;
+      throw e;
+    });
+    const job = this.loadItem(id)
+      .then(() => this.retryAt.delete(id))
+      .catch((e) => {
+        this.retryAt.set(id, performance.now() + 10000);
+        console.warn('使用备用武器外观', id, e.message);
       })
-      .catch((e) => console.warn('使用备用武器外观', id, e.message))
       .finally(() => this.loading.delete(id));
+    this.loading.set(id, job);
+    return job;
   }
-  set(id, skinId) {
-    if (!this.ready.has(skinId)) {
+  async loadItem(id) {
+    const dual = id === 'dual',
+      gun = dual ? 'knife' : id;
+    let skinId = dual ? STARTER_SKINS.knife : this.equipment.skins[gun];
+    const opts = { priority: true, timeoutMs: 9000 };
+    const model = loadSkin(skinId, opts).catch((e) => {
+      if (skinId === STARTER_SKINS[gun]) throw e;
+      skinId = STARTER_SKINS[gun];
+      return loadSkin(skinId, opts);
+    });
+    const [source, appearance] = await Promise.all([model, this.appearance]);
+    const skin = getSkin(skinId);
+    const family = dual ? 'knife' : skin.animationFamily || gun;
+    let animations = source.animations;
+    if (dual || (!skin.animation && family === gun)) {
+      if (!this.motion.has(id)) {
+        const clip = await this.loader.loadAsync(new URL('gear/' + id + '-motion?v=2', location.href).href);
+        this.motion.set(id, clip.animations);
+      }
+      animations = this.motion.get(id);
+    }
+    if (!animations.some((c) => c.name === family + '/idle')) throw Error('Missing idle clip');
+    this.ready.set(id, { skinId, ...appearance });
+  }
+  set(id, key) {
+    const item = this.ready.get(key);
+    if (!item || !loadedSkin(item.skinId)) {
+      this.preload(key);
       this.waiting = true;
       this.rig.visible = false;
       return;
     }
-    this.equip(id, skinId, 'ct-sas', null);
+    if (key === 'dual') this.equip(id, 'dual', item.agentId, item.gloveId);
+    else super.set(id, item.skinId, item.agentId, item.gloveId);
   }
-  build(id, skinId) {
-    const item = this.buildItem({ id, skinId, ...this.ready.get(skinId) });
-    if (skinId !== 'dual') return item;
+  build(id, skinId, agentId, gloveId) {
+    if (skinId !== 'dual') return super.build(id, skinId, agentId, gloveId);
+    const stock = this.ready.get('dual').skinId;
+    const item = this.buildItem({
+      id,
+      skinId,
+      agentId,
+      gloveId,
+      armSource: loadedAgentArms(agentId),
+      source: loadedSkin(stock),
+      family: 'knife',
+      animations: this.motion.get('dual'),
+      applyGlove: applyGloveToArms,
+    });
+    retainSkin(stock);
+    retainAgentArms(agentId);
+    item.release = () => {
+      releaseSkin(stock);
+      releaseAgentArms(agentId);
+    };
     item.weapon.visible = false;
     const root = item.root;
     root.updateMatrixWorld(true);

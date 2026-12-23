@@ -74,9 +74,20 @@ export class Room {
     );
     return peer;
   }
-  disconnect(peer, socket) {
+  disconnect(peer, socket, left = false) {
     if (peer.socket !== socket) return;
     peer.socket = null;
+    // Intentional exits do not reserve a seat. A live round still admits
+    // replacements only as spectators. During warmup the bot can resume.
+    if (left) {
+      this.peers.delete(peer.secret);
+      if (!peer.waiting) {
+        const warm = this.match.state.phase === 'warmup';
+        this.match.link(peer.id, warm);
+        if (warm) this.match.actors.get(peer.id).bot = true;
+      }
+      return;
+    }
     if (peer.waiting) this.peers.delete(peer.secret);
     else {
       this.match.link(peer.id, false);

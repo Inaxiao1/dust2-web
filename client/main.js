@@ -1,6 +1,6 @@
 import { recommendSameMap, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
 import '../shared/compat-polyfill.js';
-import {replaceRoomUrl} from './room-history.js';
+import {readStoredResume,saveStoredResume,replaceRoomUrl} from './room-history.js';
 import {startingPistolForTeam} from '../shared/weapon-loadout.js';
 import {FramePacer} from '../shared/frame-pacer.js';
 import {MobileAim,mountMobileAimSettings} from './mobile-aim.js';
@@ -19,7 +19,7 @@ import {normalizeVideo,viewportSize} from '../shared/video-settings.js';
 import {TouchControls,mountTouchSettings} from './touch-controls.js';
 import {shouldTryUnadjustedPointerLock,shouldTryPointerRawUpdate} from '../shared/touch-input.js';
 import {PointerLockLookFilter} from '../shared/pointer-lock-filter.js';
-import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery} from './desktop-mouse.js';
+import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,requestElementPointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
 import {mountLobby} from './lobby.js';
 import {preferences} from './persistence.js';
 import {MatchAudio,mountMusicSettings} from './match-audio.js';
@@ -36,7 +36,7 @@ import { createClientIntegrity } from './integrity.js';
 import { hexToKeyBytes } from '../shared/input-envelope.js';
 import { MatchView } from './match-view.js';
 import { RuntimeDiagnostics, disconnectMessage, matchTimings } from './runtime-diagnostics.js';
-import { CS2_BASE_FOV, DEFAULT_SENSITIVITY, cs2FovToVertical, mouseRadiansPerCount, DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMousePrefs, wrapAngleRad } from '../shared/cs2-settings.js';
+import { CS2_BASE_FOV, DEFAULT_SENSITIVITY, cs2FovToVertical, mouseRadiansPerCount, DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMousePrefs } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
 import {mountBotSettings} from './bot-settings.js';
 import {BOT_DIFFICULTIES,normalizeBotDifficulty,botDifficultyName} from '../shared/bot-difficulty.js';
@@ -100,7 +100,6 @@ import {expandGlassState} from '../shared/private-map-breakables.js';
 import './ingame-mw.css';
 const privateMap=globalThis.__DUST2_PRIVATE_MAP__||null;
 const TICKET_STORAGE_KEY='cs.join.ticket.v1';
-const RESUME_STORAGE_KEY='cs.resume.v1';
 let pendingRoomPassword='';
 let selectedWinTarget=null;
 function clearStagedRoomPassword(){
@@ -120,23 +119,6 @@ function consumeJoinTicket(expectedMapId){
     if(!['ws:','wss:'].includes(u.protocol))return null;
     return ticket;
   }catch{return null;}
-}
-function readStoredResume(mapId,roomCode){
-  if(!roomCode)return null;
-  try{
-    const raw=sessionStorage.getItem(RESUME_STORAGE_KEY);
-    if(!raw)return null;
-    const saved=JSON.parse(raw);
-    if(!saved||saved.room!==roomCode||(saved.mapId||'de_dust2')!==(mapId||'de_dust2'))return null;
-    if(Date.now()>(saved.expiresAt||0)){sessionStorage.removeItem(RESUME_STORAGE_KEY);return null;}
-    return saved.resumeToken||null;
-  }catch{return null;}
-}
-function saveStoredResume(mapId,roomCode,resumeToken,graceMs){
-  try{
-    if(!resumeToken||!roomCode){sessionStorage.removeItem(RESUME_STORAGE_KEY);return;}
-    sessionStorage.setItem(RESUME_STORAGE_KEY,JSON.stringify({mapId:mapId||'de_dust2',room:roomCode,resumeToken,expiresAt:Date.now()+(graceMs||30000)}));
-  }catch{}
 }
 let stagedJoinTicket=consumeJoinTicket(privateMap?.mapId||'de_dust2');
 let activeResumeToken=null,activeReconnectGraceMs=30000,intentionalLeave=false,reconnectTimer=null,reconnectAttempts=0,lastFullSnapshot=null;
@@ -313,23 +295,6 @@ let cachedViewportW=Math.max(320,innerWidth||1280),cachedViewportH=Math.max(240,
 const pointerFilterOpts={viewportWidth:cachedViewportW,viewportHeight:cachedViewportH,degPerCount:0.044};
 const pointerFilterOut={dx:0,dy:0,dropped:false,reason:null};
 const pointerLockFilter=new PointerLockLookFilter();
-function getPointerLockElement(){
-  return document.pointerLockElement||document.webkitPointerLockElement||document.mozPointerLockElement||null;
-}
-function supportsElementPointerLock(el){
-  return Boolean(el&&(typeof el.requestPointerLock==='function'||typeof el.webkitRequestPointerLock==='function'||typeof el.mozRequestPointerLock==='function'));
-}
-function requestElementPointerLock(el,options){
-  if(typeof el?.requestPointerLock==='function'){
-    return options?el.requestPointerLock(options):el.requestPointerLock();
-  }
-  if(typeof el?.webkitRequestPointerLock==='function')return el.webkitRequestPointerLock();
-  if(typeof el?.mozRequestPointerLock==='function')return el.mozRequestPointerLock();
-  throw new Error('PointerLockUnsupported');
-}
-function exitDocumentPointerLock(){
-  (document.exitPointerLock||document.webkitExitPointerLock||document.mozExitPointerLock)?.call(document);
-}
 function cancelMouseResume(){
   pendingLock=null;
   mouseRecovery.button.hidden=true;
@@ -741,7 +706,7 @@ function controlAction(action,{pressed,event,source}){
   if(action==='interact'){sendInput(currentInput());return;}
   if(action==='scoreboard'){$('scoreboard').hidden=!pressed;return;}
   if(action==='altFire'&&slot===self?.slot&&getWeapon(self?.weapon).zoomFovs?.length>1&&!getWeapon(self?.weapon).burstSize){
-    const isHoldSource=holdToZoom&&source!=='drag-tap'&&!String(source||'').startsWith('Virtual:');
+    const isHoldSource=holdScope(holdToZoom,source);
     if(isHoldSource){
       if(pressed){
         if(controlsEnabled()&&self.reloadRemaining<=0&&fireTimer<=0){
@@ -779,7 +744,7 @@ function controlAction(action,{pressed,event,source}){
     if(sendInput({...input,toggleBurst:true}))pendingBurstMode={enabled,seq:input.seq};
     return;
   }
-  if(action==='altFire'&&getWeapon(self?.weapon).zoomFovs?.length>1&&controlsEnabled()&&self.reloadRemaining<=0&&fireTimer<=0){zoomLevel=(zoomLevel+1)%getWeapon(self.weapon).zoomFovs.length;scoped=zoomLevel>0;resumeZoom=0;sendInput(currentInput());return;}
+  if(action==='altFire'&&getWeapon(self?.weapon).zoomFovs?.length>1&&controlsEnabled()&&self.reloadRemaining<=0&&fireTimer<=0){zoomLevel=cycleScope(getWeapon(self.weapon),zoomLevel);scoped=zoomLevel>0;resumeZoom=0;sendInput(currentInput());return;}
   if(action==='primary')selectSlot(1);
   if(action==='secondary')selectSlot(2);
   if(action==='knife')selectSlot(3);
@@ -2108,12 +2073,12 @@ const pointerGuard=new MutationObserver(()=>{
   syncTouchSurface();
 });
 pointerMenus.forEach(menu=>pointerGuard.observe(menu,{attributes:true,attributeFilter:['hidden']}));
+const mouseAngles={yaw:0,pitch:0};
 function applyMouseLookDelta(dx,dy,scale=1){
-  if(!self?.alive||!Number.isFinite(dx)||!Number.isFinite(dy))return;
-  const fov=zoomFov();
-  lookYaw=wrapAngleRad(lookYaw-dx*scale*mouseRadiansPerCount(sensitivity,'yaw',fov,zoomSensitivity));
-  const pitchDelta=dy*scale*mouseRadiansPerCount(sensitivity,'pitch',fov,zoomSensitivity)*pitchScale;
-  lookPitch=THREE.MathUtils.clamp(lookPitch+(invertY?pitchDelta:-pitchDelta),-1.48,1.48);
+  if(!self?.alive)return;
+  mouseAngles.yaw=lookYaw; mouseAngles.pitch=lookPitch;
+  moveLook(mouseAngles,dx,dy,scale,zoomFov(),sensitivity,zoomSensitivity,pitchScale,invertY);
+  lookYaw=mouseAngles.yaw; lookPitch=mouseAngles.pitch;
 }
 function handleLockedMouseDelta(dx,dy,now){
   if(!wasPointerLocked||releasingPointer)return;

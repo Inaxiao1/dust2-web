@@ -127,7 +127,7 @@ try {
     pages.map((p) => p.waitForFunction(() => document.querySelector('#phase').textContent.includes('士气')))
   );
   await pc.bringToFront();
-  if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#aim');
+  if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#mouse-recovery');
   await pc.keyboard.down('Tab');
   await pc.waitForSelector('#scoreboard:not([hidden]) #score-body tr.own');
   assert.equal(await pc.locator('#score-body tr:not(.board-team)').count(), 16);
@@ -143,6 +143,23 @@ try {
   await mb.tap('#touch-controls [data-action=menu]');
   await mb.tap('#game-settings');
   await mb.waitForSelector('#settings-menu [data-panel=touch]:visible');
+  await mb.tap('#settings-menu [data-tab=video]');
+  await mb.waitForSelector('#settings-menu [data-panel=video]:visible');
+  await mb.selectOption('#frame-limit', '30', { force: true });
+  await mb.selectOption('#cs-radar-direction', 'north', { force: true });
+  await mb.selectOption('#cs-flat-render-scale', '0.75', { force: true });
+  await mb.locator('#cs-brightness').fill('108');
+  assert.equal(await mb.evaluate(() => localStorage.getItem('dust2.frame-limit.v1')), '30');
+  assert.equal(
+    await mb.evaluate(() => JSON.parse(localStorage.getItem('dust2.cs-settings.v1')).radarRotate),
+    false
+  );
+  assert.equal(await mb.evaluate(() => document.querySelector('#world').style.filter), 'brightness(108%)');
+  await mb.tap('#settings-menu [data-tab=audio]');
+  await mb.waitForSelector('#music-kit');
+  await mb.locator('#master-volume').fill('0.35');
+  assert.equal(await mb.inputValue('#volume'), '0.35');
+  await mb.tap('#settings-menu [data-tab=touch]');
   await mb.tap('.touch-layout-open-btn');
   await mb.tap('#touch-layout-editor [data-cancel]');
   await mb.tap('#settings-menu [data-tab=crosshair]');
@@ -265,6 +282,27 @@ try {
     await mb.evaluate(() => JSON.parse(localStorage.getItem('dust2.touch-layout.v1')).buttons.inspect.hidden),
     true
   );
+  // Stage elimination. The native touch buttons should now switch between living allies.
+  const [victim, killer] = [...next.actors.values()].filter((actor) => actor.kit);
+  const action = (type, from, to) => ({
+    round: next.round,
+    type,
+    id: from.id,
+    life: from.state.life,
+    target: to.id,
+    targetLife: to.state.life,
+    heavy: true,
+  });
+  next.resolve(next.state.time, [action('claw', leader, victim)]);
+  next.resolve(next.state.time, Array(50).fill(action('blade', killer, leader)));
+  assert.equal(leader.state.status, 'out');
+  await mb.waitForFunction(() => document.querySelector('#identity').textContent.startsWith('观战 #'));
+  const watching = await mb.locator('#identity').textContent();
+  await mb.tap('.touch-fire');
+  await mb.waitForFunction((before) => document.querySelector('#identity').textContent !== before, watching);
+  await mb.tap('.touch-alt');
+  await mb.waitForFunction((before) => document.querySelector('#identity').textContent === before, watching);
+  console.log('touch spectator cycling ok');
   await mb.tap('#touch-controls [data-action=menu]');
   await mb.tap('#leave-button');
   await mb.waitForURL(src + '/perf/');
