@@ -80,14 +80,17 @@ export function mountPortalRoom(id, graphicsMode) {
   card.querySelector('label[for="map-style"]').hidden = true;
   card.querySelector('#home-match-title').textContent = '自建对局配置';
 
-  // Hide UGC nickname & room code text inputs; replace nickname field with non-editable Toy Operator Card.
-  const nicknameInput = card.querySelector('#nickname');
-  const nicknameWrap = nicknameInput?.parentElement;
-  if (nicknameInput && nicknameWrap) {
-    nicknameInput.hidden = true;
-    nicknameInput.readOnly = true;
-    const label = nicknameWrap.querySelector('label');
-    if (label) label.textContent = '当前干员身份（Toy SDK 自动同步）';
+  const nicknameWrap = card.querySelector('[data-operator-slot]');
+  if (nicknameWrap) {
+    const nicknameInput = nicknameWrap.querySelector('#nickname');
+    if (nicknameInput) {
+      nicknameInput.hidden = true;
+      nicknameInput.readOnly = true;
+    }
+    const label = nicknameWrap.querySelector('label') || document.createElement('span');
+    label.className = 'field-label';
+    label.textContent = '当前干员身份（Toy SDK 自动同步）';
+    if (!label.parentElement) nicknameWrap.append(label);
     const opBadge = document.createElement('div');
     opBadge.className = 'portal-operator-badge';
     opBadge.innerHTML = '<div class="portal-op-avatar" id="portalOpAvatar"><span>OP</span></div><div class="portal-op-info"><strong id="portalOpName">干员读取中…</strong><small id="portalOpId">干员档案</small></div><button type="button" id="portalToyAuth" class="portal-op-auth" hidden>授权 Toy</button>';
@@ -98,7 +101,7 @@ export function mountPortalRoom(id, graphicsMode) {
     globalThis[toyKey] = toy;
     const syncToy = () => {
       const s = toy.state;
-      nicknameInput.value = s.displayName;
+      if (nicknameInput) nicknameInput.value = s.displayName;
       const nameEl = opBadge.querySelector('#portalOpName');
       const idEl = opBadge.querySelector('#portalOpId');
       const avEl = opBadge.querySelector('#portalOpAvatar');

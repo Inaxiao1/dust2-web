@@ -594,14 +594,12 @@
   background: linear-gradient(90deg, var(--mw-slate), var(--mw-accent)) !important;
 }
 
-.skin-toolbar input,
 .skin-toolbar select {
   border-radius: 2px;
   background: var(--mw-inset) !important;
   border: 1px solid var(--mw-line) !important;
   color: var(--mw-ink) !important;
 }
-.skin-toolbar input:focus,
 .skin-toolbar select:focus {
   border-color: var(--mw-accent) !important;
   outline: none;

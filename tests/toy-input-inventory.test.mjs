@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {toyMatchShell} from '../scripts/toy-required.mjs';
 
 // Review source templates by default, or inspect a staged Toy without executing its scripts.
 // A declaration inside a loop counts once. Keep this separate from the SDK behaviour tests.
@@ -17,10 +18,8 @@ function codeFiles(dir) {
 }
 
 const textAndFileFields = [
-  'textarea:reportNoteInput', // submit via checkInputSafety
-  'search:reportSearchInput', 'search:搜索皮肤', // local filters
+  'textarea:reportNoteInput', 'search:reportSearchInput',
   'text:crosshair-code', 'textarea:布局代码', 'file:preferences-file', // import
-  'text:nickname', 'text:room-code', // portal identity / room routing
   'password:customRoomPassword', 'password:roomPasswordInput', 'password:请输入房间密码',
 ];
 
@@ -44,9 +43,12 @@ test('Toy source and packaged controls match the reviewed input inventory', t =>
     'private.html', ...['client', 'shared', 'scripts/maps/mode-ui'].flatMap(codeFiles),
   ];
   const fields = [], settings = {}, additional = [];
+  const scenes = new Set();
   let sdkCalls = 0;
   for (const file of files) {
-    const code = read(file);
+    const code = !packaged && file === 'private.html' ? toyMatchShell(read(file)) : read(file);
+    for (const [, name] of code.matchAll(/(?:\bscene\s*:|\bcheckToyText\()\s*["'\x60]([a-z_]+)["'\x60]/g)) scenes.add(name);
+    assert.doesNotMatch(code, /(?:toggleCustomPassword|toggleJoinPassword|data-pw-toggle)\b/, file);
     sdkCalls += [...code.matchAll(/\bcheckInputSafety\s*\(/g)].length;
     for (const [tag, element] of code.matchAll(/<(input|textarea)\b[^>]*>/gi)) {
       const type = element.toLowerCase() === 'textarea' ? 'textarea' : (attr(tag,'type') || 'text').toLowerCase();
@@ -55,9 +57,6 @@ test('Toy source and packaged controls match the reviewed input inventory', t =>
       } else {
         const name = attr(tag,'id') || attr(tag,'aria-label') || attr(tag,'placeholder') || file;
         fields.push(type + ':' + name);
-      }
-      if (packaged && attr(tag,'id') === 'nickname') {
-        assert.match(tag, /\sreadonly\b/i, 'Toy nickname must be read-only in the actual HTML');
       }
     }
     for (const pattern of otherEditors) {
@@ -70,5 +69,19 @@ test('Toy source and packaged controls match the reviewed input inventory', t =>
   assert.deepEqual(additional, [], 'Review new editor paths before release');
   assert.deepEqual(fields.sort(), [...textAndFileFields].sort(), 'Check text destinations and update the Toy inventory');
   assert.deepEqual(settings, {range:16, checkbox:12, number:6, color:1});
-  assert.equal(sdkCalls, 1, 'Review SDK call sites together with the controls they check');
+  assert.deepEqual([...scenes].sort(), ['crosshair_code','report_note','report_search','touch_layout']);
+  // The standalone lobby shell and Vite client use separate copies of the shared helper.
+  assert.equal(sdkCalls, packaged ? 2 : 1, 'Review SDK call sites together with the controls they check');
+});
+
+test('Toy drops standalone-only entry controls without disturbing the independent web page', () => {
+  const source = readFileSync(new URL('../private.html', import.meta.url), 'utf8');
+  const shell = toyMatchShell(source);
+  for (const id of ['nickname','room-code','join-button']) {
+    assert.ok(source.includes('id="' + id + '"'));
+    assert.ok(!shell.includes('id="' + id + '"'));
+  }
+  assert.match(shell, /id="start-button"/);
+  assert.match(shell, /data-operator-slot/);
+  assert.throws(() => toyMatchShell(source.replace('<!-- STANDALONE_ONLY -->', '')), /entry markup/);
 });

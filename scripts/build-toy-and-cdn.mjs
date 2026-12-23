@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { MAX_TOY_BYTES, starterIds, requiredToyAssets, checkToyPackage } from './toy-required.mjs';
+import { MAX_TOY_BYTES, starterIds, requiredToyAssets, checkToyPackage, toyMatchShell } from './toy-required.mjs';
 import { SKINS } from '../shared/skins.js';
 import { TOY_FOLLOW_SKIN_IDS, TOY_TRIPLE_SKIN_IDS } from '../shared/progression.js';
 import { AGENT_ASSETS } from '../shared/agent-assets.js';
@@ -499,6 +499,10 @@ const hashedRoomDirCss = hashUiLeaf('room-directory.css');
 const hashedScreenCss = hashUiLeaf('screen.css');
 const hashedOriginFailoverJs = hashUiLeaf('origin-failover.js');
 const hashedToyIdentityJs = hashUiLeaf('toy-identity.js');
+const toyInputSrc = fs.readFileSync(path.join(MODE_UI, 'toy-input-safety.js'), 'utf8')
+  .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs));
+const hashedToyInputJs = writeHashedToyBuffer('ui/toy-input-safety.js', Buffer.from(toyInputSrc, 'utf8'));
+hashedShellMap['ui/toy-input-safety.js'] = hashedToyInputJs;
 const toyContainerSrc = fs.readFileSync(path.join(MODE_UI, 'toy-container.js'), 'utf8')
   .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs));
 const hashedToyContainerJs = writeHashedToyBuffer('ui/toy-container.js', Buffer.from(toyContainerSrc, 'utf8'));
@@ -511,6 +515,7 @@ const hashedRoomDirJs = writeHashedToyBuffer('ui/room-directory.js', Buffer.from
 hashedShellMap['ui/room-directory.js'] = hashedRoomDirJs;
 
 const screenSrc = fs.readFileSync(path.join(MODE_UI, 'screen.js'), 'utf8')
+  .replaceAll('./toy-input-safety.js', './' + path.posix.basename(hashedToyInputJs))
   .replaceAll('./room-directory.js', './' + path.posix.basename(hashedRoomDirJs))
   .replaceAll('./toy-identity.js', './' + path.posix.basename(hashedToyIdentityJs))
   .replaceAll('./toy-container.js', './' + path.posix.basename(hashedToyContainerJs))
@@ -538,9 +543,8 @@ lobbyHtml = lobbyHtml
   .replaceAll('href="./"', 'href="./index.html"')
   .replace(`<script type="module" src="./${hashedScreenJs}"></script>`, `<script src="__RUNTIME_CONFIG_SRC__"></script>\n  <script type="module" src="./${hashedScreenJs}"></script>`);
 
-let playHtml = fs.readFileSync(path.join(DIST, 'private.html'), 'utf8');
+let playHtml = toyMatchShell(fs.readFileSync(path.join(DIST, 'private.html'), 'utf8'));
 playHtml = playHtml
-  .replace('<input id="nickname"', '<input id="nickname" readonly')
   .replace('<!-- MAP_LIBRARY_BASE -->', '<script src="__RUNTIME_CONFIG_SRC__"></script>')
   .replaceAll('src="/assets/', 'src="./assets/')
   .replaceAll('href="/assets/', 'href="./assets/')

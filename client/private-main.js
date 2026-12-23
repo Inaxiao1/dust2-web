@@ -22,7 +22,10 @@ const isOfflineMode=initialParams.get('offline')==='1';
 const hasDirectMatchIntent=Boolean(initialParams.get('room')||initialParams.get('autostart')==='1'||isOfflineMode);
 if(isOfflineMode)globalThis.__DUST2_OFFLINE_MODE__=true;
 let redirectedToLobby=false;
-if(directoryRoute){
+if(!directoryRoute && getStaticRuntime()){
+ redirectedToLobby=true;
+ location.replace(lobbyHref());
+}else if(directoryRoute){
  if(!hasDirectMatchIntent){
   redirectedToLobby=true;
   location.replace(lobbyHref('?map='+encodeURIComponent(directoryRoute[2])));

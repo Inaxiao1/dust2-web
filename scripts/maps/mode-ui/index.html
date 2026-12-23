@@ -291,7 +291,6 @@
             </div>
             <div class="cs-password-wrap">
               <input id="customRoomPassword" class="cs-input" type="password" maxlength="24" autocomplete="new-password" placeholder="输入密码（不填则任何人可加入）" aria-label="房间密码">
-              <button type="button" id="toggleCustomPassword" class="cs-pw-toggle" aria-label="显示或隐藏密码">显示</button>
             </div>
           </div>
 
@@ -330,7 +329,6 @@
       <form id="roomPasswordForm" class="cs-pw-form">
         <div class="cs-password-wrap">
           <input id="roomPasswordInput" class="cs-input" type="password" maxlength="24" autocomplete="off" placeholder="输入房间密码" aria-label="房间密码">
-          <button type="button" id="toggleJoinPassword" class="cs-pw-toggle" aria-label="显示或隐藏密码">显示</button>
         </div>
         <p id="roomPasswordError" class="cs-pw-error" role="alert" hidden></p>
         <div class="cs-pw-actions">
@@ -360,9 +358,11 @@
             <h3>最近遇到的真人</h3>
             <span class="cs-report-count" id="reportRecentCount">0 人</span>
           </div>
-          <div class="cs-report-search-wrap">
-            <input id="reportSearchInput" class="cs-input cs-report-search" type="search" maxlength="32" autocomplete="off" placeholder="按玩家昵称、房间码或地图筛选…" aria-label="筛选最近遇到的玩家">
+          <div class="cs-report-search-wrap" role="search">
+            <input id="reportSearchInput" class="cs-input cs-report-search" type="search" maxlength="32" autocomplete="off" enterkeyhint="search" placeholder="玩家昵称、房间码或地图" aria-label="筛选最近遇到的玩家" aria-describedby="reportSearchStatus">
+            <button id="reportSearchBtn" class="cs-chip" type="button">搜索</button>
           </div>
+          <div id="reportSearchStatus" role="status"></div>
           <div id="reportPlayerList" class="cs-report-player-list" role="listbox" aria-label="最近对局遇到的真人玩家"></div>
           <div id="reportEmptyState" class="cs-report-empty" hidden>
             <strong>暂无可举报的近期对局记录</strong>

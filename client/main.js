@@ -144,7 +144,6 @@ function promptRoomPassword({roomCode='',message='',isWrong=false}={}){
         <form style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;border:1px solid #ffffff30;background:#0e171c;">
             <input type="password" maxlength="24" autocomplete="off" placeholder="请输入房间密码" style="flex:1;min-width:0;border:0;background:transparent;color:#eff2ed;padding:10px 12px;font-size:13.5px;outline:none;">
-            <button type="button" data-pw-toggle style="border:0;border-left:1px solid #ffffff22;background:#1b2930;color:#b8c7cc;padding:0 12px;font-size:12px;cursor:pointer;">显示</button>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:10px;">
             <button type="button" data-pw-cancel style="padding:9px 15px;border:1px solid #ffffff28;background:#213139;color:#e8efeb;font-size:12.5px;font-weight:600;cursor:pointer;">返回大厅</button>
@@ -156,16 +155,9 @@ function promptRoomPassword({roomCode='',message='',isWrong=false}={}){
     const msgEl=overlay.querySelector('p');
     msgEl.textContent=message||'该房间已设密码保护，请输入房间密码后加入。';
     const input=overlay.querySelector('input');
-    const toggleBtn=overlay.querySelector('[data-pw-toggle]');
     const cancelBtn=overlay.querySelector('[data-pw-cancel]');
     const form=overlay.querySelector('form');
     const finish=(val)=>{overlay.remove();resolve(val);};
-    toggleBtn.onclick=()=>{
-      const show=input.type==='password';
-      input.type=show?'text':'password';
-      toggleBtn.textContent=show?'隐藏':'显示';
-      input.focus();
-    };
     cancelBtn.onclick=()=>finish(null);
     overlay.addEventListener('keydown',e=>{if(e.code==='Escape'){e.preventDefault();finish(null);}});
     form.onsubmit=(e)=>{
@@ -252,6 +244,20 @@ function applyRouteWsOrigins(wsOriginsList){
 }
 
 const $=id=>document.getElementById(id);
+// Only standalone games have editable entry fields. Toy joins are driven by the lobby.
+const nicknameInput=$('nickname');
+const roomCodeInput=$('room-code');
+const joinButton=$('join-button');
+let lobbyRoomCode='';
+function setRoomCode(code){
+  lobbyRoomCode=code || '';
+  if(roomCodeInput)roomCodeInput.value=lobbyRoomCode;
+}
+function getRoomCode(){return (roomCodeInput?.value ?? lobbyRoomCode).trim().toUpperCase();}
+function setEntryDisabled(disabled){
+  $('start-button').disabled=disabled;
+  if(joinButton)joinButton.disabled=disabled;
+}
 const canvas=$('game-canvas');
 canvas.tabIndex=-1;
 const isPortalPerfMap = Boolean(privateMap && parseMatchRoute(location.href));
@@ -597,7 +603,7 @@ const agentsUI=new AgentMenu({progressStore:toyProgress,onProgression:()=>progre
  if(!connected||agent.team!==self?.team)return;
  return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pendingAgentEquip=null;reject(new Error('服务器确认超时'));},5000);pendingAgentEquip={id:agent.id,resolve:()=>{clearTimeout(timer);pendingAgentEquip=null;resolve();},reject:message=>{clearTimeout(timer);pendingAgentEquip=null;reject(new Error(message));}};send({type:'equipAgent',agent:agent.id});});
 }});
-toyProgress.identity.addEventListener('change',()=>{const s=toyProgress.identity.state;if(s?.displayName&&$('nickname'))$('nickname').value=s.displayName;});
+if(nicknameInput)toyProgress.identity.addEventListener('change',()=>{const s=toyProgress.identity.state;if(s?.displayName)nicknameInput.value=s.displayName;});
 toyProgress.addEventListener('unlock',ev=>{
   const {skins:newSkins=[],agents:newAgents=[],gloves:newGloves=[]}=ev?.detail||{};
   if(newGloves.length)hud.toast(`★ 出金解锁珍藏手套：${newGloves[0].name}！`);
@@ -648,7 +654,7 @@ $('desktop-fullscreen-btn')?.addEventListener('click',async()=>{
   }
 });
 audio.setVolume(volume);$('volume').value=volume;$('vol-value').textContent=`${Math.round(volume*100)}%`;syncPauseSensitivityUI();syncPauseVisualUI();
-$('nickname').value=getStoredOperatorName();
+if(nicknameInput)nicknameInput.value=getStoredOperatorName();
 if($('pause-visual-style'))upgradeSelect($('pause-visual-style'),{variant:'pills',compact:true});
 upgradeSelect($('host-bots'),{variant:'stepper',compact:true});
 upgradeAllSelects(settingsUI.element,{
@@ -668,7 +674,7 @@ upgradeAllSelects(settingsUI.element,{
   'mode':{variant:'pills'},
   'assist':{variant:'pills'},
 });
-const initialQuery=new URLSearchParams(location.search);if(initialQuery.has('room')){$('room-code').value=initialQuery.get('room').replace(/[^A-Za-z0-9]/g,'').slice(0,12);$('menu-status').textContent='好友邀请已就绪，输入呼号后点击加入房间。';}
+const initialQuery=new URLSearchParams(location.search);if(initialQuery.has('room')){setRoomCode(initialQuery.get('room').replace(/[^A-Za-z0-9]/g,'').slice(0,12));$('menu-status').textContent=joinButton?'好友邀请已就绪，输入呼号后点击加入房间。':'正在加入邀请房间…';}
 
 function setLoadStage(stage,label){
   $('load-label').textContent=label;
@@ -706,7 +712,7 @@ function loadError(error){
   if(switchBtn)switchBtn.hidden=!(loaded&&!isOfflineLocal&&isPortalMatchRoute);
   $('loading-spinner').hidden=true;$('cancel-load').disabled=false;
   $('menu-status').textContent=`加载未完成：${error.message || error}`;
-  loading=false;$('start-button').disabled=false;$('join-button').disabled=false;
+  loading=false;setEntryDisabled(false);
 }
 const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 const r3=v=>Math.round(v*1000)/1000;
@@ -966,7 +972,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   if(!rec){
     const createMode=$('mode').value==='deathmatch'?'deathmatch':'defuse';
     selectedWinTarget=QUICK_JOIN_WIN_TARGETS[createMode];
-    $('room-code').value='';
+    setRoomCode('');
     updateModeLabels();
     lastAutoSwitchNotice={action:'create',from:autoSwitchSession.originalRoom||cleanFailed};
     return {action:'create',mode:createMode};
@@ -977,7 +983,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   if(rec.action==='join'&&rec.room?.code&&rec.room.mapId===mapId){
     const nextCode=String(rec.room.code).trim().toUpperCase();
     if(!autoSwitchSession.triedRooms.has(nextCode)){
-      $('room-code').value=nextCode;
+      setRoomCode(nextCode);
       if(rec.room.mode==='deathmatch'||rec.room.mode==='defuse')$('mode').value=rec.room.mode;
       selectedWinTarget=null;
       updateModeLabels();
@@ -994,7 +1000,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   const createMode=rec.mode==='deathmatch'?'deathmatch':(rec.mode==='defuse'?'defuse':($('mode').value==='deathmatch'?'deathmatch':'defuse'));
   $('mode').value=createMode;
   selectedWinTarget=Number.isInteger(rec.winTarget)&&isAllowedWinTarget(createMode,rec.winTarget)?rec.winTarget:QUICK_JOIN_WIN_TARGETS[createMode];
-  $('room-code').value='';
+  setRoomCode('');
   updateModeLabels();
   const createOrigins=Array.isArray(rec.wsOrigins)&&rec.wsOrigins.length?rec.wsOrigins:(rec.wsOrigin?[rec.wsOrigin]:[]);
   applyRouteWsOrigins(createOrigins);
@@ -1010,7 +1016,7 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
 async function start(joinExisting=false, directoryNavigation=false){
   if(touchControls?.enabled&&!directoryNavigation)mobileShell?.enter();
   if(loading)return;loading=true;pendingJoin=joinExisting;matchAudio.stop();
-  $('start-button').disabled=true;$('join-button').disabled=true;$('loading-screen').hidden=false;
+  setEntryDisabled(true);$('loading-screen').hidden=false;
   $('loading-error').hidden=true;$('loading-spinner').hidden=false;
   $('loading-mode').textContent=$('mode').value==='defuse'?`经典爆破 · ${selectedWinTarget||13} 回合胜`:`团队死斗 · ${selectedWinTarget||100} 击杀`;
   $('loading-team').textContent={T:'进攻方 T',CT:'防守方 CT',auto:'自动平衡阵营'}[$('team').value];
@@ -1041,7 +1047,7 @@ async function start(joinExisting=false, directoryNavigation=false){
       signal.throwIfAborted();
       pendingJoin=currentJoinExisting;
       setLoadStage('download','核对房间武器外观');
-      const code=$('room-code').value.trim().toUpperCase();
+      const code=getRoomCode();
       const cosmeticsUrl=(!stagedJoinTicket&&activeWsFallbackUrls[0])||activeSocketURL;
       let appearance=null;
       let switchFromCosmetics=false;
@@ -1152,7 +1158,7 @@ async function start(joinExisting=false, directoryNavigation=false){
     }
     downloadAbort=null;
   }
-  catch(e){releaseRoomHands();clearPreloadedSkins();downloadAbort=null;if(e.name==='AbortError'){$('loading-screen').hidden=true;loading=false;$('start-button').disabled=false;$('join-button').disabled=false;$('menu-status').textContent='已取消加载。';}else{console.error(e);loadError(e);}}
+  catch(e){releaseRoomHands();clearPreloadedSkins();downloadAbort=null;if(e.name==='AbortError'){$('loading-screen').hidden=true;loading=false;setEntryDisabled(false);$('menu-status').textContent='已取消加载。';}else{console.error(e);loadError(e);}}
 }
 async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null){
   clearReconnect();
@@ -1209,8 +1215,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       activeSocket.close(1000,'timeout');
     }
   },12000);
-  socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;const name=$('nickname').value.trim()||'Player';preferences.setItem('dust2.name',name);
-    const reqRoom=resumeOpts?.room||ticket?.roomCode||(joinExisting?$('room-code').value.trim().toUpperCase():undefined);
+  socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;const name=(nicknameInput?.value ?? toyIdentity.playerName ?? getStoredOperatorName()).trim()||'Player';preferences.setItem('dust2.name',name);
+    const reqRoom=resumeOpts?.room||ticket?.roomCode||(joinExisting?getRoomCode():undefined);
     const reqExisting=isResuming?true:(ticket?.action==='join'?true:(ticket?.action==='create'?false:joinExisting));
     const storedResume=resumeOpts?.resumeToken||(reqExisting?readStoredResume(privateMap?.mapId||'de_dust2',reqRoom):null);
     const joinPassword=isOfflineLocal?'':(pendingRoomPassword||consumeStagedRoomPassword(privateMap?.mapId||'de_dust2',reqRoom,reqExisting));
@@ -1241,7 +1247,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     }
   });
   socket.addEventListener('message',e=>{if(socket!==activeSocket)return;let data;try{data=JSON.parse(e.data);}catch{return;}
-    if(data.type==='roomCosmeticsChanged' && revision && data.room===$('room-code').value.trim().toUpperCase()){
+    if(data.type==='roomCosmeticsChanged' && revision && data.room===getRoomCode()){
       gotServerReply=true;clearConnectTimers();socket=null;intentionalLeave=true;settle(readRoomAppearance(data));activeSocket.close(1000,'cosmetics');return;
     }
     if(data.type==='welcome'){
@@ -1267,9 +1273,9 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       $('pause-menu').hidden=false;
       roomMenu.update(snapshot,connectionId);
       const roomDisplay=isOfflineLocal?'本地人机':`房间 ${room}`;
-      $('room-label').textContent=isOfflineLocal?'本地人机':room;$('board-room').textContent=roomDisplay;$('room-code').value=isOfflineLocal?'':room;
+      $('room-label').textContent=isOfflineLocal?'本地人机':room;$('board-room').textContent=roomDisplay;setRoomCode(isOfflineLocal?'':room);
       if(!isOfflineLocal){const q=new URL(location.href);q.searchParams.set('room',room);replaceRoomUrl(q);}
-      loading=false;$('start-button').disabled=false;$('join-button').disabled=false;
+      loading=false;setEntryDisabled(false);
       let welcomeToast=isOfflineLocal?`本地人机已就绪 · ${data.team} 阵营 · 0ms 离线对战`:(data.resumed?'重连成功 · 已恢复战绩与经济':`已加入 ${data.team} 阵营 · 点击进入战场`);
       if(lastCosmeticFallbacks>0&&!lastAutoSwitchNotice){
         welcomeToast='部分皮肤 CDN 下载超时或失败，已自动使用默认外观进入战局';
@@ -1353,10 +1359,10 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         handingOff=true;
         socket=null;intentionalLeave=true;
         activeSocket.close(1000,'password-prompt');
-        const targetCode=resumeOpts?.room||$('room-code').value.trim().toUpperCase();
+        const targetCode=resumeOpts?.room||getRoomCode();
         promptRoomPassword({roomCode:targetCode,message:data.message,isWrong:data.code==='WRONG_PASSWORD'}).then(nextPw=>{
           if(nextPw===null){
-            loading=false;$('start-button').disabled=false;$('join-button').disabled=false;
+            loading=false;setEntryDisabled(false);
             if(isPortalMatchRoute){location.assign(lobbyHref('#onlineRooms'));}
             else{$('loading-screen').hidden=true;showMenu();$('menu-status').textContent='已取消加入加密房间。';}
             settle(null);
@@ -1381,7 +1387,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){if(data.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();rejected=true;intentionalLeave=true;activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
       if(data.code==='CHAT_REJECTED')chat.error(data.message);if(data.code==='TEAM_GEAR_REJECTED')shop.message(data.message);if(data.code?.startsWith('BOT_DIFFICULTY'))botSettings.settle();if(data.code?.startsWith('AGENT'))pendingAgentEquip?.reject(data.message);if(data.code?.startsWith('SKIN'))pendingSkinEquip?.reject(data.message);if(data.code?.startsWith('LOADOUT'))pendingLoadout?.reject(data.message);if(/^(BUY|REFUND)/.test(data.code||''))shop.result({ok:false,message:data.message});hud.toast(data.message||'操作未完成');$('menu-status').textContent=data.message||'服务器拒绝连接';if(!connected||data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){rejected=true;clearConnectTimers();loadError(new Error(data.message||'服务器拒绝连接'));settle(null);activeSocket.close();}}
   });
-  socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;releasePointerLockSafely();exitDragFallback();loading=false;mouseFire=false;$('start-button').disabled=false;$('join-button').disabled=false;if(rejected||intentionalLeave)return;
+  socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;releasePointerLockSafely();exitDragFallback();loading=false;mouseFire=false;setEntryDisabled(false);if(rejected||intentionalLeave)return;
     const canAutoReconnect=(wasConnected||isResuming)&&event.code!==1000&&activeResumeToken&&room&&activeReconnectGraceMs>0&&reconnectAttempts<4;
     if(canAutoReconnect){
       const delayMs=Math.min(6000,1000*(2**reconnectAttempts));
@@ -2071,12 +2077,12 @@ $('mode').addEventListener('change',updateModeLabels);updateModeLabels();
 $('host-bots-apply')?.addEventListener('click',()=>{send({type:'setBots',bots:Number($('host-bots').value)});});
 $('menu-play-tab')?.addEventListener('click',()=>$('start-button').focus());
 const isPortalMatchRoute=Boolean(parseMatchRoute(location.href));
-$('cancel-load').addEventListener('click',()=>{if(downloadAbort)downloadAbort.abort();if(socket&&!connected){intentionalLeave=true;socket.close(1000,'cancel');socket=null;}if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;$('start-button').disabled=false;$('join-button').disabled=false;$('loading-screen').hidden=true;});
+$('cancel-load').addEventListener('click',()=>{if(downloadAbort)downloadAbort.abort();if(socket&&!connected){intentionalLeave=true;socket.close(1000,'cancel');socket=null;}if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;setEntryDisabled(false);$('loading-screen').hidden=true;});
 $('back-load').addEventListener('click',()=>{if(isPortalMatchRoute){location.assign(lobbyHref());return;}$('loading-screen').hidden=true;});
 $('retry-load').addEventListener('click',()=>start(pendingJoin));
 $('auto-switch-load')?.addEventListener('click',()=>{
   if(loading)return;
-  const failed=$('room-code').value.trim().toUpperCase();
+  const failed=getRoomCode();
   autoSwitchSession={active:true,quickJoin:true,mode:$('mode').value||'any',triedRooms:new Set(failed?[failed]:[]),attempts:0,maxAttempts:5,originalRoom:failed||null};
   lastAutoSwitchNotice=null;
   resolveAutoSwitchTarget(failed,'').then(next=>{
@@ -2086,7 +2092,7 @@ $('auto-switch-load')?.addEventListener('click',()=>{
 });
 
 for(const parent of [$('pause-menu').querySelector('.utility-row'),$('invite-button').parentElement]){const button=document.createElement('button');button.className='room-open';button.textContent='房间 / 阵营';button.onclick=()=>{clearGameInput();mouseFire=false;$('pause-menu').hidden=true;roomMenu.update(snapshot,connectionId);roomMenu.open();};parent.append(button);}
-$('start-button').addEventListener('click',()=>start(false));$('join-button').addEventListener('click',()=>{if(!$('room-code').value.trim()){$('menu-status').textContent='请输入朋友发来的房间码。';return;}start(true);});
+$('start-button').addEventListener('click',()=>start(false));joinButton?.addEventListener('click',()=>{if(!getRoomCode()){$('menu-status').textContent='请输入朋友发来的房间码。';return;}start(true);});
 for(const id of ['menu-agents','game-agents']) if($(id))$(id).onclick=()=>openHomePanel('agents');
 for(const id of ['menu-music','game-music']) if($(id))$(id).onclick=()=>openHomePanel('music');
 for(const id of ['menu-progression','game-progression']) if($(id))$(id).onclick=()=>openHomePanel('progression');
@@ -2360,7 +2366,7 @@ document.addEventListener('visibilitychange',()=>{measureNextFrame=measureNextSn
 document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();releasePointerLockSafely();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}else void audio.ensureRunning();});
 export function joinDirectoryRoom({code,mode,quickJoin=false,autoSwitch=false}, directoryNavigation=false){
   selectedWinTarget=null;
-  $('room-code').value=code;
+  setRoomCode(code);
   $('mode').value=mode;
   chooseTeam('auto');
   updateModeLabels();
@@ -2385,8 +2391,8 @@ export function quickStartRoom(options='defuse'){
   lastAutoSwitchSummary=null;
   return start(false,true);
 }
-if(!privateMap?.flatOnly&&privateMap?.graphicsMode!=='quality'){
-  mountLobby({connection,mapId:privateMap?.mapId||'de_dust2',onJoin:()=>{$('team').value='auto';$('join-button').click();}});
+if(roomCodeInput&&joinButton&&!privateMap?.flatOnly&&privateMap?.graphicsMode!=='quality'){
+  mountLobby({connection,mapId:privateMap?.mapId||'de_dust2',onJoin:()=>{$('team').value='auto';joinButton.click();}});
 }
 
 export function prepareHomeLoadout({team,primary:weapon}){choosePrimary(weapon);chooseTeam(team);updateModeLabels();}

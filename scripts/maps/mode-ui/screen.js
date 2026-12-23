@@ -1,5 +1,6 @@
 import {mountRoomDirectory, directoryJoinPath, formatBroadRegion} from './room-directory.js';
-import {ToyIdentity, isToyEnvironment, loadToySDK, seenVideos, videoNoticeKey} from './toy-identity.js';
+import {ToyIdentity, seenVideos, videoNoticeKey} from './toy-identity.js';
+import {bindCheckedText, checkToyText} from './toy-input-safety.js';
 import {mountToyContainer} from './toy-container.js';
 import {fetchGameApi} from './origin-failover.js';
 import {
@@ -532,11 +533,7 @@ function openRoomPasswordModal(room) {
   const modeLabel = modeLabels[room.mode] || '对战';
   const meta = $('pwModalRoomMeta');
   if (meta) meta.textContent = `${mapLabel} · ${modeLabel} · 房间 ${room.code}（已设密码，输入正确密码后进入）`;
-  if (roomPasswordInput) {
-    roomPasswordInput.value = '';
-    roomPasswordInput.type = 'password';
-  }
-  if ($('toggleJoinPassword')) $('toggleJoinPassword').textContent = '显示';
+  if (roomPasswordInput) roomPasswordInput.value = '';
   if (roomPasswordError) { roomPasswordError.hidden = true; roomPasswordError.textContent = ''; }
   roomPasswordModal.hidden = false;
   setTimeout(() => roomPasswordInput?.focus(), 20);
@@ -569,13 +566,6 @@ $('closeRoomPasswordModal')?.addEventListener('click', closeRoomPasswordModal);
 $('cancelRoomPasswordBtn')?.addEventListener('click', closeRoomPasswordModal);
 roomPasswordModal?.addEventListener('click', (event) => {
   if (event.target === roomPasswordModal) closeRoomPasswordModal();
-});
-$('toggleJoinPassword')?.addEventListener('click', () => {
-  if (!roomPasswordInput) return;
-  const show = roomPasswordInput.type === 'password';
-  roomPasswordInput.type = show ? 'text' : 'password';
-  $('toggleJoinPassword').textContent = show ? '隐藏' : '显示';
-  roomPasswordInput.focus();
 });
 $('roomPasswordForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -660,6 +650,15 @@ const reportPlayerListEl = $('reportPlayerList');
 const reportEmptyStateEl = $('reportEmptyState');
 const reportRecentCountEl = $('reportRecentCount');
 const reportSearchInput = $('reportSearchInput');
+const reportSearchStatus = $('reportSearchStatus');
+let reportFilter = '';
+const reportSearch = bindCheckedText({
+  scene: 'report_search', input: reportSearchInput, button: $('reportSearchBtn'), status: reportSearchStatus,
+  apply(text) {
+    reportFilter = text.toLowerCase();
+    renderReportPlayerList();
+  },
+});
 const reportSelectedCardEl = $('reportSelectedCard');
 const reportReasonGridEl = $('reportReasonGrid');
 const reportReasonCountEl = $('reportReasonCount');
@@ -788,7 +787,7 @@ function renderReportSelectedCard() {
 
 function renderReportPlayerList() {
   if (!reportPlayerListEl || !reportEmptyStateEl) return;
-  const q = (reportSearchInput?.value || '').trim().toLowerCase();
+  const q = reportFilter;
   const filtered = reportRecentCache.filter((entry) => {
     if (!q) return true;
     const mapZh = mapNameZhFor(entry.mapId).toLowerCase();
@@ -905,7 +904,10 @@ function openReportModal() {
   const firstUnreported = reportRecentCache.find((e) => !reportReportedMap[e.key]);
   reportSelectedKey = firstUnreported?.key || reportRecentCache[0]?.key || '';
   reportSelectedReasons = new Set();
-  if (reportSearchInput) reportSearchInput.value = '';
+  reportSearch.cancel();
+  reportFilter = '';
+  reportSearchInput.value = '';
+  reportSearchStatus.textContent = '';
   if (reportNoteInput) reportNoteInput.value = '';
   setReportFeedback('');
   renderReportPlayerList();
@@ -918,28 +920,15 @@ function openReportModal() {
 
 function closeReportModal() {
   if (!reportModal || reportModal.hidden) return;
+  reportSearch.cancel();
   reportModal.hidden = true;
   if (lastFocusedBeforeModal?.isConnected) lastFocusedBeforeModal.focus?.({ preventScroll: true });
 }
 
 async function checkReportNote(text) {
-  if (!text || (!globalThis.__CS2_STATIC_RUNTIME__ && !isToyEnvironment())) return '';
-  const unavailable = '内容检测暂不可用，请稍后重试，或清空补充说明后提交。';
-  let timer;
-  try {
-    const toy = await loadToySDK();
-    const result = await Promise.race([
-      toy.checkInputSafety({text, scene: 'report_note'}),
-      new Promise(resolve => { timer = setTimeout(resolve, 10000); }),
-    ]);
-    if (result?.status === 'ok' && result.passed === true) return '';
-    if (result?.status === 'rejected') return '补充说明未通过内容检测，请修改或清空后再提交。';
-    return unavailable;
-  } catch {
-    return unavailable;
-  } finally {
-    clearTimeout(timer);
-  }
+  if (!text) return '';
+  const warning = await checkToyText('report_note', text, () => !reportModal.hidden);
+  return warning ? warning + '也可清空补充说明后提交。' : '';
 }
 
 async function submitPlayerReport() {
@@ -954,6 +943,7 @@ async function submitPlayerReport() {
     const note = (reportNoteInput?.value || '').trim().slice(0, MAX_REPORT_NOTE_LEN);
     if (note) setReportFeedback('正在检测补充说明…');
     const warning = await checkReportNote(note);
+    if (reportModal.hidden) return;
     if (warning) {
       setReportFeedback(warning, 'warn');
       return;
@@ -961,6 +951,7 @@ async function submitPlayerReport() {
     setReportFeedback('');
     const stats = formatCombatSummary(target);
     const identityToken = await toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
+    if (reportModal.hidden) return;
     const payload = {
       reporterUid: toyIdentity.uid || '',
       reporterName: toyIdentity.playerName || '',
@@ -1039,7 +1030,17 @@ $('closeReportModal')?.addEventListener('click', closeReportModal);
 reportModal?.addEventListener('click', (event) => {
   if (event.target === reportModal) closeReportModal();
 });
-reportSearchInput?.addEventListener('input', renderReportPlayerList);
+reportSearchInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat) return;
+  event.preventDefault();
+  void reportSearch.submit();
+});
+reportSearchInput.addEventListener('input', () => {
+  if (reportFilter) {
+    reportFilter = '';
+    renderReportPlayerList();
+  }
+});
 reportNoteInput?.addEventListener('input', syncReportSubmitState);
 reportSubmitBtn?.addEventListener('click', () => { void submitPlayerReport(); });
 window.addEventListener('pageshow', () => {
@@ -1539,14 +1540,6 @@ document.querySelectorAll('[data-custom-bots]').forEach(btn => {
 $('customBotMinus')?.addEventListener('click', () => { if (customBots > 0) { customBots--; syncCustomUI(); remember(); } });
 $('customBotPlus')?.addEventListener('click', () => { if (customBots < 9) { customBots++; syncCustomUI(); remember(); } });
 $('customRoomPassword')?.addEventListener('input', () => syncCustomUI());
-$('toggleCustomPassword')?.addEventListener('click', () => {
-  const input = $('customRoomPassword');
-  if (!input) return;
-  const show = input.type === 'password';
-  input.type = show ? 'text' : 'password';
-  $('toggleCustomPassword').textContent = show ? '隐藏' : '显示';
-  input.focus();
-});
 
 $('customLaunchBtn')?.addEventListener('click', async () => {
   if (!selected) return;

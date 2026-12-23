@@ -8,6 +8,15 @@ import { DEFAULT_AGENT_IDS } from '../shared/agents.js';
 export const MAX_TOY_BYTES = 148_000_000;
 export const starterIds = [...new Set([...Object.values(STARTER_SKINS), ...STARTER_KNIFE_IDS])];
 
+// Standalone servers retain manual entry. Toy takes identity and room from the lobby.
+export function toyMatchShell(html) {
+  const shell = html.replace(/<!-- STANDALONE_ONLY -->[\s\S]*?<!-- \/STANDALONE_ONLY -->/g, '');
+  if (!shell.includes('data-operator-slot') || /id=["'](?:nickname|room-code|join-button)["']|STANDALONE_ONLY/.test(shell)) {
+    throw new Error('Unexpected Toy match entry markup. Rebuild private.html and check standalone controls.');
+  }
+  return shell;
+}
+
 export function requiredToyAssets() {
   const assets = new Set(['assets/viewmodel/animations.glb']);
   function add(asset, id) {

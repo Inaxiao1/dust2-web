@@ -3,6 +3,7 @@ import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCross
 import { Crosshair } from './crosshair.js';
 import { VISUAL_STYLE_PRESETS, defaultVisualStyle, normalizeVisualStyle } from './arena-look-presets.js';
 import { preferences } from './persistence.js';
+import { bindCheckedText } from '../scripts/maps/mode-ui/toy-input-safety.js';
 
 const SENS_PRESETS = [
   { value: 1.6, label: '1.60', tag: '低敏' },
@@ -343,7 +344,7 @@ export function mountSettings({
             ${CROSSHAIR_PRESETS.map(p=>`<button type="button" class="preset-chip" data-ch-preset="${p.id}"><b>${p.label}</b></button>`).join('')}
           </div>
           <div class="crosshair-import">
-            <input id="crosshair-code" aria-label="CS 准星分享代码" placeholder="粘贴 CS2 分享代码：CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx">
+            <input id="crosshair-code" aria-label="CS 准星分享代码" autocomplete="off" spellcheck="false" placeholder="粘贴 CS2 分享代码：CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx">
             <button id="import-crosshair" type="button">导入代码</button>
           </div>
           <p id="crosshair-import-status" role="status"></p>
@@ -365,6 +366,7 @@ export function mountSettings({
   const tabHooks = new Map();
 
   function activateTab(name) {
+    if (name !== 'crosshair') crosshairImport.cancel();
     modal.querySelectorAll('.config-tabs [data-tab]').forEach(b => b.classList.toggle('selected', b.dataset.tab === name));
     modal.querySelectorAll('.config-scroll [data-panel]').forEach(p => { p.hidden = p.dataset.panel !== name; });
     select('.config-scroll').scrollTop = 0;
@@ -410,7 +412,7 @@ export function mountSettings({
     return btn;
   }
 
-  function close() { modal.hidden = true; controls.clear(); returnFocus?.focus(); }
+  function close() { crosshairImport.cancel(); modal.hidden = true; controls.clear(); returnFocus?.focus(); }
   select('#close-settings').onclick = close;
   modal.addEventListener('keydown', e => {
     if (e.code === 'Escape' && !controls.capture) {
@@ -819,6 +821,7 @@ export function mountSettings({
   }
 
   function refresh(value) {
+    crosshairImport.cancel();
     const settings = normalizeCrosshair(value);
     onSettings({ crosshair: settings });
     crosshair.configure(settings);
@@ -883,7 +886,16 @@ export function mountSettings({
     };
   });
   select('#reset-crosshair').onclick = () => { refresh({ ...DEFAULT_CROSSHAIR }); select('#crosshair-import-status').textContent = '已恢复 donk 比赛准星。'; };
-  select('#import-crosshair').onclick = () => { try { refresh(decodeCrosshairCode(select('#crosshair-code').value.trim())); select('#crosshair-import-status').textContent = '准星已导入并保存。'; } catch (error) { select('#crosshair-import-status').textContent = error.message; } };
+  const crosshairImport = bindCheckedText({
+    scene: 'crosshair_code', input: select('#crosshair-code'), button: select('#import-crosshair'),
+    status: select('#crosshair-import-status'),
+    prepare: text => ({ text, value: decodeCrosshairCode(text) }),
+    invalidMessage: '准星代码无效，请检查是否复制完整。',
+    apply(settings) {
+      refresh(settings);
+      select('#crosshair-import-status').textContent = '准星已导入并保存。';
+    },
+  });
   refresh(getSettings().crosshair);
   syncMouse();
   return {
@@ -893,6 +905,7 @@ export function mountSettings({
     syncMouse,
     videoRefresh,
     open(tabName = null) {
+      crosshairImport.cancel();
       videoRefresh();
       syncMouse();
       if (tabName) activateTab(tabName);

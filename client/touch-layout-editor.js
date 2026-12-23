@@ -8,6 +8,7 @@ import {
   layoutRect,
   buildTouchPresetLayout,
 } from '../shared/touch-layout.js';
+import { bindCheckedText } from '../scripts/maps/mode-ui/toy-input-safety.js';
 import './touch-layout-editor.css';
 
 const STYLE_FIELDS = ['position', 'left', 'top', 'right', 'bottom', 'width', 'height', 'min-width', 'min-height', 'opacity', 'transform', 'display'];
@@ -217,6 +218,7 @@ export function mountTouchLayout(panel, modal, touch) {
   }
 
   function applyPresetToDraft(presetId) {
+    layoutImport.cancel();
     const { width, height } = viewportDims();
     const presetLayout = buildTouchPresetLayout(presetId, bases, width, height);
     modifiedKeys = new Set(Object.keys(presetLayout.buttons));
@@ -235,6 +237,7 @@ export function mountTouchLayout(panel, modal, touch) {
   stage.addEventListener('pointerdown', (e) => {
     const node = e.target.closest('[data-id]');
     if (!node) return;
+    layoutImport.cancel();
     e.preventDefault();
     choose(node.dataset.id);
     drag = {
@@ -261,6 +264,7 @@ export function mountTouchLayout(panel, modal, touch) {
   }
 
   $('[data-size]').oninput = (e) => {
+    layoutImport.cancel();
     if (!selected || !draft?.buttons[selected]) return;
     modifiedKeys.add(selected);
     draft.buttons[selected].size = Number(e.target.value);
@@ -268,6 +272,7 @@ export function mountTouchLayout(panel, modal, touch) {
     draw();
   };
   $('[data-opacity]').oninput = (e) => {
+    layoutImport.cancel();
     if (!selected || !draft?.buttons[selected]) return;
     modifiedKeys.add(selected);
     draft.buttons[selected].opacity = Number(e.target.value);
@@ -275,6 +280,7 @@ export function mountTouchLayout(panel, modal, touch) {
     draw();
   };
   $('[data-hidden-check]').onchange = (e) => {
+    layoutImport.cancel();
     if (!selected || !draft?.buttons[selected] || TOUCH_REQUIRED_IDS.has(selected)) return;
     modifiedKeys.add(selected);
     if (e.target.checked) draft.buttons[selected].hidden = true;
@@ -291,6 +297,7 @@ export function mountTouchLayout(panel, modal, touch) {
   };
 
   function close() {
+    layoutImport.cancel();
     editor.hidden = true;
     touch.clear();
     modal.hidden = false;
@@ -306,6 +313,7 @@ export function mountTouchLayout(panel, modal, touch) {
   }
 
   $('[data-save]').onclick = () => {
+    if ($('[data-import]').disabled) return;
     saved = buildPersistableDraft();
     const ok = touch.storage.setItem(LAYOUT_KEY, JSON.stringify(saved));
     apply();
@@ -318,6 +326,7 @@ export function mountTouchLayout(panel, modal, touch) {
   };
   $('[data-cancel]').onclick = close;
   $('[data-reset]').onclick = () => {
+    layoutImport.cancel();
     modifiedKeys = new Set();
     draft = {
       version: 1,
@@ -327,25 +336,31 @@ export function mountTouchLayout(panel, modal, touch) {
     choose(selected);
   };
   $('[data-code]').onclick = () => {
+    layoutImport.cancel();
     const share = $('[data-share]');
     share.hidden = !share.hidden;
+    $('.layout-status').textContent = '';
     if (!share.hidden) {
       inspectorCollapsed = false;
       inspector.classList.remove('is-collapsed');
       $('textarea').value = JSON.stringify(buildPersistableDraft());
     }
   };
-  $('[data-import]').onclick = () => {
-    try {
-      const imported = parseLayout($('textarea').value);
+  const layoutImport = bindCheckedText({
+    scene: 'touch_layout', input: $('textarea'), button: $('[data-import]'), status: $('.layout-status'),
+    invalidMessage: '布局代码无效，请粘贴完整的按键布局代码。',
+    prepare(text) {
+      // Only recognized controls and their numeric/boolean settings belong in this submission.
+      const layout = parseLayout(text);
+      return { text: JSON.stringify(layout), value: layout };
+    },
+    apply(imported) {
       for (const k of Object.keys(imported.buttons)) modifiedKeys.add(k);
       draft.buttons = { ...draft.buttons, ...imported.buttons };
       choose(selected);
       $('.layout-status').textContent = '布局代码已载入，点击「保存布局」立即生效。';
-    } catch (e) {
-      $('.layout-status').textContent = e.message;
-    }
-  };
+    },
+  });
   editor.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
       e.preventDefault();
@@ -361,6 +376,7 @@ export function mountTouchLayout(panel, modal, touch) {
   });
 
   function openEditor(initialPreset = null) {
+    layoutImport.cancel();
     touch.clear();
     touch.onCancel?.();
     measure();

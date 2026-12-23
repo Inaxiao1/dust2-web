@@ -236,6 +236,12 @@
   font-size: 10.5px;
   color: #9bb1ba;
 }
+.layout-share-box:not([hidden]) + .layout-status {
+  color: #f0d79a;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.layout-status:empty { display: none; }
 
 .layout-stage {
   position: absolute;
@@ -287,5 +293,7 @@
     padding: 6px 10px;
     width: min(312px, 52vw);
   }
-  .layout-status { display: none; }
+  .layout-share-box[hidden] + .layout-status { display: none; }
+  .layout-share-box { margin-top: 5px; gap: 4px; }
+  .layout-share-box textarea { height: 40px; resize: none; }
 }
