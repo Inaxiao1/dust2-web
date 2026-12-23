@@ -28,6 +28,7 @@ function setup(checkInputSafety, value='  第四回合  ') {
 for (const [name,check] of Object.entries({
   rejected:()=>({status:'rejected',passed:false}), unavailable:()=>({status:'unavailable'}),
   conflicting:()=>({status:'ok',passed:false}), malformed:()=>({passed:true}),
+  contradictory:()=>({status:'rejected',passed:true}), rateLimited:()=>Promise.reject({code:307044}),
   timeout:()=>new Promise(()=>{}), missing:null, error:()=>Promise.reject(Error('offline'))
 })) test('block report text on '+name, async()=>{
   const {ctx,requests,submit}=setup(check);
@@ -57,4 +58,27 @@ test('empty note still allows preset reasons without SDK',async()=>{
   await submit();
   assert.deepEqual(checks,[]);
   assert.equal(requests[0].note,'');
+});
+
+test('Toy host detection still protects notes without static runtime config',async()=>{
+  const {ctx,requests,checks,submit}=setup(()=>ok);
+  delete ctx.__CS2_STATIC_RUNTIME__;
+  ctx.isToyEnvironment=()=>true;
+  ctx.loadToySDK=async()=>{throw Error('SDK unavailable');};
+  await submit();
+  assert.deepEqual(checks,[]);
+  assert.deepEqual(requests,[]);
+  assert.equal(ctx.reportSubmitting,false);
+  assert.equal(ctx.reportNoteInput.value,'  第四回合  ');
+});
+
+test('only the trimmed, length-bounded note is checked and sent, never local filter or password fields',async()=>{
+  const note='甲'.repeat(120);
+  const {ctx,requests,checks,submit}=setup(()=>ok,'  '+note+'尾部  ');
+  ctx.reportSearchInput={value:'local-filter'};
+  ctx.roomPasswordInput={value:'private-field'};
+  await submit();
+  assert.deepEqual(checks,[{text:note,scene:'report_note'}]);
+  assert.deepEqual(requests.map(r=>r.note),[note,note]);
+  assert.doesNotMatch(JSON.stringify(requests),/local-filter|private-field/);
 });

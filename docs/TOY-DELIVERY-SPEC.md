@@ -62,7 +62,39 @@ Toy 页面运行在 B站托管的版本化 iframe 内（如 `https://www.bilibil
 
 仅选择预设举报原因时不传自由文本。局内聊天使用固定短语，Toy 昵称只读。房间密码不得送往文本检测。新增可对外提交的自由文本时，逐一检查提交路径和备用路径。
 
-发布前运行 `node --test tests/toy-input-safety.test.mjs`。使用受控测试账号和测试举报目标验证平台真实回包，避免给真实玩家生成举报记录。[官方 SDK 文档](https://www.bilibili.com/toy/publish/sdk#api-checkinputsafety)说明所有 Toy 均可调用，无需申请权限，玩家需登录。遇到限流码 `307044` 时提示稍后再试。2026-12-16 作者预览实测 `isSupport` 为真，但宿主报 `toy id not available on host`，未获得检测判定。需在可提供 Toy ID 的宿主复验，不得凭能力探测结果放行。
+[官方 SDK 文档](https://www.bilibili.com/toy/publish/sdk#api-checkinputsafety)说明所有 Toy 均可调用，玩家需登录。对要展示给其他玩家的输入，在提交时检测，同一次提交的多项文字合并检测，避免每次按键调用。限流码 `307044` 需提示稍后再试。2026-12-16 作者预览实测 `isSupport` 为真，但宿主报 `toy id not available on host`，未获得检测判定。需在可提供 Toy ID 的宿主用受控账号和测试目标复验，不得凭能力探测结果放行，也不要给真实玩家生成测试举报。
+
+#### 2026-12-23 输入控件核查
+
+创作后台显示已发布版本 `v137735`，水印配置为关闭。核查时[公开入口](https://www.bilibili.com/toy/anytime-cs/index.html)嵌入的资源目录为 `v135924`。以下发布代码结论按实际入口记录。检查了两份 HTML、29 份 JS、8 份 CSS，后两类文件全部与本地对应留存包一致。平台如何触发访问者水印仍需平台确认，后台开关和 SDK 调用数都不能单独证明实际展示结果。
+
+本地源码和公开资源均有 **44 处 `input`、2 处 `textarea` 声明**。表中数量按静态标签和动态模板声明位置计，隐藏、只读控件也计入。循环生成的滑块等会出现多个实例。隔离浏览器里大厅初始有 4 个控件，打开设置并切到准星工坊后有 49 个，含未显示的控件。
+
+| 位置或用途 | 声明数 | 检测与数据去向 |
+| --- | ---: | --- |
+| 举报说明 `#reportNoteInput` | 1 | 非空时提交前调用 `checkInputSafety`，场景为 `report_note`。只选预设原因不调用。 |
+| 举报列表搜索 `#reportSearchInput` | 1 | 未调用。只筛选本机的最近玩家列表，关键词不随举报发送。 |
+| 皮肤库搜索 `.skin-toolbar input` | 1 | 未调用。`client/skin-menu.js` 创建后隐藏，仍在页面结构中。 |
+| 准星分享码 `#crosshair-code`、触控布局 `#touch-layout-editor textarea` | 2 | 未调用。分别校验分享码和解析布局 JSON，设置可按结构化字段同步到个人云档。 |
+| 玩家昵称 `#nickname` | 1 | 未调用。Toy 打包时设为只读，正常进房时隐藏，取 Toy 身份或游客代号。 |
+| 房间码 `#room-code` | 1 | 未调用。正常进房时隐藏，直接加载无地图参数的 `play.html` 时仍可编辑。服务端限制为 4–12 位字母数字。 |
+| 建房、加房、局内密码重试 | 3 | 未调用。`#customRoomPassword`、`#roomPasswordInput` 和 `client/main.js` 的密码弹窗均可切换明文，仅用于房间校验。 |
+| 设置备份 `#preferences-file` | 1 | 未调用。隐藏的文件选择器，只读取备份中允许恢复的设置键。 |
+| 滑块、复选框、数值框、颜色选择器 | 35 | 未调用。分别为 16、12、6、1 处，属于参数设置。 |
+
+对局聊天界面只有 6 条固定短语。另需单独审查服务端边界，`server/team-social.js` 仍接受客户端传来的自定义聊天文字，`server/report-store.js` 也不会独立验证客户端检测结果。页面检查无法保证其他客户端也按相同流程提交。
+
+#### 复验方法
+
+运行 `node --test tests/toy-input-*.test.mjs` 检查源码。对可信的本地 Toy 解包目录，可用下面的命令再核对成品。将目录替换为本次实际待发布的版本。
+
+```sh
+bundle=artifacts/deploy/toy-growth
+TOY_INPUT_DIR="$bundle" TOY_SCREEN="$(find "$bundle/ui" -name 'screen-*.js' -print -quit)" \
+  node --test tests/toy-input-*.test.mjs
+```
+
+清单测试覆盖当前模板和常见动态创建方式，不执行游戏。行为测试模拟 SDK 判定、超时、限流、加载失败和主备节点。还需在浏览器检查动态页面，尤其是新增控件的可编辑性、输入的实际去向以及异常入口。非 Toy 的独立首页、原型、素材工具和运营后台不计入游戏包。
 
 ## 4. 标准发布操作流（两段式闸门，严禁跳过确认）
 
