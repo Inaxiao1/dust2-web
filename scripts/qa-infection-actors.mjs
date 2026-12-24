@@ -31,6 +31,7 @@ try {
     if (r.url().includes('/weapons/')) downloads.add(new URL(r.url()).pathname.split('/').at(-1));
   });
   page.on('console', (m) => {
+    if (m.type() === 'error' && /Shader Error|VALIDATE_STATUS/.test(m.text())) errors.push(m.text());
     if (m.type() === 'warning' && /THREE|角色|备用/.test(m.text())) console.log(m.text().slice(0, 120));
   });
   await page.addInitScript(() => {
@@ -98,6 +99,12 @@ try {
         moving: false,
         role: i === 3 ? 'guardian' : 'scout',
         weapon: i === 1 ? weapon : i === 2 ? 'awp' : i === 3 ? null : 'ak47',
+      });
+      // Local prediction reads the private movement body, not the public pose.
+      // Pin both so the camera cannot stay at a random spawn facing a wall.
+      if (!p.bot) Object.assign(m.actors.get(p.id).body, {
+        x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, height: p.height, grounded: true,
+        vx: 0, vy: 0, vz: 0,
       });
       if (i === 1 && reload) p.reloadUntil = frame.time + reload;
       if (i === 1 && throwing) p.throwUntil = frame.time + 0.7;

@@ -1,3 +1,5 @@
+import { createSunBlade } from './sun-blades.js';
+import { createShield } from './shield.js';
 import { getStaticRuntime } from '../../shared/static-runtime.js';
 import { fetchAssetDownload } from '../download-origin.js';
 import { arenaPositions, initArenaPhysics } from '../../shared/infection-physics.js';
@@ -267,17 +269,19 @@ function blade(glove = true) {
     face(0x94f5ed, tip, right, ridge);
     b(0x0f635e, 0, 0.233, 0.018, 0.011, 0.246, 0.003);
     for (const y of [0.146, 0.18, 0.214]) b(0xf6d28c, 0, y, 0.022, 0.014, 0.014, 0.004, 0, 0.785);
-    if (!glove) return;
-    b(0x263839, 0, -0.019, 0, 0.099, 0.113, 0.093);
-    for (let j = 0; j < 4; j++) {
-      b(grip, -0.011, 0.022 - j * 0.027, 0.042, 0.078, 0.025, 0.039, 0, 0.07);
-      b(0x364041, -0.038, 0.022 - j * 0.027, 0.06, 0.028, 0.021, 0.009, 0, 0.07);
-    }
-    b(0x343d3c, 0.019, 0.012, 0.068, 0.067, 0.033, 0.031, 0, -0.55);
-    b(0x27464c, 0, -0.174, 0.05, 0.13, 0.26, 0.13, -0.45);
-    b(bronze, 0, -0.094, 0.028, 0.137, 0.031, 0.136, -0.45);
+    if (glove) fallbackHand(b);
   });
   return mesh;
+}
+function fallbackHand(b) {
+  b(0x263839, 0, -0.019, 0, 0.099, 0.113, 0.093);
+  for (let j = 0; j < 4; j++) {
+    b(grip, -0.011, 0.022 - j * 0.027, 0.042, 0.078, 0.025, 0.039, 0, 0.07);
+    b(0x364041, -0.038, 0.022 - j * 0.027, 0.06, 0.028, 0.021, 0.009, 0, 0.07);
+  }
+  b(0x343d3c, 0.019, 0.012, 0.068, 0.067, 0.033, 0.031, 0, -0.55);
+  b(0x27464c, 0, -0.174, 0.05, 0.13, 0.26, 0.13, -0.45);
+  b(bronze, 0, -0.094, 0.028, 0.137, 0.031, 0.136, -0.45);
 }
 function soldier(spec) {
   const root = new T.Group(),
@@ -375,9 +379,7 @@ function remote(spec, sources, weaponGeometry) {
     model.scale.setScalar(scale);
     model.position.y = -src.ground * scale;
   }
-  const aura = new T.Mesh(shell, fieldMaterial);
-  aura.position.y = 0.94;
-  aura.scale.set(0.71, 1.1, 0.71);
+  const aura = createShield();
   node.add(aura);
   let key = '',
     lastAction;
@@ -385,7 +387,9 @@ function remote(spec, sources, weaponGeometry) {
     node,
     role: spec,
     animate(p, dt, attack, time) {
-      aura.visible = p.shield || p.immune;
+      aura.visible = !!(p.shield || p.immune);
+      aura.material.uniforms.seconds.value = time;
+      aura.material.uniforms.shieldOn.value = p.shield ? 1 : 0;
       node.scale.y = p.height / 1.8;
       const name = attack > time ? 'Attack' : !p.ground ? 'Jump' : p.moving ? 'Run' : 'Idle';
       if (mixer) {
@@ -406,6 +410,7 @@ function remote(spec, sources, weaponGeometry) {
     },
     dispose() {
       node.removeFromParent();
+      aura.material.dispose();
       disposeInstanceAnimation(mixer, model);
       disposeInstanceSkeletons(model);
     },
@@ -436,7 +441,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry, 
   const remoteById = new Map(),
     effects = new Map(),
     attack = new Map();
-  const guns = new InfectionWeapons(viewCam, blade);
+  const guns = new InfectionWeapons(viewCam);
   let hand,
     fallbackAt = 0,
     weapon = '',
@@ -486,7 +491,9 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry, 
       hand.add(gun);
     } else {
       for (const sign of spec.gun ? [1] : [-1, 1]) {
-        const knife = blade();
+        const guardian = spec.base === 'guardian';
+        const knife = guardian ? createSunBlade() : blade();
+        if (guardian) knife.add(shape('guardian-glove', fallbackHand));
         knife.position.set(0.3 * sign, -0.235, -0.59);
         knife.scale.x = sign;
         knife.rotation.set(-0.43, 0, -sign * 0.185);

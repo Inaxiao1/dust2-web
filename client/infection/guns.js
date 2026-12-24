@@ -1,5 +1,5 @@
 import { getStaticRuntime } from '../../shared/static-runtime.js';
-import * as T from 'three';
+import { mountSunBlade, mirrorGrip, wristPose, edgeWake } from './sun-blades.js';
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { readRoomModel } from '../role-models.js';
 import { ViewWeapon, loadWeaponAnimations } from '../viewmodel.js';
@@ -14,11 +14,10 @@ import { readLocalEquipment } from '../toy-cloud-progress.js';
 // First-person human weapons use the team's rig, assets, LRU and glove binding.
 // The guardian needs a distinct cache entry with two blades and a mirrored grip.
 export class InfectionWeapons extends ViewWeapon {
-  constructor(camera, blade) {
+  constructor(camera) {
     const motion = new Map();
     super(camera, { animationsFor: (id) => motion.get(id) });
     this.motion = motion;
-    this.blade = blade;
     this.equipment = readLocalEquipment();
     this.ready = new Map();
     this.loading = new Map();
@@ -118,29 +117,18 @@ export class InfectionWeapons extends ViewWeapon {
     const item = super.build(id, stock, agentId, gloveId, { family: 'knife', animations: this.motion.get('dual') });
     item.skinId = skinId;
     item.weapon.visible = false;
-    const root = item.root;
-    root.updateMatrixWorld(true);
-    for (const side of [-1, 1]) {
-      const right = side === 1;
-      const hand = item.arms.getObjectByName(right ? 'hand_R' : 'hand_L');
-      const edge = this.blade(false);
-      const forward = new T.Vector3(right ? -0.18 : 0.03, 0.62, 0.79).normalize();
-      const across = new T.Vector3(-1, 0, 0);
-      const normal = across.clone().cross(forward).normalize();
-      across.crossVectors(forward, normal);
-      const grip = new T.Matrix4().makeBasis(across, forward, normal);
-      grip.setPosition(right ? -0.089 : 0.199, right ? -0.112 : -0.145, right ? 0.492 : 0.569);
-      const inv = new T.Matrix4().copy(hand.matrixWorld).invert().multiply(root.matrixWorld);
-      inv.multiply(grip).decompose(edge.position, edge.quaternion, edge.scale);
-      edge.scale.multiplyScalar(0.88);
-      hand.add(edge);
-    }
-    item.pairs = [];
-    item.arms.traverse((bone) => {
-      if (!/^finger_.*_R$/.test(bone.name)) return;
-      const other = item.arms.getObjectByName(bone.name.slice(0, -1) + 'L');
-      if (other) item.pairs.push([bone, other]);
-    });
+    item.pairs = mirrorGrip(item.arms);
+    item.blades = [-1, 1].map((side) =>
+      mountSunBlade(item.arms.getObjectByName(side === 1 ? 'hand_R' : 'hand_L'), side, true),
+    );
+    item.wrists = item.blades.map((blade, i) => wristPose(blade, i === 0 ? -1 : 1));
+    item.wakes = item.blades.map((blade) => edgeWake(item.root, blade));
+    const release = item.release;
+    item.release = () => {
+      for (const wake of item.wakes) wake.dispose();
+      for (const blade of item.blades) blade.traverse((m) => m.material.dispose());
+      release();
+    };
     return item;
   }
   update(dt, player, ...options) {
@@ -155,9 +143,25 @@ export class InfectionWeapons extends ViewWeapon {
         this.throwUntil = player.throwUntil;
       }
     } else if (player?.weapon !== 'hegrenade') this.throwUntil = 0;
+    this.restoreGrip();
     super.update(dt, player, ...options);
-    if (this.active?.pairs)
-      for (const [right, left] of this.active.pairs) left.quaternion.copy(right.quaternion);
+    if (this.active?.blades) {
+      const { pairs, blades, wrists, wakes, actionName, current } = this.active;
+      for (const [right, left] of pairs) left.quaternion.copy(right.quaternion);
+      const swing = actionName === 'heavy' || actionName === 'shoot' || actionName === 'shoot2';
+      const pulse =
+        swing && current ? Math.max(0, Math.sin((Math.PI * current.time) / current.getClip().duration)) : 0;
+      for (const wrist of wrists) wrist.apply();
+      for (const wake of wakes) wake.update(swing, dt);
+      for (const blade of blades) {
+        const { seconds, strike } = blade.material.uniforms;
+        seconds.value += dt;
+        strike.value = pulse;
+      }
+    }
+  }
+  restoreGrip() {
+    if (this.active?.wrists) for (const wrist of this.active.wrists) wrist.restore();
   }
   dispose() {
     if (this.controller.signal.aborted) return;
@@ -171,6 +175,8 @@ export class InfectionWeapons extends ViewWeapon {
     this.appearance = null;
   }
   reset() {
+    this.restoreGrip();
+    if (this.active?.wakes) for (const wake of this.active.wakes) wake.update(false, 0);
     this.group.visible = false;
     this.rig.clear();
     this.active = null;

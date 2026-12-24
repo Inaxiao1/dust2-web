@@ -1,3 +1,5 @@
+import { mountSunBlade, mirrorGrip } from './sun-blades.js';
+import { loadedSkin, requestSkin, weaponSkinId } from '../skin-assets.js';
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { getStaticRuntime } from '../../shared/static-runtime.js';
 import { PlayerModel } from '../models.js';
@@ -90,9 +92,8 @@ export function squadMember(source, guard, shape, blade, geometry) {
     lastZ,
     vx = 0,
     vz = 0;
-  if (guard) {
-    for (const side of [-1, 1]) attachBlade(side);
-  }
+  const grip = guard ? mirrorGrip(node) : null;
+  const blades = guard ? [mountSunBlade(left, -1), mountSunBlade(right, 1)] : null;
   function attachBlade(side) {
     const knife = blade(false);
     knife.position.set(-side * 0.078, 0.025, 0.007);
@@ -130,6 +131,11 @@ export function squadMember(source, guard, shape, blade, geometry) {
       lastX = p.x;
       lastZ = p.z;
       const near = !guard && !throwing && detailed && !geometry.disabled;
+      // The held prop already covers loading. Don't fetch an extra cosmetic
+      // fallback while the remote starter model is decoding.
+      const skinId = near ? weaponSkinId(id, null) : null;
+      const ready = near && (!skinId || !!loadedSkin(skinId));
+      if (near && !ready) requestSkin(skinId);
       actor.updatePose(
         {
           alive: true,
@@ -146,9 +152,14 @@ export function squadMember(source, guard, shape, blade, geometry) {
           reloadRemaining: p.reloadUntil ? Math.max(0, p.reloadUntil - serverTime) : 0,
         },
         dt,
-        { showWeapon: near }
+        { showWeapon: ready }
       );
-      if (guard) return;
+      if (guard) {
+        // Third-person blades share the same, frame-wide sweep.
+        blades[0].material.uniforms.seconds.value = t;
+        for (const [r, l] of grip) l.quaternion.copy(r.quaternion);
+        return;
+      }
       if (actor.gun.visible && !geometry.apply(actor.weaponSpec.visual)) actor.gun.visible = false;
       if (id !== weapon) {
         fallback?.removeFromParent();
