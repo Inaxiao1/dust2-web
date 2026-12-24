@@ -3,25 +3,17 @@
 import { AnimationMixer, Box3, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-export const infectionModels = Object.freeze({
-  alpha: 'Terminator_Tank',
-  carrier: 'Ghost_Hunter',
-});
+import { disposeInstanceAnimation, disposeModelSource } from './resource-lifecycle.js';
+import { infectionModelPath } from '../shared/infection-models.js';
+export { infectionModels, infectionModelPath } from '../shared/infection-models.js';
 
-export function infectionModelPath(role, view) {
-  if (typeof role !== 'string' || !Object.hasOwn(infectionModels, role) || !['first', 'third'].includes(view)) {
-    throw new RangeError('Invalid infected role or perspective');
-  }
-  return infectionModels[role] + '/' + (view === 'first' ? 'FirstPerson' : 'ThirdPerson') + '.glb';
-}
-
-export async function parseInfectionModel(role, view, bytes) {
+export async function parseInfectionModel(role, view, bytes, material) {
   infectionModelPath(role, view);
-  const { scene, animations } = await new GLTFLoader().parseAsync(bytes, '');
+  const { scene, animations, parser } = await new GLTFLoader().parseAsync(bytes, '');
   const mixer = new AnimationMixer(scene);
-  const clips = new Map(animations.map(c => [c.name, c]));
+  const clips = new Map(animations.map((c) => [c.name, c]));
   const meshes = [];
-  scene.traverse(o => {
+  scene.traverse((o) => {
     if (!o.isSkinnedMesh) return;
     meshes.push(o);
     o.frustumCulled = false;
@@ -44,32 +36,47 @@ export async function parseInfectionModel(role, view, bytes) {
     }
     return box;
   }
+  let disposed = false;
   function dispose() {
-    mixer.stopAllAction();
-    mixer.uncacheRoot(scene);
-    scene.removeFromParent();
-    const resources = new Set();
-    for (const m of meshes) {
-      resources.add(m.skeleton);
-      resources.add(m.geometry);
-      for (const mat of [m.material].flat()) {
-        resources.add(mat);
-        for (const value of Object.values(mat)) if (value?.isTexture) resources.add(value);
-      }
-    }
-    for (const resource of resources) {
-      resource.dispose();
-      if (resource.isTexture) resource.image?.close?.();
-    }
+    if (disposed) return;
+    disposed = true;
+    disposeInstanceAnimation(mixer, scene);
+    disposeModelSource(scene, material);
   }
   if (!meshes.length || !clips.has('Idle')) {
     dispose();
     throw new Error('Expected rigged infected model with an Idle animation');
   }
+  if (material) {
+    if (
+      view !== 'first' ||
+      !material.isMaterial ||
+      meshes.length !== 1 ||
+      parser.json.materials?.length ||
+      parser.json.images?.length
+    ) {
+      dispose();
+      throw Error('Unexpected shared material layout');
+    }
+    // GLTFLoader allocates a default material for an untextured primitive.
+    meshes[0].material.dispose();
+    meshes[0].material = material;
+  }
   play('Idle');
   // First-person assets face +Z. A Three.js camera looks along local -Z.
   if (view === 'first') scene.rotation.y = Math.PI;
   const box = bounds();
-  return { scene, mixer, clips, meshes, play, bounds, dispose,
-    height: box.getSize(new Vector3()).y, ground: box.min.y };
+  const sharedMaterial = meshes.length === 1 && meshes[0].material?.isMaterial ? meshes[0].material : null;
+  return {
+    scene,
+    mixer,
+    clips,
+    meshes,
+    play,
+    bounds,
+    dispose,
+    sharedMaterial,
+    height: box.getSize(new Vector3()).y,
+    ground: box.min.y,
+  };
 }

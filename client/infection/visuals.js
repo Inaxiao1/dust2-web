@@ -10,6 +10,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parseInfectionModel } from '../infection-models.js';
+import { RoleModels } from '../role-models.js';
+import {
+  disposeInstanceAnimation,
+  disposeInstanceSkeletons,
+  disposeModelSource,
+} from '../resource-lifecycle.js';
 
 // Append after reading the GLB's baked vertex shading. Share existing texture
 // batches and UV scale, so closing a passage costs no new texture or draw call.
@@ -327,37 +333,27 @@ function soldier(spec) {
   return root;
 }
 export async function prepareAssets(models, signal) {
-  const sources = {};
+  const roles = new RoleModels(models, parseInfectionModel, { signal });
+  const sources = {
+    roles,
+    dispose() {
+      signal?.removeEventListener('abort', sources.dispose);
+      roles.dispose();
+      disposeModelSource(sources.squad?.scene);
+      sources.squad = null;
+    },
+  };
+  // The other boot task (arena) may fail before the renderer owns these sources.
+  signal?.addEventListener('abort', sources.dispose, { once: true });
   const squad = squadAssets(signal)
     .then((v) => {
-      sources.squad = v;
+      if (signal?.aborted) disposeModelSource(v.scene);
+      else sources.squad = v;
     })
     .catch((e) => {
       if (!signal?.aborted) console.warn('备用队员模型', e.message);
     });
-  const loads = new Map();
-  function load(role, view) {
-    const url = models[role]?.[view],
-      id = role + view;
-    if (!url) return;
-    if (!loads.has(id))
-      loads.set(
-        id,
-        (async () => {
-          try {
-            const response = await fetch(new URL(url.replace(/^\//, ''), location.href), { signal });
-            if (!response.ok) throw Error('HTTP ' + response.status);
-            sources[id] = await parseInfectionModel(role, view, await response.arrayBuffer());
-          } catch (error) {
-            if (!signal?.aborted) console.warn('角色使用简模', role, view, error.message);
-          }
-        })()
-      );
-    return loads.get(id);
-  }
-  sources.requestArms = (role) => load(role, 'first');
-  await Promise.all(Object.keys(models).map((role) => load(role, 'third')));
-  await squad;
+  await Promise.all([squad, ...Object.keys(models).map((role) => roles.request(role, 'third'))]);
   return sources;
 }
 // Share geometry and materials across transient effects and across rounds.
@@ -388,7 +384,7 @@ function remote(spec, sources, weaponGeometry) {
       },
     };
   }
-  const src = sources[spec.model + 'third'],
+  const src = sources.roles.get(spec.model, 'third'),
     node = new T.Group();
   const model = src ? clone(src.scene) : soldier(spec);
   node.add(model);
@@ -429,8 +425,8 @@ function remote(spec, sources, weaponGeometry) {
     },
     dispose() {
       node.removeFromParent();
-      mixer?.stopAllAction();
-      model.traverse((o) => o.skeleton?.dispose());
+      disposeInstanceAnimation(mixer, model);
+      disposeInstanceSkeletons(model);
     },
   };
 }
@@ -463,6 +459,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
   viewScene.add(viewCam);
   const guns = new InfectionWeapons(viewCam, blade);
   let hand,
+    fallbackAt = 0,
     weapon = '',
     src,
     lastClip = '',
@@ -471,20 +468,29 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
     tilt = 0;
   function showWeapon(spec, id) {
     if (spec.base === 'guardian') id = 'dual';
-    const loaded = sources[spec.model + 'first'];
+    const loaded = sources.roles.get(spec.model, 'first');
     const key = spec.base + '-' + spec.model + '-' + id + '-' + guns.ready.has(id) + '-' + !!loaded;
     if (!spec.claw && id && !guns.ready.has(id)) guns.preload(id);
-    if (weapon === key) return;
+    if (weapon === key) {
+      if (hand && !hand.visible && performance.now() >= fallbackAt) hand.visible = true;
+      return;
+    }
     hand?.removeFromParent();
     weapon = key;
     src = loaded;
-    if (!src && spec.model) sources.requestArms?.(spec.model);
+    if (!src && spec.model) sources.roles.request(spec.model, 'first');
     lastClip = '';
     hand = new T.Group();
     native = guns.ready.has(id);
     if (!native) guns.reset();
     if (src) hand.add(src.scene);
     else if (spec.claw) {
+      // Avoid flashing block hands during a fast swap. A missing or stalled
+      // download still gets a playable silhouette after this short grace period.
+      if (spec.model) {
+        fallbackAt = performance.now() + 350;
+        hand.visible = false;
+      }
       for (const sign of [-1, 1]) {
         const claw = shape('claw', (b) => {
           b(0x2b3539, 0, 0, 0, 0.115, 0.09, 0.17);
@@ -512,12 +518,14 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
   }
   return {
     preload: (id) => guns.preload(id),
+    prewarm: () => sources.roles.prewarm(),
     dispose() {
       this.reset();
       traces.dispose();
       lighting?.dispose();
       guns.dispose();
       weaponGeometry.dispose();
+      sources.dispose();
     },
     inspect: () => native && guns.inspect(),
     fire(id) {
@@ -537,6 +545,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
       traces.clear();
       viewerId = null;
       hand?.removeFromParent();
+      hand = src = null;
       weapon = '';
     },
     event(e, me, time, predicted = false) {

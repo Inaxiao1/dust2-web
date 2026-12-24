@@ -15,7 +15,8 @@ import { navigation } from './bots.js';
 import { resolveRoster } from '../infection-round.js';
 import { Room } from './rooms.js';
 import { tickRate, protocol, infectionRoles } from '../../shared/infection.js';
-import { infectionModelPath } from '../../client/infection-models.js';
+import { infectionModelPath } from '../../shared/infection-models.js';
+import { registerRoleModels } from '../role-models.js';
 
 const base = fileURLToPath(new URL('../../', import.meta.url));
 // shared/physics.js has one global collision world per JS worker.
@@ -93,29 +94,11 @@ async function createHost({
     : entry;
   files.set('/', ['text/html; charset=utf-8', html.replace('<!-- match-ui -->', () => shared[1])]);
   if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
-  const models = {};
-  for (const role of new Set(
-    Object.values(catalog)
-      .map((r) => r.model)
-      .filter(Boolean)
-  )) {
-    models[role] = {};
-    for (const view of ['first', 'third']) {
-      const file = resolve(
-        root,
-        'InfectionActors',
-        view === 'first' ? 'Fitted' : '.',
-        infectionModelPath(role, view)
-      );
-      const url = '/' + role + '-' + view + '.glb';
-      try {
-        files.set(url, ['model/gltf-binary', await readFile(file)]);
-        models[role][view] = url;
-      } catch (e) {
-        if (e.code !== 'ENOENT') throw e;
-      }
-    }
-  }
+  const models = await registerRoleModels(files, catalog, (role, view) =>
+    readFile(
+      resolve(root, 'InfectionActors', view === 'first' ? 'Fitted' : '.', infectionModelPath(role, view))
+    )
+  );
   files.set('/config', [
     'application/json',
     JSON.stringify({

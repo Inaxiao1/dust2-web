@@ -20,6 +20,8 @@ const browser = await chromium.launch({
 let h;
 const errors = [];
 const delayed = process.env.INFECTION_QA_DELAY === '1';
+const hands = process.env.QA_HANDS || 'auto';
+assert.ok(['auto', 'save', 'fallback'].includes(hands));
 // Model an ordered WebSocket stream with deterministic jitter in each direction.
 // No changes to the server's tick rate, input handling or reconnect policy.
 let recovery = 'idle';
@@ -90,6 +92,15 @@ try {
   assert.match(await offline.textContent('#stats'), /幸存方胜/);
   await offline.close();
   const src = 'http://127.0.0.1:' + h.port;
+  const { models } = await (await fetch(src + '/config')).json();
+  const haveRigs = !!models.alpha?.rig && !!models.carrier?.rig;
+  const armTransfers = (page) =>
+    page.evaluate(() =>
+      performance
+        .getEntriesByType('resource')
+        .filter((x) => /\/(alpha|carrier)-(rig|first)\.glb/.test(x.name))
+        .map((x) => ({ path: new URL(x.name).pathname, bytes: x.encodedBodySize, raw: x.decodedBodySize }))
+    );
   const pages = await Promise.all(
     [false, true].map(async (touch) => {
       const p = await browser.newPage({
@@ -97,6 +108,17 @@ try {
         hasTouch: touch,
         isMobile: touch,
       });
+      await p.addInitScript((mode) => {
+        performance.setResourceTimingBufferSize(2000);
+        Object.defineProperty(navigator, 'connection', {
+          value: { saveData: mode === 'save', effectiveType: '4g' },
+        });
+      }, hands);
+      if (hands === 'fallback') {
+        await p.route('**/*-rig.glb*', (route) =>
+          route.fulfill({ contentType: 'model/gltf-binary', body: 'invalid rig' })
+        );
+      }
       p.on('pageerror', (e) => {
         errors.push(e.message);
         console.log('page error', e.message);
@@ -283,6 +305,11 @@ try {
     target: t.id,
     targetLife: t.state.life,
   });
+  if (haveRigs) {
+    const first = await armTransfers(mb);
+    assert.equal(first.filter((x) => x.path.includes('-first.')).length, 0, 'never preload a full view');
+    assert.equal(first.length, hands === 'save' ? 0 : 2, 'respect data saver and preload budget');
+  }
   m.resolve(m.state.time, [infect(t)]);
   await mb.bringToFront();
   await mb.waitForFunction(() => document.querySelector('#identity').textContent.includes('幽灵'));
@@ -336,6 +363,32 @@ try {
     );
   }
   assert.ok(!(await mb.textContent('#toast')).includes('最后防线'), 'previous round announcement cleared');
+  if (haveRigs) {
+    if (hands !== 'auto') {
+      const file = hands === 'save' ? '/alpha-rig.glb' : '/alpha-first.glb';
+      await mb.waitForFunction(
+        (file) =>
+          performance.getEntriesByType('resource').some((entry) => new URL(entry.name).pathname === file),
+        file
+      );
+      await pause(500);
+    }
+    const list = await armTransfers(mb);
+    const expected = hands === 'fallback' ? 'first' : 'rig';
+    const used = list.filter((x) => x.path.includes('-' + expected + '.'));
+    assert.deepEqual(used.map((x) => x.path).sort(), [
+      '/alpha-' + expected + '.glb',
+      '/carrier-' + expected + '.glb',
+    ]);
+    assert.equal(list.length, expected === 'rig' ? 2 : 4, 'a versioned file is requested at most once');
+    if (expected === 'rig') {
+      for (const { path, bytes, raw } of used) {
+        assert.equal(raw, models[path.split('-')[0].slice(1)].rigBytes);
+        assert.ok(bytes > 0 && bytes < raw);
+      }
+    }
+    console.log('first-person', hands, JSON.stringify(list));
+  }
   await mb.screenshot({ path: output + '/shield.jpg', quality: 93 });
   await skillKey.tap();
   await wait(() => leader.state.shieldUntil > next.state.time, 'shield with hidden inspect');

@@ -101,6 +101,9 @@ function release(intentional) {
   disposed = true;
   playing = connected = false;
   unbindPage();
+  renderer?.setAnimationLoop(null);
+  models?.dispose();
+  models = null;
   session.end();
   clearInterval(inputTimer);
   clearInterval(frameWatchdog);
@@ -110,8 +113,6 @@ function release(intentional) {
   if (intentional) old?.close(1000, 'leave');
   else old?.close();
   input.stop();
-  renderer?.setAnimationLoop(null);
-  models?.dispose();
   sound.reset();
   audio.stopAll();
   audio.ctx?.close?.()?.catch?.(() => {});
@@ -641,6 +642,7 @@ function connect() {
     lastFrame = time();
     const prev = state;
     state = next;
+    if (!prev) models.prewarm();
     if (lastFrame >= nextPing && ws.readyState === 1 && ws.bufferedAmount < 16384) {
       nextPing = lastFrame + 2;
       ws.send(JSON.stringify(snapshots.attach({ type: 'ping', time: performance.now() })));

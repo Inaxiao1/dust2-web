@@ -2,12 +2,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadedSkin, requestSkin } from '../skin-assets.js';
 import { STARTER_SKINS } from '../../shared/progression.js';
 import { PlayerModel } from '../models.js';
+import { disposeModelSource } from '../resource-lifecycle.js';
 import { preparePlayerRig } from '../player-assets.js';
 
 // Reuse the standard rig preparation with the two files served by this map.
 export async function squadAssets(signal) {
   const loader = new GLTFLoader();
-  const [agent, motions] = await Promise.all(
+  const [agent, motions] = await Promise.allSettled(
     ['squad', 'stances'].map(async (key) => {
       const url = new URL('gear/' + key, location.href);
       const response = await fetch(url, { signal });
@@ -15,9 +16,17 @@ export async function squadAssets(signal) {
       return loader.parseAsync(await response.arrayBuffer(), new URL('.', url).href);
     })
   );
-  if (!motions.animations.some((c) => c.name === 'rifle/idle') || !agent.scene.getObjectByName('wpn'))
-    throw Error('缺少持枪姿态');
-  return preparePlayerRig({ scene: agent.scene }, motions);
+  const scene = agent.value?.scene;
+  try {
+    if (agent.status === 'rejected') throw agent.reason;
+    if (motions.status === 'rejected') throw motions.reason;
+    if (!motions.value.animations.some((c) => c.name === 'rifle/idle') || !scene.getObjectByName('wpn'))
+      throw Error('缺少持枪姿态');
+    return preparePlayerRig({ scene }, motions.value);
+  } catch (error) {
+    disposeModelSource(scene);
+    throw error;
+  }
 }
 
 // The local weapon bone points along X with Z up. Keep an inexpensive silhouette
