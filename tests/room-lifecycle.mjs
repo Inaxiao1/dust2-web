@@ -99,3 +99,21 @@ test('queued players survive an outage across rounds, and a late socket close ca
   assert.equal(room.lifetime.empty, true);
   assert.equal(room.match.actors.get(back.id).bot, true);
 });
+
+import { roomAdmissionError } from '../server/room-access.js';
+
+test('shared admission distinguishes a live retained actor from a saved loadout', () => {
+  const seat = { existing: true, resumeOnly: true, resumeToken: 'reserved', playerUid: 'player' };
+  const room = { joinable: false, password: 'private',
+    hasValidResumeToken: (token, uid) => token === 'reserved' && uid === 'player' };
+  assert.equal(roomAdmissionError(undefined, seat).code, 'ROOM_GONE');
+  assert.equal(roomAdmissionError(undefined, { resumeOnly: true }).code, 'RESUME_EXPIRED');
+  assert.equal(roomAdmissionError(room, seat).code, 'ROOM_UNAVAILABLE');
+  room.holdsSeat = token => token === 'reserved';
+  assert.equal(roomAdmissionError(room, seat), null);
+  assert.equal(roomAdmissionError(room, { ...seat, playerUid: 'other' }).code, 'RESUME_IDENTITY_MISMATCH');
+  assert.equal(roomAdmissionError(room, { ...seat, resumeToken: 'expired' }).code, 'RESUME_EXPIRED');
+  room.joinable = true;
+  assert.equal(roomAdmissionError(room, { existing: true }).code, 'PASSWORD_REQUIRED');
+  assert.equal(roomAdmissionError(room, { existing: true, password: 'private' }), null);
+});

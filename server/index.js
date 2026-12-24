@@ -1,6 +1,6 @@
 import { workerTelemetry } from './worker-telemetry.js';
 import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from './afk.js';
-import { newRoomCode, roomPassword, roomPasswordError, tokensMatch } from './room-access.js';
+import { newRoomCode, roomPassword, roomAdmissionError, tokensMatch } from './room-access.js';
 import { isMusicKit, roomMusicKits } from '../shared/music-kits.js';
 import {snapshotForSide,snapshotForPlayer} from './snapshot-view.js';
 import { createServer } from 'node:http';
@@ -557,23 +557,14 @@ export async function startGameServer({
         }
         if (!settings.room) settings.room = newRoomCode(rooms);
         let room = rooms.get(settings.room), created = false;
-        if(effectiveMsg.existing===true&&!room){error(socket,'ROOM_GONE','房间已经关闭，请在大厅选择有玩家的房间。');return;}
-        // Automatic recovery cannot silently turn a temporary disconnection
-        // into a second player or a fresh scoreboard entry.
-        if (effectiveMsg.resumeOnly === true && !room?.hasValidResumeToken(settings.resumeToken,settings.playerUid)) {
-          if (settings.resumeToken && room && [...room.clients.values()].some(s=>s.resumeToken===settings.resumeToken)) {
-            socket.close(4010,'原连接正在释放');
-          } else {
-            error(socket,'RESUME_EXPIRED','席位已释放，请重新加入房间。');
-          }
-          return;
-        }
-        if (room && effectiveMsg.existing === true && !room.joinable) {
-          error(socket,'ROOM_UNAVAILABLE','房间已满或对局已结束，请在大厅重新选择。'); return;
-        }
-        const passwordError = roomPasswordError(room, settings);
-        if (passwordError) {
-          error(socket, passwordError.code, passwordError.message);
+        const admission = roomAdmissionError(room, {
+          ...settings, existing: effectiveMsg.existing === true, resumeOnly: effectiveMsg.resumeOnly,
+        });
+        if (admission) {
+          if (admission.code === 'RESUME_EXPIRED' && settings.resumeToken && room &&
+              [...room.clients.values()].some(s => s.resumeToken === settings.resumeToken)) {
+            socket.close(4010, '原连接正在释放');
+          } else error(socket, admission.code, admission.message);
           return;
         }
         const skipLegacyUdpCosmeticsBounce = socket.transport === 'udp' && effectiveMsg.rtcAsyncClose !== 1;

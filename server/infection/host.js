@@ -1,7 +1,7 @@
 import { workerTelemetry } from '../worker-telemetry.js';
 import { leftMatch, retireVacantRoom } from '../room-lifecycle.js';
 import { createRoomLoop } from '../room-loop.js';
-import { newRoomCode, roomPassword, roomPasswordError } from '../room-access.js';
+import { newRoomCode, roomPassword, roomAdmissionError } from '../room-access.js';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { clusterIpHash, formatBanRemaining } from '../ban-store.js';
@@ -307,49 +307,17 @@ async function createHost({
           }
           const code = typeof join.room === 'string' ? join.room.trim().toUpperCase() : '';
           const password = roomPassword(join.password);
-          if (join.existing || code || join.resumeToken) {
-            room = rooms.get(code);
-            if (!room) {
-              return socket.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'ROOM_GONE',
-                  message: '房间已经关闭，请返回大厅重新选择',
-                })
-              );
-            }
-            const resumePeer = join.resumeToken ? room.peers.get(join.resumeToken) : null;
-            const resumeIdentityMismatch = Boolean(
-              resumePeer && !room.hasValidResumeToken(join.resumeToken, join.playerUid)
-            );
-            if (resumeIdentityMismatch) {
-              return socket.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'RESUME_IDENTITY_MISMATCH',
-                  message: '恢复席位与当前账号不匹配，请返回大厅重新加入。',
-                })
-              );
-            }
-            if (join.resumeOnly === true && !room.hasValidResumeToken(join.resumeToken, join.playerUid)) {
-              return socket.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'RESUME_EXPIRED',
-                  message: '席位已释放，请重新加入房间。',
-                })
-              );
-            }
-            const passwordError = roomPasswordError(room, { ...join, password });
-            if (passwordError) return socket.send(JSON.stringify(passwordError));
-          } else {
+          const existing = Boolean(join.existing || code || join.resumeToken);
+          room = existing ? rooms.get(code) : undefined;
+          const admission = roomAdmissionError(room, { ...join, existing, password });
+          if (admission) {
+            // Preserve the existing wire code for older infection clients.
+            if (admission.code === 'ROOM_UNAVAILABLE') admission.code = 'ROOM_FULL';
+            return socket.send(JSON.stringify(admission));
+          }
+          if (!room) {
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
             room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password, antiCheat, telemetry });
-          }
-          if (!room.hasValidResumeToken(join.resumeToken, join.playerUid) && !room.directoryEntry().joinable) {
-            return socket.send(
-              JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
-            );
           }
           const clientIpHash = gateway && /^[a-f0-9]{12}$/.test(request.headers['x-cs2-client-ip-hash'])
             ? request.headers['x-cs2-client-ip-hash'].slice(0, 16)

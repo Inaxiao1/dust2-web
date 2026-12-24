@@ -216,6 +216,12 @@ export class Room {
     peer.chatRate = speaker.chatRate;
     return result;
   }
+  holdsSeat(token) {
+    return this.peers.has(token);
+  }
+  get joinable() {
+    return this.peers.size < this.match.actors.size;
+  }
   directoryEntry() {
     const capacity = this.match.actors.size;
     const humans = [...this.peers.values()].filter((p) => p.socket).length;
@@ -226,7 +232,7 @@ export class Room {
       capacity,
       bots: capacity - humans,
       locked: Boolean(this.password),
-      joinable: this.peers.size < capacity,
+      joinable: this.joinable,
       phase: this.match.state.phase,
       round: this.round,
     };
