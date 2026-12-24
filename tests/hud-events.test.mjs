@@ -179,12 +179,17 @@ test('HUD.event processes shot, hit, and kill events cleanly without throwing Re
     }, snapshot, 'p1');
     assert.equal(killFeed.children.length, 2);
 
-    // Clean up timers so node:test exits cleanly.
-    clearTimeout(hud.hitTimer);
-    clearTimeout(hud.damageTimer);
-    clearTimeout(hud.killTimer);
-    clearTimeout(hud.toastTimer);
+    // A new round may arrive before the old feedback timers expire.
+    hud.toast('上一局');
     hud.reset();
+    assert.equal(killFeed.children.length, 0);
+    assert.equal(byId.get('toast').textContent, '');
+    assert.equal(byId.get('toast').style.opacity, '0');
+    assert.equal(hitmarker.style.opacity, '0');
+    assert.equal(hitDamage.style.opacity, '0');
+    assert.equal(hitDamage.textContent, '');
+    assert.equal(damageVignette.style.opacity, '0');
+    assert.equal(killConfirm.classList.contains('visible'), false);
   } finally {
     globalThis.document = prevDoc;
     globalThis.Image = prevImage;
@@ -202,6 +207,7 @@ test('shared HUD frame retains latency meaning, loadout and team state across ro
     .map(id => [id, makeElement('span',id)]));
   const hud = Object.assign(Object.create(HUD.prototype), {
     elements, feed: [], seenEvents: new Set(), revealed: new Map(),
+    deathScreen: {reset() {}}, killCards: {reset() {}},
     loadout: { update(self) { this.weapon = self.weapon; } },
     updateVitals(self, meta) { this.hint = meta.labels?.hint; },
   });

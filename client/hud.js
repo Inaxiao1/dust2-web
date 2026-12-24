@@ -84,12 +84,7 @@ export class HUD {
   // Common frame for all modes. Round objectives and death presentation stay with the ruleset.
   updateFrame(snapshot, self, {time = now(), modeLabel, boardLabel, labels, ping = null, fps = null, transport, equippedSkins = null} = {}) {
     if (this.snapshotTime !== snapshot.time || this.lastSnapshot?.room !== snapshot.room) {
-      if (this.lastSnapshot && this.lastSnapshot.room !== snapshot.room) {
-        this.revealed.clear();
-        this.seenEvents.clear();
-        for (const entry of this.feed) { clearTimeout(entry.timer); entry.node.remove(); }
-        this.feed = [];
-      }
+      if (this.lastSnapshot && this.lastSnapshot.room !== snapshot.room) this.reset();
       this.snapshotTime = snapshot.time;
       this.receivedAt = time;
     }
@@ -394,9 +389,17 @@ export class HUD {
     this.killCards.reset();
     this.seenEvents.clear(); this.revealed.clear(); this.combo = 0; this.lastKillAt = -Infinity;
     for (const entry of this.feed) { clearTimeout(entry.timer); entry.node.remove(); }
-    this.feed = []; this.lastSnapshot = null; this.snapshotTime = null; this.lastRadar = -Infinity;
+    this.feed = []; this.lastSnapshot = null; this.lastSelf=null; this.myId=null;
+    this.snapshotTime = null; this.lastRadar = -Infinity;
     this.boardKey='';this.rosterKey='';
-    clearTimeout(this.killTimer); this.elements['kill-confirm']?.classList.remove('visible', 'expire');
+    for(const timer of [this.killTimer, this.toastTimer, this.hitTimer, this.damageTimer])clearTimeout(timer);
+    this.elements['kill-confirm']?.classList.remove('visible', 'expire');
+    for(const id of ['toast', 'hitmarker', 'hit-damage', 'damage-vignette']){
+      const el=this.elements[id];
+      if(el)el.style.opacity='0';
+    }
+    this.text('toast','');
+    this.text('hit-damage','');
   }
 
   confirmKill(event, victim,snapshot) {

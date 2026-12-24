@@ -206,7 +206,8 @@ try {
   await mb.waitForFunction(() => document.querySelector('#slot3').classList.contains('selected'));
   await mb.tap('#touch-controls [data-action=primary]');
   await wait(() => t.kit.slot === 0, 'main');
-  await pause(650);
+  // Let the full equip animation settle before capturing the default HUD.
+  await pause(1600);
   await mb.screenshot({ path: output + '/mobile.jpg' });
   for (const [width, height] of [
     [320, 568],
@@ -334,6 +335,8 @@ try {
       'skill center receives input'
     );
   }
+  assert.ok(!(await mb.textContent('#toast')).includes('最后防线'), 'previous round announcement cleared');
+  await mb.screenshot({ path: output + '/shield.jpg', quality: 93 });
   await skillKey.tap();
   await wait(() => leader.state.shieldUntil > next.state.time, 'shield with hidden inspect');
   assert.equal(
@@ -367,6 +370,24 @@ try {
   await mb.tap('.touch-alt');
   await mb.waitForFunction((before) => document.querySelector('#identity').textContent === before, watching);
   console.log('touch spectator cycling ok');
+  // Spectator CSS also hides equipment. Verify that the user's own layout
+  // still hides inspect after the player is alive with an ordinary kit.
+  const again = (r.match = new InfectionMatch({ ...r.options, round: ++r.round, seed: 1 }));
+  for (const actor of again.actors.values()) again.link(actor.id, true);
+  r.baseline = null;
+  await mb.waitForFunction(
+    () =>
+      document.querySelector('#phase').textContent.includes('准备阶段') &&
+      !document.body.classList.contains('touch-spectator')
+  );
+  await mb.waitForSelector('#touch-controls [data-action=primary]:enabled');
+  assert.equal(await inspect.evaluate((el) => el.hidden), false, 'inspect is allowed for the new human role');
+  assert.equal(await inspect.isVisible(), false, 'saved hidden preference is reapplied');
+  assert.equal(await inspect.getAttribute('data-layout-fallback'), null);
+  assert.equal(await mb.evaluate(() => localStorage.getItem('dust2.touch-layout.v1')), savedLayout);
+  await mb.tap('#touch-controls [data-action=knife]');
+  await wait(() => again.actors.get(t.id).kit.slot === 2, 'touch switch in warmup');
+  console.log('fresh human kit, hidden inspect and warmup weapon switch ok');
   await mb.tap('#touch-controls [data-action=menu]');
   await mb.tap('#leave-button');
   await mb.waitForURL(src + '/perf/');
