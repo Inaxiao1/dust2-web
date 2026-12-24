@@ -2,7 +2,7 @@ import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
 import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
-import { shotPose, loadout, combat, Drops, fly, push } from './combat.js';
+import { shotPose, loadout, selectWeapon, combat, Drops, fly, push } from './combat.js';
 import { spawnFor } from './maps.js';
 import { defenses, think } from './bots.js';
 
@@ -256,6 +256,9 @@ export class InfectionMatch {
         }
     };
     if (!fighting) {
+      for (const a of alive) {
+        if (!a.bot && a.state.disconnectedAt === null && a.input.slot !== undefined) selectWeapon(a);
+      }
       release();
       return;
     }

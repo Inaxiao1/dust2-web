@@ -549,3 +549,35 @@ test('seat acknowledges only sent frames for this life, and reconnect clears the
   assert.ok(input(22, 1));
   assert.equal(actor.input.viewTime, null);
 });
+
+test('warmup accepts short weapon selections without firing, throwing or consuming ammunition', async () => {
+  const m = new InfectionMatch({ map: await loadMap('depot', root) });
+  const a = m.actors.values().next().value;
+  m.link(a.id, true);
+  m.step();
+  const rounds = a.kit.slots.map((slot) => slot.ammo);
+  const grenades = a.kit.grenades;
+  for (const [slot, weapon] of [
+    [2, 'knife'],
+    [1, 'deagle'],
+    [0, 'ak47'],
+  ]) {
+    press(m, a, { slot, fire: true, throw: true, skill: true, alt: true });
+    press(m, a, {});
+    m.step();
+    assert.equal(m.state.phase, 'warmup');
+    assert.equal(m.personal(a.id).kit.slot, slot);
+    assert.equal(m.snapshot().players.find((player) => player.id === a.id).weapon, weapon);
+    step(m, 8);
+  }
+  assert.deepEqual(
+    a.kit.slots.map((slot) => slot.ammo),
+    rounds
+  );
+  assert.equal(a.kit.grenades, grenades);
+  assert.equal(
+    m.events.some((e) => ['shot', 'swing', 'heavy', 'blast', 'throw'].includes(e.kind)),
+    false
+  );
+  assert.equal(m.grenades.length, 0);
+});

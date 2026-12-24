@@ -141,10 +141,9 @@ export function push(victim, source, force, head, now) {
   victim.slow = 1 - (head ? 0.56 : 0.37) * strength;
 }
 
-export function combat(a, targets, queue, signal, grenades, history) {
+// Equipping is also legal during preparation, without advancing any attack.
+export function selectWeapon(a) {
   const { input: i, kit, now } = a;
-  const spec = a.spec;
-  if (kit) advanceReload(kit, now);
   if (kit && Number.isInteger(i.slot) && kit.slots[i.slot] && i.slot !== kit.slot && !a.pending) {
     kit.reload = 0;
     kit.continueShell = false;
@@ -152,6 +151,13 @@ export function combat(a, targets, queue, signal, grenades, history) {
     a.triggerWasDown = false;
     a.ready = Math.max(now + EQUIP_SECONDS, a.ready);
   }
+}
+
+export function combat(a, targets, queue, signal, grenades, history) {
+  const { input: i, kit, now } = a;
+  const spec = a.spec;
+  if (kit) advanceReload(kit, now);
+  selectWeapon(a);
   const slot = kit?.slots[kit.slot],
     gun = slot && WEAPONS[slot.id];
   if (!i.fire || i.shotId) a.triggerWasDown = false;
