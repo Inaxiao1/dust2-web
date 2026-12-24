@@ -70,6 +70,16 @@ test(
     const catalog=await json('catalog.json');
     assert.deepEqual(catalog.maps.find(m=>m.id==='de_pyramid').modes,['infection']);
     assert.doesNotMatch(lobby, /infection-entry/);
+    const sameMap = (mode, map) => quick(mode + '&sameMap=1&preferredMap=' + map);
+    const preferred = await sameMap('any','de_pyramid');
+    assert.equal(preferred.mode,'infection');
+    assert.equal(preferred.mapId,'de_pyramid');
+    assert.doesNotMatch(preferred.joinUrl,/winTarget/);
+    for (const [mode, map] of [['defuse','de_pyramid'],['infection','de_dust2'],['any','de_unknown']]) {
+      const rejected = await sameMap(mode,map);
+      assert.equal(rejected.unavailable,true);
+      assert.equal(rejected.joinUrl,undefined);
+    }
     const create = await quick('infection');
     assert.equal(create.action, 'create');
     assert.equal(create.mapId, 'de_pyramid');

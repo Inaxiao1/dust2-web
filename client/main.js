@@ -1,4 +1,4 @@
-import { recommendSameMap, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
+import { SameMapSearch, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
 import '../shared/compat-polyfill.js';
 import {replaceRoomUrl} from './room-history.js';
 import {MatchSession,bindMatchPage} from './match-session.js';
@@ -834,75 +834,49 @@ async function loadGame(audioUnlocked, directoryNavigation=false){
   loaded=true;downloadAbort=null;
 }
 
+function roomSearch(mode){
+  return new SameMapSearch({
+    map:{id:matchSession.mapId},
+    mode:mode||'any',
+    lookup:isPortalMatchRoute?undefined:null,
+    createOnMiss:true,
+  });
+}
 function canAutoSwitchJoin(){
-  return Boolean(
-    autoSwitchSession?.active &&
-    !isOfflineLocal &&
-    !pendingRoomPassword &&
-    autoSwitchSession.attempts < autoSwitchSession.maxAttempts
-  );
+  if(!autoSwitchSession?.available || isOfflineLocal || pendingRoomPassword || stagedJoinTicket)return false;
+  const code=getRoomCode();
+  return !matchSession.ticket(code) && !consumeStagedRoomPassword(matchSession.mapId,code,true);
 }
 async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   if(!canAutoSwitchJoin())return null;
   const current=autoSwitchSession,entry=matchSession.signal;
   const cleanFailed=(failedCode||'').trim().toUpperCase();
-  if(cleanFailed){
-    autoSwitchSession.triedRooms.add(cleanFailed);
-    if(!autoSwitchSession.originalRoom)autoSwitchSession.originalRoom=cleanFailed;
-  }
-  autoSwitchSession.attempts++;
-  const mapId=privateMap?.mapId||'de_dust2';
-  const wantedMode=autoSwitchSession.quickJoin?(autoSwitchSession.mode||'any'):(autoSwitchSession.mode||$('mode').value||'defuse');
   setLoadStage('connect','房间已满，正在自动切换空闲房间…');
   $('loading-error').hidden=true;
   $('loading-spinner').hidden=false;
-  $('load-bytes').textContent=cleanFailed?`房间 ${cleanFailed} 已满或已结束，无需重新加载地图`:(reasonMessage||'当前房间不可用，正在切换');
-  $('load-files').textContent=`自动换房 ${autoSwitchSession.attempts}/${autoSwitchSession.maxAttempts} · 保留当前地图缓存`;
+  $('load-bytes').textContent=cleanFailed?'房间 '+cleanFailed+' 已满或已结束，无需重新加载地图':(reasonMessage||'当前房间不可用，正在切换');
+  $('load-files').textContent='自动换房 '+(current.attempts+1)+'/'+current.maxAttempts+' · 保留当前地图缓存';
   $('load-rate').textContent='';
-  const rec=isPortalMatchRoute ? await recommendSameMap(wantedMode,mapId,current.triedRooms) : null;
-  if(entry?.aborted || entry!==matchSession.signal || current!==autoSwitchSession)return null;
-  if(!rec){
-    const createMode=$('mode').value==='deathmatch'?'deathmatch':'defuse';
-    selectedWinTarget=QUICK_JOIN_WIN_TARGETS[createMode];
-    setRoomCode('');
-    updateModeLabels();
-    lastAutoSwitchNotice={action:'create',from:autoSwitchSession.originalRoom||cleanFailed};
-    return {action:'create',mode:createMode};
-  }
-  if(rec.action==='full'||rec.clusterFull){
-    return {action:'full',message:rec.message||'当前全服人数已满，请稍后再试。'};
-  }
-  if(rec.action==='join'&&rec.room?.code&&rec.room.mapId===mapId){
-    const nextCode=String(rec.room.code).trim().toUpperCase();
-    if(!autoSwitchSession.triedRooms.has(nextCode)){
-      setRoomCode(nextCode);
-      if(rec.room.mode==='deathmatch'||rec.room.mode==='defuse')$('mode').value=rec.room.mode;
-      selectedWinTarget=null;
-      updateModeLabels();
-      applyRouteWsOrigins(rec.room.wsOrigin?[rec.room.wsOrigin]:[]);
-      const q=new URL(location.href);
-      q.searchParams.set('room',nextCode);
-      if(rec.room.nodeId)q.searchParams.set('node',rec.room.nodeId);
-      else q.searchParams.delete('node');
-      replaceRoomUrl(q);
-      lastAutoSwitchNotice={action:'join',from:autoSwitchSession.originalRoom||cleanFailed,to:nextCode,humans:rec.room.humans,capacity:rec.room.capacity};
-      return {action:'join',room:rec.room};
-    }
-  }
-  const createMode=rec.mode==='deathmatch'?'deathmatch':(rec.mode==='defuse'?'defuse':($('mode').value==='deathmatch'?'deathmatch':'defuse'));
-  $('mode').value=createMode;
-  selectedWinTarget=Number.isInteger(rec.winTarget)&&isAllowedWinTarget(createMode,rec.winTarget)?rec.winTarget:QUICK_JOIN_WIN_TARGETS[createMode];
-  setRoomCode('');
+  const rec=await current.next(cleanFailed,entry);
+  if(!rec || entry?.aborted || entry!==matchSession.signal || current!==autoSwitchSession)return null;
+  if(rec.action==='full')return rec;
+  const joining=rec.action==='join',target=joining?rec.room:rec;
+  const nextCode=joining?target.code:'';
+  setRoomCode(nextCode);
+  $('mode').value=target.mode;
+  selectedWinTarget=joining?null:
+    (Number.isInteger(rec.winTarget)&&isAllowedWinTarget(target.mode,rec.winTarget)?rec.winTarget:QUICK_JOIN_WIN_TARGETS[target.mode]);
   updateModeLabels();
-  const createOrigins=Array.isArray(rec.wsOrigins)&&rec.wsOrigins.length?rec.wsOrigins:(rec.wsOrigin?[rec.wsOrigin]:[]);
-  applyRouteWsOrigins(createOrigins);
+  applyRouteWsOrigins(Array.isArray(target.wsOrigins)&&target.wsOrigins.length?target.wsOrigins:(target.wsOrigin?[target.wsOrigin]:[]));
   const q=new URL(location.href);
-  q.searchParams.delete('room');
-  if(rec.nodeId)q.searchParams.set('node',rec.nodeId);
+  if(joining)q.searchParams.set('room',nextCode);
+  else q.searchParams.delete('room');
+  if(target.nodeId)q.searchParams.set('node',target.nodeId);
   else q.searchParams.delete('node');
   replaceRoomUrl(q);
-  lastAutoSwitchNotice={action:'create',from:autoSwitchSession.originalRoom||cleanFailed};
-  return {action:'create',mode:createMode,winTarget:selectedWinTarget};
+  lastAutoSwitchNotice={action:rec.action,from:current.originalRoom||cleanFailed,
+    ...(joining?{to:nextCode,humans:target.humans,capacity:target.capacity}:{})};
+  return rec;
 }
 
 async function start(joinExisting=false, directoryNavigation=false){
@@ -1250,7 +1224,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         });
         return;
       }
-      if(!connected&&!isResuming&&isAutoSwitchableJoinError(data.code,data.message)&&canAutoSwitchJoin()){
+      if(!connected&&!isResuming&&!ticket&&isAutoSwitchableJoinError(data.code,data.message)&&canAutoSwitchJoin()){
         clearConnectTimers();
         handingOff=true;
         socket=null;intentionalLeave=true;
@@ -1968,7 +1942,7 @@ $('retry-load').addEventListener('click',()=>start(pendingJoin));
 $('auto-switch-load')?.addEventListener('click',()=>{
   if(loading)return;
   const failed=getRoomCode();
-  autoSwitchSession={active:true,quickJoin:true,mode:$('mode').value||'any',triedRooms:new Set(failed?[failed]:[]),attempts:0,maxAttempts:5,originalRoom:failed||null};
+  autoSwitchSession=roomSearch($('mode').value);
   lastAutoSwitchNotice=null;
   const entry=matchSession.begin();
   resolveAutoSwitchTarget(failed,'').then(next=>{
@@ -2250,7 +2224,7 @@ globalThis.visualViewport?.addEventListener?.('resize',resizeViewport);resizeVie
 function syncTouchSurface(){touchControls?.setActive(touchPlaying&&gameSurfaceActive()&&snapshot?.match?.status!=='ended');}
 document.addEventListener('visibilitychange',()=>{measureNextFrame=measureNextSnapshot=false;});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();releasePointerLockSafely();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}else void audio.ensureRunning();});
-export function joinDirectoryRoom({code,mode,quickJoin=false,autoSwitch=false}, directoryNavigation=false){
+export function joinDirectoryRoom({code,mode,autoSwitch=false}, directoryNavigation=false){
   selectedWinTarget=null;
   setRoomCode(code);
   $('mode').value=mode;
@@ -2258,9 +2232,7 @@ export function joinDirectoryRoom({code,mode,quickJoin=false,autoSwitch=false}, 
   updateModeLabels();
   lastAutoSwitchNotice=null;
   lastAutoSwitchSummary=null;
-  autoSwitchSession=autoSwitch&&!isOfflineLocal
-    ? {active:true,quickJoin:Boolean(quickJoin),mode:mode||'any',triedRooms:new Set(),attempts:0,maxAttempts:5,originalRoom:null}
-    : null;
+  autoSwitchSession=autoSwitch&&!isOfflineLocal ? roomSearch(mode) : null;
   return start(true,directoryNavigation);
 }
 export function quickStartRoom(options='defuse'){

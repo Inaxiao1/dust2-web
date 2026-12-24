@@ -28,7 +28,7 @@ import {createReportStore} from './report-store.js';
 import {createModerationEvidence} from './moderation-evidence.js';
 import {createToyIdentityVerifier, normalizeIdentityMode} from './toy-identity-verifier.js';
 import {QUICK_JOIN_WIN_TARGETS, isAllowedWinTarget, roomTimeLimitSeconds} from '../shared/match-rules.js';
-import {rankQuickJoinCandidates, parseExcludeRooms} from '../shared/quick-join-rank.js';
+import {rankQuickJoinCandidates, canJoinQuickRoom, parseExcludeRooms} from '../shared/quick-join-rank.js';
 import {formatBroadRegion} from '../scripts/maps/mode-ui/room-directory.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -887,6 +887,7 @@ async function selectWorkerForNewRoom(mapId) {
 }
 
 const mapInfoById = new Map(poolMaps.map(m => [m.id, m]));
+const quickMaps = poolMaps.filter(map => maps.has(map.id));
 
 function decorateClusterRoom(row) {
   const info = mapInfoById.get(row.mapId);
@@ -1014,14 +1015,30 @@ async function performanceRooms({localOnly=false}={}){
   return {rooms, totalRooms: rooms.length, totalHumans, joinableRooms, ...(cluster ? {cluster} : {}), ...(unavailable ? {partial:true} : {})};
 }
 
+function quickCreateResponse(selection, directory, nodeId) {
+  const {mapId,mode,winTarget} = selection;
+  const params = matchModes.createParams(mode, mapInfoById.get(mapId));
+  if (nodeId) params.set('node',nodeId);
+  return {
+    action: 'create',
+    ...selection,
+    ...(winTarget ? {timeLimitSeconds: roomTimeLimitSeconds(mode,winTarget)} : {}),
+    joinUrl: '/perf/play/' + mapId + '/?' + params,
+    totalRooms: directory.totalRooms || 0,
+    totalHumans: directory.totalHumans || 0,
+    joinableRooms: 0,
+  };
+}
+
 async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
-  const eligibleMaps = [...modeMaps.values()].filter(map => map.modes.includes(modeParam));
-  const modeMap = eligibleMaps.find(map => map.id === preferredMap) || eligibleMaps[0];
-  const requested=matchModes.modes[modeParam];
-  if (requested && !requested.standard && !modeMap) return { action:'full', message:'该模式暂未开放' };
-  const wantedMode = requested ? modeParam : 'any';
+  const wantedMode = matchModes.modes[modeParam] ? modeParam : 'any';
   const sameMap = options?.sameMap === true;
+  const fallback = matchModes.quickCreate(quickMaps,{mode:wantedMode,preferredMap,sameMap});
+  if (!fallback) return { action:'full', unavailable:true, message:sameMap?'当前地图不支持所选模式，请返回大厅重新选择':'该模式暂未开放' };
   const excludeSet = parseExcludeRooms(options?.exclude);
+  const criteria = {mode:wantedMode, preferredMap, sameMap, exclude:excludeSet};
+  const canHost = room => maps.has(room?.mapId) && /^[A-Z0-9]{4,12}$/.test(room.code || '') &&
+    matchModes.supports(mapInfoById.get(room.mapId),room.mode);
   if (controlPlaneUrl) {
     const q = new URLSearchParams({
       mode: wantedMode,
@@ -1031,11 +1048,12 @@ async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
     });
     const { ok, data } = await fetchControlPlane('/api/v1/quick-join?' + q);
     if (ok && data.action) {
-      if (data.action === 'join' && data.room) {
+      if (data.action === 'full' || data.clusterFull) {
+        return { action:'full', clusterFull:true, message:data.message || '当前服务器人数已满，请稍后重试。' };
+      }
+      if (data.action === 'join' && canHost(data.room)) {
         const room = decorateClusterRoom(data.room);
-        const isExcluded = excludeSet.has(room.code.toUpperCase()) || excludeSet.has(room.id.toUpperCase());
-        const wrongMap = sameMap && preferredMap && room.mapId !== preferredMap;
-        if (!isExcluded && !wrongMap) {
+        if (room.joinable && canJoinQuickRoom(room,criteria)) {
           const params = new URLSearchParams({ room: room.code, join: '1', matchMode: room.mode, quickJoin: '1' });
           return {
             action: 'join',
@@ -1048,34 +1066,13 @@ async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
           };
         }
       }
-      const fallbackMap = maps.has(preferredMap) && sameMap
-        ? preferredMap
-        : (maps.has(data.mapId) ? data.mapId : (maps.has('de_dust2') ? 'de_dust2' : [...maps][0]));
-      const fallbackMode = data.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
-      const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
-      const timeLimitSeconds = roomTimeLimitSeconds(fallbackMode, winTarget);
-      const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, winTarget: String(winTarget) });
-      return {
-        action: 'create',
-        mapId: fallbackMap,
-        mode: fallbackMode,
-        winTarget,
-        timeLimitSeconds,
-        joinUrl: '/perf/play/' + fallbackMap + '/?' + params,
-        totalRooms: data.totalRooms || 0,
-        totalHumans: data.totalHumans || 0,
-        joinableRooms: 0,
-        controlPlane: true,
-      };
+      const proposal = !sameMap && data.action === 'create' && (wantedMode==='any' || data.mode===wantedMode)
+        ? matchModes.quickCreate(quickMaps,{mode:data.mode,preferredMap:data.mapId,sameMap:true}) : null;
+      return {...quickCreateResponse(proposal || fallback,data), controlPlane:true};
     }
   }
   const directory = await getCachedPerformanceRooms().then(r => r.data).catch(() => ({ rooms: [], totalRooms: 0, totalHumans: 0, joinableRooms: 0 }));
-  const candidates = rankQuickJoinCandidates(directory.rooms, {
-    mode: wantedMode,
-    preferredMap: maps.has(preferredMap) ? preferredMap : '',
-    sameMap,
-    exclude: excludeSet,
-  });
+  const candidates = rankQuickJoinCandidates(directory.rooms.filter(canHost),criteria);
   if (candidates.length) {
     const room = candidates[0];
     const params = new URLSearchParams({
@@ -1126,26 +1123,11 @@ async function quickJoinRecommendation(modeParam, preferredMap, options = {}) {
   for (const n of rankedNodes) {
     if (n.publicWsOrigin && !createWsOrigins.includes(n.publicWsOrigin)) createWsOrigins.push(n.publicWsOrigin);
   }
-  const standardMap = maps.has(preferredMap) && !modeMaps.has(preferredMap)
-    ? preferredMap : (maps.has('de_dust2') ? 'de_dust2' : [...maps].find(id => !modeMaps.has(id)));
-  const fallbackMap = modeMap?.id || standardMap;
-  const fallbackMode = wantedMode === 'any' ? 'defuse' : wantedMode;
-  const winTarget = QUICK_JOIN_WIN_TARGETS[fallbackMode];
-  const timeLimitSeconds = winTarget ? roomTimeLimitSeconds(fallbackMode, winTarget) : undefined;
-  const params = new URLSearchParams({ autostart: '1', matchMode: fallbackMode, ...(winTarget ? {winTarget:String(winTarget)} : {}), ...(clusterPeers.length ? { node: bestNode.id } : {}) });
   return {
-    action: 'create',
-    mapId: fallbackMap,
-    mode: fallbackMode,
-    winTarget,
-    timeLimitSeconds,
+    ...quickCreateResponse(fallback, directory, clusterPeers.length ? bestNode.id : null),
     ...(clusterPeers.length ? { nodeId: bestNode.id, nodeLabel: bestNode.label } : {}),
     ...(bestNode.publicWsOrigin ? { wsOrigin: bestNode.publicWsOrigin } : {}),
     ...(createWsOrigins.length ? { wsOrigins: createWsOrigins.slice(0, 4) } : {}),
-    joinUrl: '/perf/play/' + fallbackMap + '/?' + params,
-    totalRooms: directory.totalRooms,
-    totalHumans: directory.totalHumans,
-    joinableRooms: 0,
     ...(directory.cluster ? { cluster: directory.cluster } : {}),
   };
 }

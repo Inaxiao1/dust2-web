@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -205,4 +206,58 @@ test('live gateway quick-join picks fewest-humans room first and supports sameMa
   assert.equal(rec3.mapId, 'de_dust2');
   assert.equal(rec3.mode, 'deathmatch');
   assert.equal(rec3.winTarget, 40);
+});
+
+
+test('gateway validates external recommendations and obeys same-map, exclusion and capacity', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cs-quick-preview-'));
+  const maps = [{id:'de_dust2'}, {id:'de_mirage'}];
+  await writeFile(path.join(root, 'catalog.json'), JSON.stringify({maps}));
+  let response;
+  const provider = createServer((_req, res) => {
+    res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify(response));
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  const child = spawn(process.execPath, ['server/performance-maps.js'], {
+    env: {
+      ...process.env, PORT:'0', PERF_HOST:'127.0.0.1', PERF_MAP_ROOT:root, PERF_GAME_DIST:root,
+      PERF_CONTROL_PLANE_URL:'http://127.0.0.1:' + provider.address().port,
+      PERF_CLUSTER_CONFIG:'', PERF_CLUSTER_PEERS:'', PERF_INFECTION:'1',
+    },
+    stdio:['ignore','pipe','inherit','ipc'],
+  });
+  const closed = once(child,'exit');
+  t.after(async()=>{
+    if (child.connected) child.disconnect();
+    else child.kill();
+    await closed;
+    provider.close();
+    await rm(root,{recursive:true,force:true});
+  });
+  const [output] = await once(child.stdout,'data',{signal:AbortSignal.timeout(15000)});
+  const start = output.toString().indexOf('http://127.0.0.1:');
+  assert.ok(start>=0);
+  const base = new URL(output.toString().slice(start).trim()).origin + '/perf/';
+  const quick = async (data, mode='defuse') => {
+    response = data;
+    const url = base + 'quick-join.json?preferredMap=de_dust2&sameMap=1&exclude=OLD123&mode=' + mode;
+    return (await fetch(url)).json();
+  };
+  const room = {code:'OK1234',mapId:'de_dust2',mode:'deathmatch',joinable:true,humans:3,capacity:10};
+  const good = await quick({action:'join',room});
+  assert.equal(good.action,'join');
+  assert.equal(good.room.mode,'deathmatch');
+  for (const fields of [
+    {code:'OLD123'}, {code:''}, {mapId:'de_mirage'}, {mode:'infection'}, {locked:true}, {humans:10}, {joinable:false},
+  ]) {
+    const rec = await quick({action:'join',room:{...room,...fields}});
+    assert.equal(rec.action,'create');
+    assert.equal(rec.mapId,'de_dust2');
+    assert.equal(rec.mode,'defuse');
+    assert.equal(rec.winTarget,5);
+    assert.equal(rec.timeLimitSeconds,900);
+  }
+  assert.equal((await quick({action:'full',message:'容量已满'})).action,'full');
+  assert.equal((await quick({action:'create',mode:'defuse',mapId:'de_mirage'},'infection')).unavailable,true);
 });

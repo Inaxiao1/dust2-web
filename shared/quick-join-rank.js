@@ -26,6 +26,21 @@ export function parseExcludeRooms(raw) {
   return excluded;
 }
 
+// The directory and the client that receives a recommendation must agree
+// on which rooms are eligible. The directory additionally requires explicit
+// joinable=true, while older recommendations can omit that field.
+export function canJoinQuickRoom(room, { mode, registry = matchModes, preferredMap, sameMap, exclude }) {
+  if (!room || room.joinable === false || room.full || room.locked || room.phase === 'matchEnded') return false;
+  if (!registry.compatible(mode, room.mode)) return false;
+  const capacity = Math.max(1, Number(room.capacity) || registry.modes[room.mode]?.capacity || 10);
+  if (Number(room.humans) >= capacity) return false;
+  if (sameMap && room.mapId !== preferredMap) return false;
+  if (!exclude?.size) return true;
+  const code = String(room.code || '').trim().toUpperCase();
+  const id = String(room.id || (room.mapId && code ? room.mapId + ':' + code : '')).toUpperCase();
+  return !exclude.has(code) && !exclude.has(id);
+}
+
 /**
  * Rank joinable public rooms for quick-join:
  * 1. Requested mode match first (when mode !== 'any').
@@ -43,19 +58,10 @@ export function rankQuickJoinCandidates(rooms, {
 } = {}) {
   const wantedMode = registry.modes[mode] ? mode : 'any';
   const excludeSet = exclude instanceof Set ? exclude : parseExcludeRooms(exclude);
-  const candidates = (Array.isArray(rooms) ? rooms : []).filter((r) => {
-    if (!r || r.joinable !== true || r.locked === true || r.phase === 'matchEnded') return false;
-    // The tactical modes can substitute for one another. Never cross into a different ruleset.
-    if (!registry.compatible(wantedMode,r.mode)) return false;
-    const humans = Math.max(0, Number(r.humans) || 0);
-    const capacity = Math.max(1, Number(r.capacity) || 10);
-    if (humans >= capacity) return false;
-    if (sameMap && preferredMap && r.mapId !== preferredMap) return false;
-    const code = String(r.code || '').toUpperCase();
-    const id = String(r.id || (r.mapId && code ? `${r.mapId}:${code}` : '')).toUpperCase();
-    if (excludeSet.size && ((code && excludeSet.has(code)) || (id && excludeSet.has(id)))) return false;
-    return true;
-  });
+  const criteria = { mode: wantedMode, registry, preferredMap, sameMap, exclude: excludeSet };
+  const candidates = (Array.isArray(rooms) ? rooms : []).filter(
+    (r) => r?.joinable === true && canJoinQuickRoom(r, criteria)
+  );
 
   candidates.sort((a, b) => {
     const modeDiff =

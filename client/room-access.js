@@ -1,20 +1,103 @@
-import { fetchGameApi } from '../shared/static-runtime.js';
+import { fetchGameApi, getGameServerOrigins } from '../shared/static-runtime.js';
+import { matchModes } from '../shared/match-modes.js';
+import { canJoinQuickRoom } from '../shared/quick-join-rank.js';
 
-export async function recommendSameMap(mode, mapId, triedRooms) {
+async function recommendSameMap(mode, mapId, triedRooms, signal) {
   const params = new URLSearchParams({
     mode,
     preferredMap: mapId,
     sameMap: '1',
     ...(triedRooms.size ? { exclude: [...triedRooms].join(',') } : {}),
   });
+  // The same-origin API does not have a per-node timeout. Bound that path too,
+  // allowing the existing multi-origin fallback its per-node time budget.
+  const budget = 3500;
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  const timer = setTimeout(cancel, budget * Math.max(1, getGameServerOrigins().length));
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
     const { response } = await fetchGameApi('/perf/quick-join.json?' + params, {
       cache: 'no-store',
-      timeoutMs: 3500,
+      signal: request.signal,
+      timeoutMs: budget,
     });
     if (response.ok) return await response.json();
-  } catch {}
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
   return null;
+}
+
+// One search per join attempt, shared by asset preflight and the socket.
+// The transport owns its URL and credentials. A search never carries either
+// from a rejected recommendation into the next room.
+export class SameMapSearch {
+  constructor({ map, mode, lookup = recommendSameMap, createOnMiss = false, registry = matchModes }) {
+    this.map = map;
+    this.mode = mode;
+    this.registry = registry;
+    this.lookup = lookup;
+    this.createOnMiss = createOnMiss;
+    this.originalRoom = null;
+    this.triedRooms = new Set();
+    this.attempts = 0;
+    this.maxAttempts = 5;
+    this.pending = false;
+  }
+
+  get available() {
+    return !this.pending && this.attempts < this.maxAttempts;
+  }
+
+  async next(failedCode, signal) {
+    if (!this.available || signal?.aborted) return null;
+    const code = String(failedCode || '')
+      .trim()
+      .toUpperCase();
+    if (code) {
+      this.triedRooms.add(code);
+      this.originalRoom ||= code;
+    }
+    this.attempts++;
+    this.pending = true;
+    try {
+      const rec = await this.lookup?.(this.mode, this.map.id, this.triedRooms, signal);
+      if (signal?.aborted) return null;
+      if (!rec) {
+        if (!this.createOnMiss) return null;
+        const selection = this.registry.quickCreate([this.map], { mode: this.mode });
+        return selection ? { action: 'create', ...selection } : null;
+      }
+      if (rec.action === 'full' || rec.clusterFull)
+        return { action: 'full', message: rec.message || '当前全服人数已满，请稍后再试。' };
+      const target = rec.action === 'join' ? rec.room : rec;
+      if (target?.mapId !== this.map.id || !this.registry.supports(this.map, target.mode)) return null;
+      if (rec.action === 'create') {
+        if (this.mode !== 'any' && this.mode !== target.mode) return null;
+        return rec;
+      }
+      if (
+        rec.action !== 'join' ||
+        !canJoinQuickRoom(target, {
+          mode: this.mode,
+          registry: this.registry,
+          exclude: this.triedRooms,
+        })
+      )
+        return null;
+      const next = String(target.code || '')
+        .trim()
+        .toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(next)) return null;
+      return { action: 'join', room: { ...target, code: next } };
+    } finally {
+      this.pending = false;
+    }
+  }
 }
 
 const ROOM_PASSWORD_STORAGE_KEY = 'cs.room.password.v1';
@@ -89,7 +172,7 @@ export function promptRoomPassword({ roomCode = '', message = '', isWrong = fals
       overlay.remove();
       resolve(val);
     };
-    signal?.addEventListener('abort',cancel,{once:true});
+    signal?.addEventListener('abort', cancel, { once: true });
     cancelBtn.onclick = cancel;
     overlay.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {

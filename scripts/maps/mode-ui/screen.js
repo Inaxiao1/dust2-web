@@ -1245,7 +1245,7 @@ function renderQuickJoinUI(rec) {
   const hint = $('quickJoinHint');
   if (!rec || !title || !hint) return;
   if (rec.action === 'full' || rec.clusterFull) {
-    title.textContent = '全服人数已满 · 暂缓进局';
+    title.textContent = rec.unavailable ? '当前模式暂不可用' : '全服人数已满 · 暂缓进局';
     hint.textContent = rec.message || '所有战区节点已达上限，请稍后再试';
     return;
   }

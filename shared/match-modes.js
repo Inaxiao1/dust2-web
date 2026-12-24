@@ -94,6 +94,25 @@ export function createModeRegistry(definitions) {
     target: targetFor,
     targetTag: (id, value) =>
       modes[id]?.shortUnit && Number.isInteger(value) && value > 0 ? ' · ' + value + modes[id].shortUnit : '',
+    // Look for an exact mode when creating. A compatible sibling is a valid
+    // alternative only when joining a room already in progress.
+    quickCreate(maps, { mode = 'any', preferredMap, sameMap = false } = {}) {
+      const preferred = maps.find((map) => map.id === preferredMap);
+      const choose = (map) => {
+        if (!map) return null;
+        const id = mode === 'any' ? ids.find((candidate) => supports(map, candidate)) : mode;
+        if (!supports(map, id)) return null;
+        const winTarget = modes[id].quickTarget;
+        return { mapId: map.id, mode: id, ...(winTarget ? { winTarget } : {}) };
+      };
+      const first = choose(preferred);
+      if (first || sameMap) return first;
+      for (const map of maps) {
+        const next = choose(map);
+        if (next) return next;
+      }
+      return null;
+    },
     createParams(id, map, { primary, target, bots, team } = {}) {
       if (!supports(map, id)) throw Error('Unsupported map for ' + id);
       const mode = modes[id];

@@ -6,7 +6,7 @@ import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
 import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
 import { consumeDirectoryJoin } from '../../scripts/maps/mode-ui/room-directory.js';
 import {
-  recommendSameMap,
+  SameMapSearch,
   consumeStagedRoomPassword,
   clearStagedRoomPassword,
   promptRoomPassword,
@@ -81,7 +81,9 @@ const route = parseMatchRoute(location.href);
 const mapId = route?.mapId || 'de_pyramid';
 const requested = consumeDirectoryJoin(new URL(location.href), () => {});
 room = requested?.code || (query.get('room') || '').toUpperCase();
-const triedRooms = new Set();
+const search = requested?.quickJoin
+  ? new SameMapSearch({ mode: 'infection', map: { id: mapId, modes: ['infection'] } })
+  : null;
 const primary = query.get('primary') || preferences.readJSON('duskrain.map-graphics.v1').primary;
 const weapon = Object.hasOwn(arsenals, primary) && primary !== 'deagle' ? primary : 'ak47';
 const sound = feedback(weapon);
@@ -538,23 +540,14 @@ function stop(msg) {
   text('loading-error-text', msg);
 }
 async function retryQuickJoin(message) {
-  triedRooms.add(room);
   const old = socket;
   socket = null;
   old.close();
   loading(2, '正在切换空闲房间');
-  const rec = await recommendSameMap('infection', mapId, triedRooms);
-  if (!playing) return;
-  if (
-    rec?.action === 'join' &&
-    rec.room?.mapId === mapId &&
-    rec.room.mode === 'infection' &&
-    !triedRooms.has(rec.room.code)
-  ) {
-    room = rec.room.code;
-  } else if (rec?.action === 'create' && rec.mapId === mapId && rec.mode === 'infection') {
-    room = '';
-  } else return stop(rec?.message || message);
+  const rec = await search.next(room, entry);
+  if (!playing || entry.aborted) return;
+  if (!rec || rec.action === 'full') return stop(rec?.message || message);
+  room = rec.action === 'join' ? rec.room.code : '';
   connect();
 }
 function connect() {
@@ -598,8 +591,9 @@ function connect() {
       if (
         !resume &&
         room &&
-        requested?.quickJoin &&
-        triedRooms.size < 5 &&
+        !password &&
+        !id &&
+        search?.available &&
         isAutoSwitchableJoinError(msg.code, msg.message)
       ) {
         return retryQuickJoin(msg.message);

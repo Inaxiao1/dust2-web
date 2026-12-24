@@ -77,3 +77,20 @@ test('lobby targets agree with server timeouts, legacy regulation preserved and 
   assert.equal(params.get('primary'), 'nova');
   assert.equal(params.has('winTarget'), false);
 });
+
+test('quick creation respects map bindings, exact modes and unscored modes with no extra routing code', () => {
+  const maps = [{ id: 'de_dust2' }, map];
+  const here = { preferredMap: map.id, sameMap: true };
+  const expected = { mapId: map.id, mode: 'practice' };
+  assert.deepEqual(registry.quickCreate(maps, here), expected);
+  assert.deepEqual(registry.quickCreate(maps, { mode: 'practice' }), expected);
+  assert.equal(registry.quickCreate(maps, { ...here, mode: 'defuse' }), null);
+  assert.equal(registry.quickCreate(maps, { ...here, preferredMap: 'de_missing' }), null);
+  assert.equal(registry.quickCreate(maps.slice(0, 1), { mode: 'practice' }), null);
+  assert.equal(registry.quickCreate(maps, { mode: 'unknown' }), null);
+  assert.deepEqual(registry.quickCreate(maps, { mode: 'deathmatch', preferredMap: map.id }), {
+    mode: 'deathmatch',
+    mapId: 'de_dust2',
+    winTarget: 40,
+  });
+});
