@@ -1,3 +1,4 @@
+import { mountPauseTabs, mountPauseDevices, showMatchEntry } from '../pause-tabs.js';
 import { infectionTouchActions } from './presentation.js';
 import {
   UnlockedMouseLook,
@@ -42,6 +43,7 @@ export function controls({
   buy,
   leave,
   onMode,
+  toast,
   raycast,
 }) {
   const saved = preferences.readJSON(settingsKey);
@@ -243,7 +245,8 @@ export function controls({
   });
   bindResumeInput($('resume-button'), () => pause(false));
   $('leave-button').onclick = leave;
-  $('pause-context').textContent = '联机对局仍在进行';
+  mountPauseDevices($('resume-button'), { toast });
+  const tabs = mountPauseTabs({ pauseMenu: $('pause-menu'), settingsUI: ui, quickOnly: true });
   $('pause-shortcut-note').textContent = '开战后加入的玩家将在下回合入场';
   const dismiss = document.createElement('button');
   dismiss.id = 'dismiss-board';
@@ -297,6 +300,8 @@ export function controls({
     paused = value;
     $('pause-menu').dataset.entry = 'paused';
     $('pause-title').textContent = '对局菜单';
+    $('pause-context').textContent = '联机对局仍在进行';
+    tabs.activateTab('quick');
     $('resume-button').firstElementChild.textContent = '继续游戏 ';
     reset();
     send();
@@ -522,13 +527,11 @@ export function controls({
       });
       Object.assign(angles, d);
     },
-    start() {
+    start(context) {
       reset();
       active = true;
       pause(true);
-      $('pause-menu').dataset.entry = 'ready';
-      $('pause-title').textContent = '生化对抗';
-      $('resume-button').firstElementChild.textContent = '进入对局 ';
+      showMatchEntry($('pause-menu'), context);
     },
     shop(open) {
       if (!active) return;

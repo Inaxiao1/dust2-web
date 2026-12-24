@@ -150,8 +150,22 @@ try {
     })
   );
   const [pc, mb] = pages;
+  async function verifyEntry(page) {
+    const entry = page.locator('#pause-menu[data-entry="first"] .pause-card[data-tabbed="1"]');
+    await entry.waitFor({ state: 'visible', timeout: 30000 });
+    assert.equal(await entry.locator('#pause-title').textContent(), '准备就绪');
+    assert.match(await entry.locator('#pause-context').textContent(), /房间 .*生化/);
+    assert.match(await entry.locator('#resume-button').textContent(), /进入战场/);
+    assert.equal(await entry.locator('.pause-footer').isVisible(), false);
+    assert.equal(await entry.locator('[data-device-mode]:visible').count(), 3);
+    await entry.locator('[data-device-mode=desktop]').click();
+    assert.equal(await entry.locator('[data-device-mode=desktop]').getAttribute('aria-pressed'), 'true');
+    await entry.locator('[data-device-mode=auto]').click();
+    assert.equal(await entry.locator('[data-device-mode=auto]').getAttribute('aria-pressed'), 'true');
+  }
   await pc.goto(src + '/play.html?map=de_pyramid&matchMode=infection&autostart=1');
   await pc.waitForSelector('#resume-button', { timeout: 30000 });
+  await verifyEntry(pc);
   await pc.screenshot({ path: output + '/menu.jpg' });
   await pc.click('#resume-button');
   await pc.waitForSelector('#identity:not(:empty)');
@@ -166,6 +180,8 @@ try {
     return applied;
   };
   await mb.goto(pc.url());
+  await verifyEntry(mb);
+  await mb.screenshot({ path: output + '/touch-entry.jpg' });
   await mb.tap('#resume-button');
   await mb.waitForSelector('#identity:not(:empty)');
   assert.equal(r.peers.size, 2);

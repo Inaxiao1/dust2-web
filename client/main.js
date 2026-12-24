@@ -12,7 +12,7 @@ import {combatPhase,equipmentPhase} from '../shared/round-actions.js';
 import {ShotPrediction,shotKick,decayKick} from './shot-prediction.js';
 import {RevolverTrigger,REVOLVER_PRIMARY_FIRE_DELAY_MS,weaponFireInterval} from '../shared/revolver.js';
 import {normalizeClarity,renderPixelRatio,flatDrawingBuffer,perf8DrawingBuffer,normalizeFlatScale} from '../shared/render-quality.js';
-import {mobileDevice,deviceTypeSummary,setStoredDeviceType,subscribeDeviceType} from './device-profile.js';
+import {mobileDevice} from './device-profile.js';
 import './mobile-layout.css';
 import {mountMobileShell} from './mobile-shell.js';
 import {mountToyContainer} from './toy-safe-area.js';
@@ -44,7 +44,7 @@ import {BOT_DIFFICULTIES,normalizeBotDifficulty,botDifficultyName} from '../shar
 import {isAllowedWinTarget,roomTimeLimitSeconds,QUICK_JOIN_WIN_TARGETS} from '../shared/match-rules.js';
 import {isAutoSwitchableJoinError,wsUrlForOrigin} from '../shared/quick-join-rank.js';
 import { mountSettings } from './settings-ui.js';
-import { mountPauseTabs } from './pause-tabs.js';
+import { mountPauseTabs, mountPauseDevices, showMatchEntry } from './pause-tabs.js';
 import { getStoredVisualStyle, setStoredVisualStyle, applyVisualStyleToScene, getVisualStylePreset } from './arena-look-presets.js';
 import { upgradeAllSelects, upgradeSelect } from './tactical-select.js';
 import { ToyIdentity, getStoredOperatorName, getStoredOperatorUid } from '../scripts/maps/mode-ui/toy-identity.js';
@@ -1330,13 +1330,11 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       exitDragFallback();preferDragLook=false;pointerLockConsecutiveFailures=0;setPauseEntryHint('',{showFallback:false});
       releasePointerLockSafely();document.body.classList.remove('mouse-captured');$('loading-screen').hidden=true;
       $('menu').hidden=true;$('hud').hidden=false;document.body.classList.add('playing');
-      $('pause-menu').dataset.entry='first';
-      $('pause-title').textContent=isOfflineLocal?'人机练习 · 准备就绪':(data.resumed?'重连成功':'准备就绪');
+      const entryTitle=isOfflineLocal?'人机练习 · 准备就绪':(data.resumed?'重连成功':'准备就绪');
       const wtLabel=data.match?.winTarget?(mode==='defuse'?` (${data.match.winTarget}胜)`:` (${data.match.winTarget}杀)`):'';
       const fallbackSuffix=lastCosmeticFallbacks>0?' · 部分皮肤 CDN 加载失败已切默认外观':'';
-      $('pause-context').textContent=`${isOfflineLocal?'离线人机':`房间 ${room}${data.locked?' (已加密)':''}`} · ${data.team==='CT'?'反恐精英':'恐怖分子'} · ${mode==='defuse'?'竞技爆破':'团队死斗'}${wtLabel}${fallbackSuffix}`;
-      $('resume-button').firstChild.textContent='进入战场 ';
-      $('pause-menu').hidden=false;
+      const entryContext=`${isOfflineLocal?'离线人机':`房间 ${room}${data.locked?' (已加密)':''}`} · ${data.team==='CT'?'反恐精英':'恐怖分子'} · ${mode==='defuse'?'竞技爆破':'团队死斗'}${wtLabel}${fallbackSuffix}`;
+      showMatchEntry($('pause-menu'),entryContext,entryTitle);
       roomMenu.update(snapshot,connectionId);
       const roomDisplay=isOfflineLocal?'本地人机':`房间 ${room}`;
       $('room-label').textContent=isOfflineLocal?'本地人机':room;$('board-room').textContent=roomDisplay;setRoomCode(isOfflineLocal?'':room);
@@ -1658,44 +1656,19 @@ fallbackResumeButton.type='button';
 fallbackResumeButton.className='pause-fallback-btn';
 fallbackResumeButton.textContent='平台限制无法锁定鼠标？点此用自由视角直接进入';
 fallbackResumeButton.hidden=true;
-const pauseDeviceRow=document.createElement('div');
-pauseDeviceRow.id='pause-device-row';
-pauseDeviceRow.className='pause-device-row';
-pauseDeviceRow.innerHTML=`<span class="pause-device-label">设备类型</span><div class="pause-device-pills" role="group" aria-label="切换设备类型"><button type="button" data-device-mode="auto">自动识别</button><button type="button" data-device-mode="desktop">电脑键鼠</button><button type="button" data-device-mode="mobile">手机触屏</button></div>`;
-$('resume-button')?.after(pauseEntryHint,fallbackResumeButton,pauseDeviceRow);
+$('resume-button')?.after(pauseEntryHint,fallbackResumeButton);
 
-function syncPauseDeviceUI(){
-  const info=deviceTypeSummary(preferences);
-  pauseDeviceRow.querySelectorAll('[data-device-mode]').forEach(btn=>{
-    const selected=btn.dataset.deviceMode===info.mode;
-    btn.classList.toggle('active',selected);
-    btn.setAttribute('aria-pressed',String(selected));
-  });
-  const first=$('pause-menu')?.dataset?.entry==='first';
-  if($('pause-context')&&first){
-    $('pause-context').textContent=`房间 ${room||'------'} · 点击下方按钮启用${touchControls?.enabled?'触屏控制':'鼠标控制'}`;
-  }
-}
-pauseDeviceRow.querySelectorAll('[data-device-mode]').forEach(btn=>{
-  btn.addEventListener('click',()=>{
-    const mode=setStoredDeviceType(btn.dataset.deviceMode,preferences);
-    setPauseEntryHint('',{showFallback:false});
-    syncPauseDeviceUI();
+mountPauseDevices($('resume-button'), {
+  toast: message => hud.toast(message),
+  onSelect: () => setPauseEntryHint('',{showFallback:false}),
+  onChange() {
+    if($('pause-menu').dataset.entry==='first'){
+      $('pause-context').textContent=`房间 ${room||'------'} · 点击下方按钮启用${touchControls?.enabled?'触屏控制':'鼠标控制'}`;
+    }
     syncShortcutGuardUI();
     resizeViewport();
-    hud.toast(mode==='desktop'
-      ? '已切换为「电脑键鼠」· 点击进入战场锁定鼠标'
-      : mode==='mobile'
-        ? '已切换为「手机 / 平板触屏」· 点击进入战场启用虚拟摇杆'
-        : `已恢复「${deviceTypeSummary(preferences).statusText}」`);
-  });
+  },
 });
-subscribeDeviceType(()=>{
-  syncPauseDeviceUI();
-  syncShortcutGuardUI();
-  resizeViewport();
-});
-syncPauseDeviceUI();
 
 function setPauseEntryHint(message='',{showFallback=false}={}){
   pauseEntryHint.textContent=message||'';

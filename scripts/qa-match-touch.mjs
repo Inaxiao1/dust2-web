@@ -38,7 +38,12 @@ try {
       await p.goto(origin + '/perf/play/' + map + '/?autostart=1&touch=1&bots=1&matchMode=' + mode, {
         waitUntil: 'domcontentloaded',
       });
-      await p.locator('#resume-button').tap({ timeout: 45000 });
+      const entry = p.locator('#pause-menu[data-entry="first"] .pause-card[data-tabbed="1"]');
+      await entry.waitFor({ state: 'visible', timeout: 45000 });
+      assert.match(await entry.locator('#resume-button').textContent(), /进入战场/);
+      assert.equal(await entry.locator('[data-device-mode]:visible').count(), 3);
+      assert.equal(await entry.locator('.pause-footer').isVisible(), false);
+      await entry.locator('#resume-button').tap();
       await p.waitForSelector('#touch-controls:not([hidden]) .touch-fire');
       await p.waitForFunction((label) => document.querySelector('#mode-label').textContent === label, label);
       const button = (name) => p.locator('#touch-controls [data-action=' + name + ']').first();

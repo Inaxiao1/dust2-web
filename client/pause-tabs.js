@@ -1,4 +1,42 @@
-import { mobileDevice } from './device-profile.js';
+import { mobileDevice, deviceTypeSummary, setStoredDeviceType, subscribeDeviceType } from './device-profile.js';
+
+export function showMatchEntry(menu, context, title = '准备就绪') {
+  menu.dataset.entry = 'first';
+  menu.querySelector('#pause-title').textContent = title;
+  menu.querySelector('#pause-context').textContent = context;
+  menu.querySelector('#resume-button').firstChild.textContent = '进入战场 ';
+  menu.hidden = false;
+}
+
+export function mountPauseDevices(resume, { toast, onChange, onSelect }) {
+  const pauseDeviceRow=document.createElement('div');
+  pauseDeviceRow.id='pause-device-row';
+  pauseDeviceRow.className='pause-device-row';
+  pauseDeviceRow.innerHTML=`<span class="pause-device-label">设备类型</span><div class="pause-device-pills" role="group" aria-label="切换设备类型"><button type="button" data-device-mode="auto">自动识别</button><button type="button" data-device-mode="desktop">电脑键鼠</button><button type="button" data-device-mode="mobile">手机触屏</button></div>`;
+  resume.after(pauseDeviceRow);
+  function sync() {
+    const info = deviceTypeSummary();
+    for (const btn of pauseDeviceRow.querySelectorAll('[data-device-mode]')) {
+      const selected = btn.dataset.deviceMode === info.mode;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    }
+  }
+  pauseDeviceRow.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-device-mode]');
+    if (!btn) return;
+    const mode = setStoredDeviceType(btn.dataset.deviceMode);
+    onSelect?.();
+    toast(mode === 'desktop' ? '已切换为「电脑键鼠」· 点击进入战场锁定鼠标'
+      : mode === 'mobile' ? '已切换为「手机 / 平板触屏」· 点击进入战场启用虚拟摇杆'
+      : `已恢复「${deviceTypeSummary().statusText}」`);
+  });
+  subscribeDeviceType(() => {
+    sync();
+    onChange?.();
+  });
+  sync();
+}
 
 const PAUSE_TAB_ICONS = {
   quick: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="5" cy="11.5" r="1.4" fill="currentColor"/></svg>',
@@ -26,7 +64,7 @@ const ARSENAL_META = {
  * control center matching the out-of-game #settings-menu, while preserving every
  * existing DOM ID, control binding, and the compact first-entry screen.
  */
-export function mountPauseTabs({ pauseMenu, settingsUI }) {
+export function mountPauseTabs({ pauseMenu, settingsUI, quickOnly = false }) {
   const card = pauseMenu?.querySelector('.pause-card');
   if (!card || card.dataset.tabbed === '1') {
     return { activateTab: () => {} };
@@ -91,6 +129,7 @@ export function mountPauseTabs({ pauseMenu, settingsUI }) {
   ]) {
     const btn = document.createElement('button');
     btn.type = 'button';
+    if (quickOnly && id !== 'quick') continue;
     btn.dataset.pauseTab = id;
     btn.className = id === 'quick' ? 'selected' : '';
     btn.innerHTML = `<i class="tab-icon" aria-hidden="true">${PAUSE_TAB_ICONS[id]}</i><span>${label}</span>`;
@@ -105,7 +144,8 @@ export function mountPauseTabs({ pauseMenu, settingsUI }) {
   settingsGroup.innerHTML = `<span class="nav-section-title">完整设置</span>`;
 
   // Reuse existing #game-settings button as the first direct settings tab so existing IDs/scripts always work
-  if (gameSettingsBtn) {
+  if (gameSettingsBtn && quickOnly) settingsGroup.append(gameSettingsBtn);
+  else if (gameSettingsBtn) {
     gameSettingsBtn.type = 'button';
     gameSettingsBtn.className = 'pause-settings-jump';
     gameSettingsBtn.dataset.pauseSettingsTab = 'video';
@@ -123,6 +163,7 @@ export function mountPauseTabs({ pauseMenu, settingsUI }) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pause-settings-jump';
+    if (quickOnly && tabId === 'bots') continue;
     btn.dataset.pauseSettingsTab = tabId;
     btn.innerHTML = `<i class="tab-icon" aria-hidden="true">${PAUSE_TAB_ICONS[iconKey]}</i><span>${label}</span><em class="tab-arrow" aria-hidden="true">↗</em>`;
     btn.onclick = () => settingsUI?.open?.(tabId);
@@ -222,7 +263,7 @@ export function mountPauseTabs({ pauseMenu, settingsUI }) {
   const footer = document.createElement('footer');
   footer.className = 'pause-footer';
   if (shortcutNote) {
-    shortcutNote.textContent = 'Esc 返回 · 推荐按 C 蹲下防误关';
+    if (!quickOnly) shortcutNote.textContent = 'Esc 返回 · 推荐按 C 蹲下防误关';
     footer.append(shortcutNote);
   }
   if (pauseActions) footer.append(pauseActions);

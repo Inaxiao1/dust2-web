@@ -251,6 +251,7 @@ export function createInfectionRound({
     ping,
     nextPing = 0;
   const input = controls({
+    toast: notice,
     audio,
     music: sound.music,
     onVideo: resize,
@@ -612,7 +613,7 @@ export function createInfectionRound({
         $('loading-screen').hidden = true;
         $('hud').hidden = false;
         document.body.classList.add('playing');
-        input.start();
+        input.start(`房间 ${room} · ${config.map.name} · ${modeLabel}`);
       }
       id = msg.id;
 
