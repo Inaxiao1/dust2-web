@@ -1,3 +1,5 @@
+import { workerTelemetry } from './worker-telemetry.js';
+import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from './afk.js';
 import { newRoomCode, roomPassword, tokensMatch } from './room-access.js';
 import { isMusicKit, roomMusicKits } from '../shared/music-kits.js';
 import {snapshotForSide,snapshotForPlayer} from './snapshot-view.js';
@@ -27,10 +29,7 @@ import { startControlPlaneReporter } from './control-plane-client.js';
 import { decodeInputBinary, encodeSnapshotBinary } from '../shared/binary-protocol.js';
 import { SnapshotSender } from './snapshot-stream.js';
 import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
-import { createPlayerTelemetry } from './player-telemetry.js';
-import { createTelemetryStore } from './telemetry-store.js';
 import { computeSideVisibleEnemies, maskHiddenEnemy } from './visibility-culling.js';
-import { createAntiCheat } from './anti-cheat.js';
 import { clusterIpHash, formatBanRemaining } from './ban-store.js';
 import { isInputEnvelope, decodeInputEnvelope } from '../shared/input-envelope.js';
 
@@ -187,143 +186,14 @@ export async function startGameServer({
   const privateMaxRooms = Math.max(1, Math.min(24, Number(process.env.DUST2_PRIVATE_MAX_ROOMS) || 1));
   const maxRooms = privateMap ? privateMaxRooms : Math.max(1, Math.min(100, Number(process.env.MAX_ROOMS) || 12));
   const maxWsConnections = Math.max(20, Number(process.env.DUST2_MAX_WS_CONNECTIONS) || (maxRooms * 10 + 20));
-  const effectiveAfkKickMs = Number.isFinite(afkKickMs) && afkKickMs > 0 ? Math.floor(afkKickMs) : 0;
-  const rawAfkWarnMs = afkWarnMs !== null && afkWarnMs !== undefined
-    ? Number(afkWarnMs)
-    : (process.env.DUST2_AFK_WARN_MS !== undefined ? Number(process.env.DUST2_AFK_WARN_MS) : Math.round(effectiveAfkKickMs * 0.75));
-  const effectiveAfkWarnMs = effectiveAfkKickMs > 0 && Number.isFinite(rawAfkWarnMs) && rawAfkWarnMs > 0 && rawAfkWarnMs < effectiveAfkKickMs
-    ? Math.floor(rawAfkWarnMs)
-    : 0;
-  const afkCheckStride = effectiveAfkKickMs > 0 && effectiveAfkKickMs < 5000 ? 1 : TICK_RATE;
-  const AFK_AIM_RAD = 0.015; // ~0.86 deg threshold ignores sub-pixel noise while detecting active aiming
-  const resetAfkState = (sock, ts) => {
-    sock.afkMs = 0;
-    sock.afkTickAt = ts;
-    sock.afkWarned = false;
-  };
-  const isActiveInputMessage = (sock, msg) => {
-    if (!msg || typeof msg !== 'object') return false;
-    let active = false;
-    if (Math.abs(Number(msg.forward) || 0) > 0.05 || Math.abs(Number(msg.right) || 0) > 0.05) active = true;
-    if (msg.jump === true || msg.crouch === true || msg.fire === true || msg.fire2 === true
-      || msg.reload === true || msg.interact === true || msg.toggleBurst === true || msg.cancelGrenade === true) {
-      active = true;
-    }
-    if (!active && Array.isArray(msg.moves)) {
-      for (let i = 0; i < msg.moves.length; i++) {
-        const m = msg.moves[i];
-        if (!m) continue;
-        if (Math.abs(Number(m.forward) || 0) > 0.05 || Math.abs(Number(m.right) || 0) > 0.05 || m.jump === true || m.crouch === true) {
-          active = true;
-          break;
-        }
-      }
-    }
-    const shotId = Number(msg.shotId) || 0;
-    if (shotId > 0) {
-      if (shotId !== sock.afkLastShotId) active = true;
-      sock.afkLastShotId = shotId;
-    }
-    const jumpId = Number(msg.jumpId) || 0;
-    if (jumpId > 0) {
-      if (sock.afkLastJumpId !== null && jumpId !== sock.afkLastJumpId) active = true;
-      sock.afkLastJumpId = jumpId;
-    }
-    const reloadId = Number(msg.reloadId) || 0;
-    if (reloadId > 0) {
-      if (sock.afkLastReloadId !== null && reloadId !== sock.afkLastReloadId) active = true;
-      sock.afkLastReloadId = reloadId;
-    }
-    const slot = Number(msg.slot) || 0;
-    if (slot > 0) {
-      if (sock.afkLastSlot > 0 && slot !== sock.afkLastSlot) active = true;
-      sock.afkLastSlot = slot;
-    }
-    if (Number.isInteger(msg.zoomLevel)) {
-      if (sock.afkLastZoom !== null && msg.zoomLevel !== sock.afkLastZoom) active = true;
-      sock.afkLastZoom = msg.zoomLevel;
-    }
-    const yaw = Number(msg.yaw), pitch = Number(msg.pitch);
-    if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
-      if (sock.afkLastAim) {
-        let dy = yaw - sock.afkLastAim.yaw;
-        while (dy > Math.PI) dy -= Math.PI * 2;
-        while (dy < -Math.PI) dy += Math.PI * 2;
-        const dp = pitch - sock.afkLastAim.pitch;
-        if (Math.hypot(dy, dp) >= AFK_AIM_RAD) {
-          active = true;
-          sock.afkLastAim = { yaw, pitch };
-        }
-      } else {
-        sock.afkLastAim = { yaw, pitch };
-      }
-    }
-    return active;
-  };
+  const afk = afkLimits(afkKickMs, afkWarnMs);
+  const afkCheckStride = afk.kickMs > 0 && afk.kickMs < 5000 ? 1 : TICK_RATE;
   const startedAt = Date.now();
   const performanceMetrics=new ServerPerformance();
   const workerMetrics = { joinTokenRejected: 0, wsRateLimited: 0, wsConnectionsRejected: 0, slowClientDrops: 0, afkKicks: 0 };
-  const telemetryUrl = (process.env.PERF_TELEMETRY_URL || '').trim();
-  const telemetryToken = (process.env.PERF_TELEMETRY_TOKEN || '').trim();
-  const localTelemetryStore = (!telemetryUrl && process.env.PERF_TELEMETRY_DIR)
-    ? createTelemetryStore({ dir: process.env.PERF_TELEMETRY_DIR })
-    : null;
-  const telemetryOutbox = [];
-  let telemetryFlushing = false;
-  let telemetrySessFlush = null;
-  async function flushTelemetryOutbox() {
-    if (!telemetryUrl || !telemetryToken || !telemetryOutbox.length || telemetryFlushing) return;
-    telemetryFlushing = true;
-    const batch = telemetryOutbox.splice(0, 64);
-    try {
-      await fetch(telemetryUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
-        body: JSON.stringify({ events: batch }),
-        signal: AbortSignal.timeout(3000),
-      });
-    } catch {} finally {
-      telemetryFlushing = false;
-    }
-  }
-  const telemetryFlushTimer = telemetryUrl && telemetryToken ? setInterval(() => { void flushTelemetryOutbox(); }, 5000) : null;
-  telemetryFlushTimer?.unref?.();
-  const hashIp = (ip) => (typeof ip === 'string' && /^[a-f0-9]{12}$/.test(ip) ? ip : (localTelemetryStore ? localTelemetryStore.hashIp(ip) : createHash('sha256').update(String(ip || '')).digest('hex').slice(0, 12)));
-  const emitTelemetryEvent = (ev) => {
-    if (localTelemetryStore) localTelemetryStore.record(ev);
-    else if (telemetryUrl && telemetryToken) {
-      if (telemetryOutbox.length < 512) telemetryOutbox.push(ev);
-      if (ev.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetryOutbox();
-      else if ((ev.k === 'sess' || ev.k === 'enc') && !telemetrySessFlush) {
-        telemetrySessFlush = setTimeout(() => { telemetrySessFlush = null; void flushTelemetryOutbox(); }, 400);
-        telemetrySessFlush.unref?.();
-      }
-    }
-  };
-  const telemetry = createPlayerTelemetry({
-    mapId: privateMap?.mapId || MAP.id || 'de_dust2',
-    hashIp,
-    emitEvent: emitTelemetryEvent,
-  });
+  const { telemetry, antiCheat, hashIp, emitTelemetryEvent, syncBans, closeTelemetry } =
+    workerTelemetry(privateMap?.mapId || MAP.id || 'de_dust2');
   const visibilityCullingEnabled = process.env.PERF_VISIBILITY_CULL !== '0';
-  const acBanUrl = telemetryUrl && telemetryToken
-    ? telemetryUrl.replace(/\/internal\/telemetry(?:\?.*)?$/, '/internal/ac-ban')
-    : '';
-  const antiCheat = createAntiCheat({
-    mapId: privateMap?.mapId || MAP.id || 'de_dust2',
-    emitEvent: emitTelemetryEvent,
-    persistBans: !acBanUrl,
-    onBanIssued: acBanUrl
-      ? (payload) => {
-          void fetch(acBanUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(3000),
-          }).catch(() => {});
-        }
-      : null,
-  });
   const publicDir = path.join(ROOT, 'public');
   const downloadConfig=serverDownloadConfig();
   let draining = false;
@@ -338,32 +208,7 @@ export async function startGameServer({
     let requestPath;
     try { requestPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
     catch { res.writeHead(400); res.end('Bad URL'); return; }
-    if (requestPath === '/internal/ac-bans-sync') {
-      if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
-      const remoteAddr = req.socket?.remoteAddress || '';
-      const isLoopback = !req.headers['x-forwarded-for'] && (remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1');
-      const auth = req.headers.authorization || '';
-      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      if (!isLoopback || !telemetryToken || !tokensMatch(telemetryToken, token)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false }));
-        return;
-      }
-      const chunks = []; let total = 0;
-      req.on('data', (c) => { total += c.length; if (total <= 1048576) chunks.push(c); });
-      req.on('end', () => {
-        try {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-          const changed = antiCheat.mergeBans(body);
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: true, changed, summary: antiCheat.summary() }));
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false }));
-        }
-      });
-      return;
-    }
+    if (requestPath === '/internal/ac-bans-sync') return syncBans(req, res);
     if (requestPath === '/drain') {
       if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
       if (!drainToken) { res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ ok: false, error: 'DRAIN_DISABLED' })); return; }
@@ -760,16 +605,7 @@ export async function startGameServer({
           socket.inputKey = randomBytes(16);
           socket.reconnectOptIn = msg.reconnect === true;
           socket.resumeToken = player.resumeToken;
-          socket.afkKicked = false;
-          socket.afkMs = 0;
-          socket.afkTickAt = now;
-          socket.afkWarned = false;
-          socket.afkLastAim = null;
-          socket.afkLastSlot = 0;
-          socket.afkLastZoom = null;
-          socket.afkLastShotId = 0;
-          socket.afkLastJumpId = null;
-          socket.afkLastReloadId = null;
+          initAfkState(socket, now);
           telemetry.startSession({
             playerId: player.id,
             uid: player.playerUid,
@@ -936,13 +772,10 @@ export async function startGameServer({
       if (tickNumber % TICK_RATE === 0) {
         for (const pid of room.clients.keys()) telemetry.samplePlayerSpeed(room.players.get(pid));
       }
-      if (effectiveAfkKickMs > 0 && tickNumber % afkCheckStride === 0) {
+      if (afk.kickMs > 0 && tickNumber % afkCheckStride === 0) {
         const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
         for (const [pid, sock] of room.clients) {
           if (sock.readyState !== WebSocket.OPEN || sock.afkKicked) continue;
-          const lastAt = sock.afkTickAt || nowWall;
-          const dtMs = Math.min(5000, Math.max(0, nowWall - lastAt));
-          sock.afkTickAt = nowWall;
           if (matchEnded) {
             resetAfkState(sock, nowWall);
             continue;
@@ -953,21 +786,8 @@ export async function startGameServer({
           // In defuse, pause AFK accumulation while dead/spectating (a C4 round can exceed 120s);
           // in deathmatch (3s respawn), accumulate continuously so AFK spawn-targets are evicted at 2 min sharp.
           const shouldCount = room.mode === 'deathmatch' || Boolean(controlled?.alive);
-          if (!shouldCount) continue;
-          sock.afkMs = (sock.afkMs || 0) + dtMs;
-          if (!sock.afkWarned && effectiveAfkWarnMs > 0 && sock.afkMs >= effectiveAfkWarnMs && sock.afkMs < effectiveAfkKickMs) {
-            sock.afkWarned = true;
-            const remainSec = Math.max(1, Math.ceil((effectiveAfkKickMs - sock.afkMs) / 1000));
-            error(sock, 'AFK_WARNING', `检测到您已挂机，${remainSec} 秒后若无操作将自动移出房间。`);
-          }
-          if (sock.afkMs >= effectiveAfkKickMs) {
-            sock.afkKicked = true;
+          if (advanceAfk(sock, nowWall, afk, shouldCount, (code, message) => error(sock, code, message))) {
             workerMetrics.afkKicks++;
-            const afkMin = Math.max(1, Math.round(effectiveAfkKickMs / 60000));
-            const kickMsg = effectiveAfkKickMs >= 60000
-              ? `您因挂机超过 ${afkMin} 分钟已被移出房间。`
-              : '您因长时间挂机已被移出房间。';
-            error(sock, 'AFK_KICK', kickMsg);
             const closeTimer = setTimeout(() => { try { sock.close(1000, 'AFK'); } catch {} }, 40);
             closeTimer.unref?.();
             const forceClose = setTimeout(() => {
@@ -1138,10 +958,7 @@ export async function startGameServer({
   let closed = false;
   const close = async () => {
     if (closed) return; closed = true; clearInterval(tickTimer); clearInterval(heartbeatTimer);
-    if (telemetryFlushTimer) clearInterval(telemetryFlushTimer);
-    telemetry.flushAll('shutdown');
-    await flushTelemetryOutbox();
-    await localTelemetryStore?.close();
+    await closeTelemetry();
     await reporter?.stop();
     for (const socket of wss.clients) socket.terminate();
     await Promise.all([new Promise(resolve => wss.close(resolve)), new Promise(resolve => server.close(resolve))]); rooms.clear();

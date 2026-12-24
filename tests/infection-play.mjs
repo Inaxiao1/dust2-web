@@ -493,13 +493,20 @@ test('infection AFK warning releases a kicked seat back to a bot', async () => {
     close(_code, _reason) { this.readyState = 3; },
   };
   const peer = room.connect(ws, { version: protocol, weapon: 'ak47' });
-  while (room.match.state.phase === 'warmup') room.tick();
+  while (room.match.state.phase === 'warmup') room.match.step();
   const actor = room.match.actors.get(peer.id);
   peer.afkTickAt = 1000;
   room.afkLastCheck = 0;
   room.checkAfk(1051);
   assert.equal(ws.messages.at(-1).code, 'AFK_WARNING');
-  room.checkAfk(2051);
+  assert.equal(room.input(peer, { round: room.round, life: actor.state.life, seq: 1, forward: 1 }), true);
+  assert.equal(peer.afkWarned, false);
+  const resumed = peer.afkTickAt;
+  room.checkAfk(resumed + 49);
+  assert.equal(peer.socket, ws);
+  room.checkAfk(resumed + 52);
+  assert.equal(ws.messages.filter((m) => m.code === 'AFK_WARNING').length, 2);
+  room.checkAfk(resumed + 101);
   assert.equal(ws.messages.at(-1).code, 'AFK_KICK');
   assert.equal(room.peers.has(peer.secret), false);
   assert.equal(actor.bot, true);

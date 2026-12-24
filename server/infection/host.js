@@ -1,3 +1,4 @@
+import { workerTelemetry } from '../worker-telemetry.js';
 import { leftMatch, retireVacantRoom } from '../room-lifecycle.js';
 import { createRoomLoop } from '../room-loop.js';
 import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
@@ -6,7 +7,6 @@ import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { clusterIpHash, formatBanRemaining } from '../ban-store.js';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,8 +20,6 @@ import { tickRate, snapshotTicks, protocol, infectionRoles, arsenals } from '../
 import { infectionModelPath } from '../../shared/infection-models.js';
 import { registerRoleModels } from '../role-models.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION, compatibilityError } from '../../shared/online-build.js';
-import { createPlayerTelemetry } from '../player-telemetry.js';
-import { createAntiCheat } from '../anti-cheat.js';
 
 const base = fileURLToPath(new URL('../../', import.meta.url));
 // shared/physics.js has one global collision world per JS worker.
@@ -38,7 +36,7 @@ export async function launch(options) {
         if (closed) return;
         closed = true;
         try {
-          host.close();
+          return host.close();
         } finally {
           running = false;
         }
@@ -71,61 +69,6 @@ async function createHost({
     map = await loadMap('depot', root);
   }
   const nav = navigation(map);
-  const telemetryUrl = (process.env.PERF_TELEMETRY_URL || '').trim();
-  const telemetryToken = (process.env.PERF_TELEMETRY_TOKEN || '').trim();
-  const telemetryOutbox = [];
-  let telemetryFlushing = false;
-  async function flushTelemetry() {
-    if (!telemetryUrl || !telemetryToken || !telemetryOutbox.length || telemetryFlushing) return;
-    telemetryFlushing = true;
-    const batch = telemetryOutbox.splice(0, 64);
-    try {
-      await fetch(telemetryUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
-        body: JSON.stringify({ events: batch }),
-        signal: AbortSignal.timeout(3000),
-      });
-    } catch {
-      telemetryOutbox.unshift(...batch);
-      if (telemetryOutbox.length > 512) telemetryOutbox.length = 512;
-    } finally {
-      telemetryFlushing = false;
-    }
-  }
-  const telemetryFlushTimer = telemetryUrl && telemetryToken
-    ? setInterval(() => void flushTelemetry(), 5000)
-    : null;
-  telemetryFlushTimer?.unref?.();
-  const emitSecurityEvent = (event) => {
-    if (!telemetryUrl || !telemetryToken || !event) return;
-    if (telemetryOutbox.length < 512) telemetryOutbox.push(event);
-    if (event.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetry();
-  };
-  const hashIp = (value) => {
-    if (typeof value === 'string' && /^[a-f0-9]{12}$/.test(value)) return value;
-    return createHash('sha256').update(String(value || '')).digest('hex').slice(0, 12);
-  };
-  const mapId = map.key.startsWith('de_') ? map.key : 'de_' + map.key;
-  const telemetry = createPlayerTelemetry({ mapId, emitEvent: emitSecurityEvent, hashIp });
-  const acBanUrl = telemetryUrl && telemetryToken
-    ? telemetryUrl.replace(/\/internal\/telemetry(?:\?.*)?$/, '/internal/ac-ban')
-    : '';
-  const antiCheat = createAntiCheat({
-    mapId,
-    emitEvent: emitSecurityEvent,
-    persistBans: !acBanUrl,
-    onBanIssued: acBanUrl
-      ? (payload) => {
-          void fetch(acBanUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(3000),
-          }).catch(() => {});
-        }
-      : null,
-  });
   const bundle = await build({
     configFile: false,
     define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
@@ -192,6 +135,8 @@ async function createHost({
         weaponMotion(common, key),
       ]);
   }
+  const mapId = map.key.startsWith('de_') ? map.key : 'de_' + map.key;
+  const { telemetry, antiCheat, hashIp, syncBans, closeTelemetry } = workerTelemetry(mapId);
   const sendAsset = assetSender();
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
@@ -302,34 +247,7 @@ async function createHost({
         )
       );
     }
-    if (path === '/internal/ac-bans-sync') {
-      const remote = req.socket?.remoteAddress || '';
-      const loopback = !req.headers['x-forwarded-for'] && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote);
-      const auth = String(req.headers.authorization || '');
-      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      if (req.method !== 'POST' || !loopback || !telemetryToken || !tokensMatch(telemetryToken, token)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
-        return res.end(JSON.stringify({ ok: false }));
-      }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (chunk) => {
-        total += chunk.length;
-        if (total <= 1024 * 1024) chunks.push(chunk);
-      });
-      req.on('end', () => {
-        try {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-          const changed = antiCheat.mergeBans(body);
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: true, changed, summary: antiCheat.summary() }));
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false }));
-        }
-      });
-      return;
-    }
+    if (path === '/internal/ac-bans-sync') return syncBans(req, res);
     const file = files.get(path);
     if (path === '/health')
       return res.end(JSON.stringify({ protocol, map: map.key, rooms: rooms.size, antiCheat: antiCheat.summary() }));
@@ -539,12 +457,11 @@ async function createHost({
   }).start();
   function close() {
     clearInterval(timer);
-    if (telemetryFlushTimer) clearInterval(telemetryFlushTimer);
-    void flushTelemetry();
     for (const ws of wss.clients) ws.terminate();
     wss.close();
     http.close();
     http.closeAllConnections();
+    return closeTelemetry();
   }
   await new Promise((ok, fail) => {
     http.once('error', fail);

@@ -114,9 +114,22 @@ test(
     assert.equal(gone.code, 'ROOM_GONE');
     assert.equal((await json('rooms.json')).totalRooms, 0);
     const password = 'local-test-239';
-    const owner = await join({ password });
+    const owner = await join({ password, playerUid: 'toy.gateway.test' });
     assert.equal(owner.type, 'welcome');
     assert.match(owner.room, /^[A-F0-9]{6}$/);
+    const client = sockets.at(-1);
+    client.send(JSON.stringify({ type: 'ping', time: 1000, rtt: 57 }));
+    let network;
+    for (let i = 0; i < 30; i++) {
+      const status = await json('internal/telemetry.json');
+      network = status.network;
+      if (network?.rttWs?.p50 === 57) break;
+      await pause(100);
+    }
+    assert.equal(network.rttWs.p50, 57);
+    assert.equal(network.rttWs.p95, 57);
+    assert.equal(network.byMap.de_pyramid.p50, 57);
+    assert.ok(!JSON.stringify(network).includes('toy.gateway.test'));
     const locked = { room: owner.room, existing: true };
     assert.equal((await join(locked)).code, 'PASSWORD_REQUIRED');
     assert.equal((await join({ ...locked, password: 'bad' })).code, 'WRONG_PASSWORD');

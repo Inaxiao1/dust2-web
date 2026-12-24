@@ -1,3 +1,4 @@
+import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from '../afk.js';
 import { RoomLifetime } from '../room-lifecycle.js';
 import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
@@ -24,13 +25,7 @@ export class Room {
     this.password = password;
     this.antiCheat = antiCheat;
     this.telemetry = telemetry;
-    this.afkKickMs = Number.isFinite(afkKickMs) && afkKickMs > 0 ? Math.floor(afkKickMs) : 0;
-    const warn = afkWarnMs === null || afkWarnMs === undefined
-      ? Math.round(this.afkKickMs * 0.75)
-      : Number(afkWarnMs);
-    this.afkWarnMs = this.afkKickMs > 0 && Number.isFinite(warn) && warn > 0 && warn < this.afkKickMs
-      ? Math.floor(warn)
-      : 0;
+    this.afk = afkLimits(afkKickMs, afkWarnMs);
     this.afkLastCheck = 0;
     this.options = options;
     this.peers = new Map();
@@ -107,90 +102,35 @@ export class Room {
       touchMode: peer.touchMode,
     };
     this.telemetry?.startSession(common);
+    const socket = peer.socket;
     this.antiCheat?.startSession({
       ...common,
       ipHash: context.ipHash || '',
       onKick: ({ message }) => {
+        if (peer.socket !== socket) return;
         peer.securityKicked = true;
-        if (peer.socket?.readyState === 1) {
-          peer.socket.send(JSON.stringify({ type: 'error', code: 'ANTICHEAT_KICK', message }));
-          setTimeout(() => peer.socket?.close(1008, 'Anti-cheat'), 40).unref?.();
+        if (socket?.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'error', code: 'ANTICHEAT_KICK', message }));
+          setTimeout(() => socket.close(1008, 'Anti-cheat'), 40).unref?.();
         }
       },
     });
   }
-  resetAfk(peer, now = Date.now()) {
-    peer.afkMs = 0;
-    peer.afkTickAt = now;
-    peer.afkWarned = false;
-  }
-  isActiveInput(peer, msg) {
-    if (!msg || typeof msg !== 'object') return false;
-    let active = Math.abs(Number(msg.forward) || 0) > 0.05 || Math.abs(Number(msg.right) || 0) > 0.05;
-    if (msg.jump || msg.crouch || msg.fire || msg.alt || msg.use || msg.skill || msg.throw || msg.reload
-      || msg.interact || msg.toggleBurst || msg.cancelGrenade) active = true;
-    if (!active && Array.isArray(msg.moves)) {
-      active = msg.moves.some((move) => move && (
-        Math.abs(Number(move.forward) || 0) > 0.05 ||
-        Math.abs(Number(move.right) || 0) > 0.05 ||
-        move.jump === true ||
-        move.crouch === true
-      ));
-    }
-    const slot = Number(msg.slot) || 0;
-    if (slot > 0 && slot !== peer.afkLastSlot) active = true;
-    if (slot > 0) peer.afkLastSlot = slot;
-    const shotId = Number(msg.shotId) || 0;
-    if (shotId > 0 && shotId !== peer.afkLastShotId) active = true;
-    if (shotId > 0) peer.afkLastShotId = shotId;
-    const jumpId = Number(msg.jumpId) || 0;
-    if (jumpId > 0 && peer.afkLastJumpId !== null && jumpId !== peer.afkLastJumpId) active = true;
-    if (jumpId > 0) peer.afkLastJumpId = jumpId;
-    const reloadId = Number(msg.reloadId) || 0;
-    if (reloadId > 0 && peer.afkLastReloadId !== null && reloadId !== peer.afkLastReloadId) active = true;
-    if (reloadId > 0) peer.afkLastReloadId = reloadId;
-    if (Number.isInteger(msg.zoomLevel)) {
-      if (peer.afkLastZoom !== null && msg.zoomLevel !== peer.afkLastZoom) active = true;
-      peer.afkLastZoom = msg.zoomLevel;
-    }
-    const yaw = Number(msg.yaw), pitch = Number(msg.pitch);
-    if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
-      if (peer.afkLastAim) {
-        let dy = yaw - peer.afkLastAim.yaw;
-        while (dy > Math.PI) dy -= Math.PI * 2;
-        while (dy < -Math.PI) dy += Math.PI * 2;
-        if (Math.hypot(dy, pitch - peer.afkLastAim.pitch) >= 0.015) {
-          active = true;
-          peer.afkLastAim = { yaw, pitch };
-        }
-      } else {
-        peer.afkLastAim = { yaw, pitch };
-      }
-    }
-    return active;
-  }
   checkAfk(wallNow = Date.now()) {
-    if (!this.afkKickMs || wallNow - this.afkLastCheck < 1000) return;
+    if (!this.afk.kickMs || (this.afk.kickMs >= 5000 && wallNow - this.afkLastCheck < 1000)) return;
     this.afkLastCheck = wallNow;
     for (const peer of this.peers.values()) {
       const socket = peer.socket;
+      if (socket?.readyState !== 1) continue;
       const actor = this.match.actors.get(peer.id);
-      if (!socket || !actor || peer.waiting || actor.state.status !== 'alive') continue;
-      const last = peer.afkTickAt || wallNow;
-      peer.afkTickAt = wallNow;
-      peer.afkMs = Math.min(this.afkKickMs + 5000, peer.afkMs + Math.min(5000, Math.max(0, wallNow - last)));
-      if (!peer.afkWarned && this.afkWarnMs && peer.afkMs >= this.afkWarnMs && peer.afkMs < this.afkKickMs) {
-        peer.afkWarned = true;
-        const remaining = Math.max(1, Math.ceil((this.afkKickMs - peer.afkMs) / 1000));
-        socket.send(JSON.stringify({ type: 'error', code: 'AFK_WARNING', message: `检测到您已挂机，${remaining} 秒后若无操作将自动移出房间。` }));
-      }
-      if (peer.afkMs < this.afkKickMs) continue;
-      socket.send(JSON.stringify({ type: 'error', code: 'AFK_KICK', message: '您因长时间挂机已被移出房间。' }));
+      const playing = !peer.waiting && actor?.state.status === 'alive' && this.match.state.phase !== 'ended';
+      const kicked = advanceAfk(peer, wallNow, this.afk, playing, (code, message) =>
+        socket.send(JSON.stringify({ type: 'error', code, message })));
+      if (!kicked) continue;
       this.disconnect(peer, socket, true);
-      if (!peer.waiting) {
+      if (this.match.state.phase !== 'warmup') {
         this.match.link(peer.id, true);
-        const replacement = this.match.actors.get(peer.id);
-        if (replacement) replacement.bot = true;
+        actor.bot = true;
       }
       setTimeout(() => socket.close(1000, 'AFK'), 40).unref?.();
     }
@@ -314,13 +254,7 @@ export class Room {
     if (this.match.state.phase === 'warmup') peer.waiting = false;
     peer.securityKicked = false;
     peer.socket = socket;
-    this.resetAfk(peer);
-    peer.afkLastSlot = 0;
-    peer.afkLastShotId = 0;
-    peer.afkLastJumpId = null;
-    peer.afkLastReloadId = null;
-    peer.afkLastZoom = null;
-    peer.afkLastAim = null;
+    initAfkState(peer, Date.now());
     peer.views = new Map();
     peer.stream = join.snapshotDelta === 1 && join.ackDelta === 1 ? new SnapshotSender() : null;
     this.resetStream(peer);
@@ -362,7 +296,9 @@ export class Room {
   disconnect(peer, socket, left = false) {
     if (peer.socket !== socket || this.peers.get(peer.secret) !== peer) return;
     this.securityEvents(this.match.events);
-    this.finishSecurity(peer, left ? 'normal' : 'disconnect');
+    if (peer.securityKicked) left = true;
+    const reason = peer.afkKicked ? 'afk_kick' : peer.securityKicked ? 'ac_kick' : left ? 'normal' : 'disconnect';
+    this.finishSecurity(peer, reason);
     peer.socket = null;
     peer.stream = null;
     peer.views.clear();
@@ -404,7 +340,12 @@ export class Room {
     }
     const accepted = this.match.applyInput(actor, input);
     this.telemetry?.recordInput(peer.securityId, input, accepted, player.alive, receivedAt);
-    if (accepted && this.isActiveInput(peer, input)) this.resetAfk(peer, receivedAt);
+    // Infection slots are zero-based. Map its secondary actions to the common controls.
+    const active = isActiveInputMessage(peer, {
+      ...input, slot: input.slot === undefined ? 0 : input.slot + 1,
+      fire2: input.alt, interact: input.use || input.skill || input.throw,
+    });
+    if (accepted && active) resetAfkState(peer, receivedAt);
     return accepted;
   }
   buy(peer, weapon) {
@@ -413,6 +354,7 @@ export class Room {
     const now = (this.frame * 1000) / tickRate;
     if (now - peer.buyAt < 250) return { ok: false, code: 'BUY_RATE', message: '购买操作过于频繁。' };
     peer.buyAt = now;
+    resetAfkState(peer, Date.now());
     const result = this.match.buy(peer.id, weapon);
     if (result.ok && result.slot === 1) peer.weapon = result.weapon;
     return result;
