@@ -4,6 +4,7 @@ import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
 import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
+import { formatBanRemaining } from '../ban-store.js';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -391,6 +392,23 @@ async function createHost({
             ? request.headers['x-cs2-verified-uid'].trim().slice(0, 128)
             : '';
           const join = verifiedUid ? { ...msg, playerUid: verifiedUid } : msg;
+          const rawRemoteIp = request?.socket?.remoteAddress || '';
+          const banIpHeader = typeof request?.headers?.['x-cs2-ban-ip-hash'] === 'string'
+            ? request.headers['x-cs2-ban-ip-hash'].slice(0, 24)
+            : '';
+          const ban = antiCheat.checkBan({
+            uid: typeof join.playerUid === 'string' ? join.playerUid.trim().slice(0, 128) : null,
+            ipHash: banIpHeader || null,
+            rawIp: banIpHeader ? null : rawRemoteIp,
+          });
+          if (ban.banned) {
+            socket.send(JSON.stringify({
+              type: 'error',
+              code: 'ANTICHEAT_BANNED',
+              message: `检测到异常作弊行为，当前账号已被封禁（剩余${formatBanRemaining(ban.remainingSec)}）。`,
+            }));
+            return;
+          }
           const code = typeof join.room === 'string' ? join.room.trim().toUpperCase() : '';
           const password = roomPassword(join.password);
           if (join.existing || code || join.resumeToken) {
@@ -445,13 +463,10 @@ async function createHost({
               JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
             );
           }
-          const rawRemoteIp = request?.socket?.remoteAddress || '';
           const clientIpHash = typeof request?.headers?.['x-cs2-client-ip-hash'] === 'string'
             ? request.headers['x-cs2-client-ip-hash'].slice(0, 16)
             : hashIp(rawRemoteIp);
-          const banIpHash = typeof request?.headers?.['x-cs2-ban-ip-hash'] === 'string'
-            ? request.headers['x-cs2-ban-ip-hash'].slice(0, 24)
-            : '';
+          const banIpHash = banIpHeader;
           peer = room.connect(socket, join, {
             ipHash: clientIpHash,
             banIpHash,
