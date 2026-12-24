@@ -128,6 +128,7 @@ export const arsenals = {
   deagle: [56, 0.65],
 };
 export const tickRate = 30,
+  snapshotTicks = 2,
   protocol = 'infection-v1';
 export const supplies = {
   first: 30,

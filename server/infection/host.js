@@ -14,7 +14,7 @@ import { loadMap } from './maps.js';
 import { navigation } from './bots.js';
 import { resolveRoster } from '../infection-round.js';
 import { Room } from './rooms.js';
-import { tickRate, protocol, infectionRoles } from '../../shared/infection.js';
+import { tickRate, snapshotTicks, protocol, infectionRoles } from '../../shared/infection.js';
 import { infectionModelPath } from '../../shared/infection-models.js';
 import { registerRoleModels } from '../role-models.js';
 
@@ -356,7 +356,7 @@ async function createHost({
   const timer = createRoomLoop({
     rooms,
     tickRate,
-    snapshotRate: tickRate / 2,
+    snapshotRate: tickRate / snapshotTicks,
     maxSteps: 3,
     beforePoll(now) {
       if (now >= ping) {

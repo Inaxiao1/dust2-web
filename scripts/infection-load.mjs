@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 import { launch } from '../server/infection/host.js';
-import { protocol, tickRate } from '../shared/infection.js';
+import { protocol, tickRate, snapshotTicks } from '../shared/infection.js';
 import { SnapshotReceiver } from '../shared/snapshot-delta.js';
 const h = await launch({ port: 0 });
 const all = [],
@@ -17,7 +17,8 @@ let errors = 0,
   deltas = 0,
   active = 0,
   shots = 0,
-  changed = 0;
+  changed = 0,
+  blended = 0;
 async function join(room, idx) {
   const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
   ws.on('error', () => errors++);
@@ -49,6 +50,14 @@ async function join(room, idx) {
       if (event.seq <= ws.eventSeq) errors++;
       ws.eventSeq = event.seq;
     }
+    // Mix single-frame and interpolated clients in each room. Never mix lives.
+    const previous = ws.snap;
+    ws.canBlend =
+      ws.index % 2 === 1 &&
+      state.round === previous?.round &&
+      state.tick - previous.tick === snapshotTicks &&
+      state.players.find((p) => p.id === ws.seat).life ===
+        previous.players.find((p) => p.id === ws.seat).life;
     ws.snap = state;
     if (ws.snap.phase !== 'warmup') active++;
     shots += ws.snap.events.filter((e) => e.kind === 'shot').length;
@@ -88,11 +97,13 @@ try {
       const s = ws.snap;
       if (!s || ws.readyState !== 1) continue;
       const me = s.players.find((p) => p.id === ws.seat);
+      if (ws.canBlend) blended++;
       ws.send(
         JSON.stringify({
           type: 'input',
           round: s.round,
           viewTick: s.tick,
+          ...(ws.canBlend ? { viewMix: 1 + (seq % 254) } : {}),
           ackSid: ws.stream.sid,
           life: me.life,
           seq,
@@ -117,6 +128,7 @@ try {
     alive: all.filter((s) => s.readyState === 1).length,
     frames,
     deltas,
+    blended,
     active,
     errors,
     shots: shots / 16,
@@ -132,7 +144,7 @@ try {
   assert.equal(report.alive, 64);
   assert.equal(report.rooms, 4);
   assert.equal(errors, 0);
-  assert.ok(deltas > 0);
+  assert.ok(deltas > 0 && blended > 0);
   assert.ok(active > 0 && shots > 0);
 } finally {
   clearInterval(timer);

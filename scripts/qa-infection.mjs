@@ -155,6 +155,14 @@ try {
   await pc.waitForSelector('#identity:not(:empty)');
   const code = new URL(pc.url()).searchParams.get('room');
   const r = h.rooms.get(code);
+  const blended = new Set();
+  const accept = r.input.bind(r);
+  r.input = (peer, packet) => {
+    const applied = accept(peer, packet);
+    if (applied && packet.viewMix && Number.isFinite(r.match.actors.get(peer.id).input.viewTime))
+      blended.add(peer.id);
+    return applied;
+  };
   await mb.goto(pc.url());
   await mb.tap('#resume-button');
   await mb.waitForSelector('#identity:not(:empty)');
@@ -219,7 +227,8 @@ try {
   await mb.tap('#resume-button');
   await mb.tap('.touch-fire');
   await wait(() => t.shots, 'mobile fire');
-  console.log('shots pc+mobile', s.shots, t.shots);
+  await wait(() => blended.has(s.id) && blended.has(t.id), 'validated poses for desktop and touch');
+  console.log('shots pc+mobile', s.shots, t.shots, 'both rendered poses confirmed');
   await mb.tap('#touch-controls [data-action=secondary]');
   await wait(() => t.kit.slot === 1, 'sidearm');
   await pause(1100);

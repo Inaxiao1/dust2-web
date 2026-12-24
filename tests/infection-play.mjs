@@ -6,7 +6,8 @@ import { WebSocket } from 'ws';
 import { once } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
 import { createPlayerState, stepPlayer, raycastWorld } from '../shared/physics.js';
-import { protocol, roleCatalog, arsenals } from '../shared/infection.js';
+import { RemotePlayers } from '../client/remote-players.js';
+import { protocol, roleCatalog, arsenals, tickRate, snapshotTicks } from '../shared/infection.js';
 import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { loadMap, maps, clearLine } from '../server/infection/maps.js';
 import { InfectionMatch } from '../server/infection/match.js';
@@ -580,4 +581,38 @@ test('warmup accepts short weapon selections without firing, throwing or consumi
     false
   );
   assert.equal(m.grenades.length, 0);
+});
+
+
+test('shots can hit a target crossing the reticle between two sent poses, without moving it', async () => {
+  for (const crouch of [false, true]) for (const blend of [false, true]) {
+    const { m, scouts: [s], alpha } = await simulation();
+    const room = new Room('CROSS', { map: m.map });
+    room.match = m;
+    room.round = m.round;
+    const peer = room.connect({ readyState: 1, bufferedAmount: 0, send() {} }, { version: protocol });
+    peer.id = s.id;
+    peer.waiting = false;
+    const remote = new RemotePlayers({ tickRate, snapshotTicks });
+    const show = (x, at) => {
+      put(alpha, x, -2, Math.PI);
+      alpha.body.crouch = crouch;
+      alpha.body.height = crouch ? 1.1 : 1.8;
+      room.publish();
+      remote.push({ tick: m.frames, players: m.snapshot().players }, at);
+    };
+    show(9, 0);
+    step(m, snapshotTicks);
+    show(11, 67);
+    const visible = remote.sample(114).find(p => p.id === alpha.id);
+    assert.ok(Math.abs(visible.x - 10) < .03);
+    const before = alpha.state.hp;
+    const reference = blend ? remote.reference : { viewTick: m.frames };
+    assert.ok(room.input(peer, {
+      ...reference, round: m.round, life: s.state.life, seq: 1, fire: true, pitch: crouch ? -.13 : 0,
+    }));
+    m.step();
+    assert.equal(alpha.state.hp < before, blend);
+    assert.ok(alpha.body.x > 10.98);
+  }
 });

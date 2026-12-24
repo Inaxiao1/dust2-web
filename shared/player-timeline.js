@@ -4,7 +4,10 @@ const lerp=(a,b,t)=>a+(b-a)*t;
 const angle=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;
 export function interpolatePlayer(a,b,t){
  if(!a||a.visible===false||b.visible===false||a.alive!==b.alive||a.lifeId!==b.lifeId||a.team!==b.team||Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)>4)return {...b};
- return {...b,x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z,b.z,t),yaw:angle(a.yaw||0,b.yaw||0,t),pitch:lerp(a.pitch||0,b.pitch||0,t),crouch:t<.5?a.crouch:b.crouch};
+ const stance=t<.5?a:b;
+ const pose={...b,x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z,b.z,t),yaw:angle(a.yaw||0,b.yaw||0,t),pitch:lerp(a.pitch||0,b.pitch||0,t),crouch:stance.crouch};
+ if(a.height!=null&&b.height!=null)pose.height=stance.height;
+ return pose;
 }
 /** Bounded pose-only history shared by render interpolation and hit rewind. */
 export class PlayerTimeline{

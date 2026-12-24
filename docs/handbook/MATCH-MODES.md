@@ -56,6 +56,12 @@
 
 运行 `node --test tests/mode-runtime.mjs tests/infection-play.mjs tests/snapshot-delta.mjs tests/rtc-gateway.mjs`，再用浏览器验证创建和加入房间、开火、切枪、断线、换局及退出。新模式若有独立地图进程，仍需实现进程启动、房间协议及生命周期。
 
+## 远端角色与射击位置
+
+常规房间使用 `new RemotePlayers()`，沿用毫秒时间戳。按固定模拟步发送快照的玩法传入 `{ tickRate, snapshotTicks }`，两项必须同时设置。坐标、角度、生命标识、阵营和存活状态通过对局的公共视图提供。收到有效帧调用 `push`，渲染时用 `samplePoses` 得到对手姿态，瞄准辅助也用同一批位置。人物模型无需额外平滑。仅当前画面绘制完成后保存 `reference`，发给服务端。
+
+服务器在每个席位记录近期已发帧，用 `sentViewTime` 检查前后两帧归属。`viewMix` 表示从 `viewTick` 向前一帧回退的比例，取 1 至 254 后除以 255。只有一帧时省略它。无效引用沿用当前姿态，合法引用也要由 `rewindShotTargets` 复核时间上限、阵营及生命。回归用例见 `tests/snapshot-view.mjs` 和 `tests/infection-play.mjs`。
+
 ## 对局界面与操作
 
 - 模式提供一份面向界面的快照和本机视角。时间统一用毫秒，弹药、背包只放在本机视角里。可参考 `client/infection/presentation.js`。公用的 `HUD.updateFrame` 负责房号、连线信息、比分、阵营、血量和装备。回合目标、交互提示和身份技能由具体模式提供。常规模式仍通过 `HUD.update` 调用这条路径。

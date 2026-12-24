@@ -24,6 +24,7 @@ export function infectionFrame({ state, me, kit, waiting, room, teamOf }) {
     if (p.status !== 'out') scores[team]++;
     return {
       ...p,
+      lifeId: p.life,
       team,
       alive: p.status === 'alive',
       crouch: p.height < 1.6,
@@ -37,6 +38,7 @@ export function infectionFrame({ state, me, kit, waiting, room, teamOf }) {
       room,
       players,
       mode: 'infection',
+      tick: state.tick,
       time: now * 1000,
       round: { phase: state.phase, number: state.round },
       scores,

@@ -1,3 +1,4 @@
+import { tickTime } from '../../shared/snapshot-view.js';
 import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
@@ -101,8 +102,15 @@ export class InfectionMatch {
     this.links.push({ round: this.round, id, type: connected ? 'reconnect' : 'disconnect' });
   }
   recordPoses() {
-    const time = (this.frames * 1000) / tickRate;
-    this.poseHistory.push(time, Array.from(this.actors.values(), shotPose));
+    const time = tickTime(this.frames, tickRate);
+    // Round position exactly as in the public frame. Keep live actor state full precision.
+    const poses = Array.from(this.actors.values(), shotPose);
+    for (const p of poses) {
+      p.x = fixed(p.x);
+      p.y = fixed(p.y);
+      p.z = fixed(p.z);
+    }
+    this.poseHistory.push(time, poses);
     return time;
   }
   input(id, msg, viewTime = null) {

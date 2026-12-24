@@ -30,13 +30,21 @@ import { FramePacer } from '../../shared/frame-pacer.js';
 import { frameLimit } from '../frame-settings.js';
 import { normalizeFlatScale, renderPixelRatio } from '../../shared/render-quality.js';
 import { MatchView } from '../match-view.js';
+import { RemotePlayers } from '../remote-players.js';
 import { ScopeOverlay } from '../scope-overlay.js';
 import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
 import { Crosshair } from '../crosshair.js';
 import * as T from 'three';
 import { SnapshotReceiver } from '../../shared/snapshot-delta.js';
-import { arsenals, protocol, infectionRules, supplies } from '../../shared/infection.js';
+import {
+  arsenals,
+  protocol,
+  infectionRules,
+  supplies,
+  tickRate,
+  snapshotTicks,
+} from '../../shared/infection.js';
 import { actors, arena, prepareAssets, mapSight } from './visuals.js';
 import { controls } from './input.js';
 import '../ingame-mw.css';
@@ -48,7 +56,6 @@ const text = (id, value) => {
   if ($(id).textContent !== String(value)) $(id).textContent = value;
 };
 let sight,
-  aimPlayers = [],
   radar,
   config,
   world,
@@ -63,7 +70,8 @@ let sight,
   meData,
   waiting,
   playing = false;
-let renderedTick = null,
+const remotePlayers = new RemotePlayers({ tickRate, snapshotTicks });
+let renderedView = null,
   snapshots,
   lastEvent = 0;
 let seq = 0,
@@ -117,6 +125,8 @@ function release(intentional) {
   audio.stopAll();
   audio.ctx?.close?.()?.catch?.(() => {});
   snapshots?.reset();
+  remotePlayers.clear();
+  renderedView = roster = spectator = null;
   state = me = meData = null;
   renderer?.dispose();
   if (renderer?.extensions.has('WEBGL_lose_context')) renderer.forceContextLoss();
@@ -209,7 +219,7 @@ function send() {
       seq: ++seq,
       round: state.round,
       life: me.life,
-      viewTick: renderedTick,
+      ...renderedView,
       ...packet,
     })
   );
@@ -264,7 +274,7 @@ const input = controls({
   inspect: () => models?.inspect(),
   leave,
 });
-const inputTimer = setInterval(send, 1000 / 30);
+const inputTimer = setInterval(send, 1000 / tickRate);
 function resize() {
   if (!renderer) return;
   const { brightness, mobileClarity, flatRenderScale } = input.settings;
@@ -444,7 +454,7 @@ function hud(wins) {
       hint: kit ? (slot.id === 'knife' ? '轻击 / 重击' : input.bind('reload') + ' 换弹') : cooldown,
     },
   });
-  aimPlayers = players;
+  remotePlayers.push(snapshot, performance.now());
   spectator = viewer;
   roster = snapshot;
   observation.update(spectator, roster, performance.now());
@@ -666,7 +676,8 @@ function connect() {
     me = state.players.find((p) => p.id === id);
     const key = [state.round, id, me.life, waiting].join('/');
     if (key !== life) {
-      renderedTick = null;
+      renderedView = null;
+      remotePlayers.clear();
       prediction.reset();
       recoil = zoomResume = 0;
       input.angles.yaw = me.yaw;
@@ -688,7 +699,8 @@ function connect() {
   };
   ws.onclose = (e) => {
     if (ws !== socket || !playing) return;
-    renderedTick = null;
+    renderedView = null;
+    remotePlayers.clear();
     connected = false;
     prediction.reset();
     input.reset({ keepPointer: true });
@@ -704,8 +716,8 @@ const frameWatchdog = setInterval(() => {
     if (!session.remainingMs || time() - lastFrame > 5) socket.close();
   }
 }, 1000);
-function observedPlayer() {
-  return observation.targetId == null ? me : aimPlayers.find((p) => p.id === observation.targetId) || me;
+function observedPlayer(players = roster.players) {
+  return observation.targetId == null ? me : players.find((p) => p.id === observation.targetId) || me;
 }
 const framePacer = new FramePacer();
 function frame() {
@@ -724,12 +736,15 @@ function frame() {
     return;
   }
   const observer = waiting || me.status !== 'alive';
-  const target = observedPlayer();
+  // Render, aim assistance and the server's hit query use the same pose.
+  // Keep the local camera and live status on the latest authoritative frame.
+  const players = remotePlayers.samplePoses(performance.now(), roster.players);
+  const target = observedPlayer(players);
   const eye = eyePosition({ ...target, crouch: target.height < 1.6 });
   const dest = new T.Vector3(eye.x, eye.y, eye.z);
   recoil = decayKick(recoil, dt);
   input.motion(dt, !observer && connected, {
-    players: aimPlayers,
+    players,
     self: { alive: !observer, id, team: teamOf(me) },
     origin: eye,
     snapshotAge: Math.max(0, (t - lastFrame) * 1000),
@@ -793,7 +808,7 @@ function frame() {
   });
   models.draw(
     renderer,
-    state,
+    { ...state, players },
     target,
     dt,
     t,
@@ -801,7 +816,7 @@ function frame() {
     observer ? 0 : Math.max(0, (meData?.kit?.reload || 0) - state.time),
     !!meData?.kit?.empty
   );
-  renderedTick = observer ? null : state.tick;
+  renderedView = observer || !connected ? null : remotePlayers.reference;
 }
 async function boot() {
   if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');

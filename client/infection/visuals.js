@@ -626,19 +626,17 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
           scene.add(r.node);
         }
         if (!r.node.visible) {
-          r.life = null;
           r.drawn = false;
         }
         r.node.visible = true;
-        const dest = new T.Vector3(p.x, p.y, p.z);
-        if (r.life !== p.life || r.node.position.distanceToSquared(dest) > 4) r.node.position.copy(dest);
-        else r.node.position.lerp(dest, 1 - Math.exp(-dt * 19));
-        r.life = p.life;
+        // Already sampled on the shared player timeline. A second lerp
+        // would shift the rendered target away from the server's hit pose.
+        r.node.position.set(p.x, p.y, p.z);
         r.node.rotation.y = p.yaw + (r.headingOffset ?? Math.PI);
         r.elapsed = (r.elapsed || 0) + dt;
         if (
           !r.drawn ||
-          camera.position.distanceToSquared(dest) < 24 * 24 ||
+          camera.position.distanceToSquared(r.node.position) < 24 * 24 ||
           r.elapsed > 1 / 15 ||
           attack.get(p.id) > t
         ) {

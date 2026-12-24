@@ -2,7 +2,8 @@ import { RoomLifetime } from '../room-lifecycle.js';
 import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
 import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
-import { tickRate, protocol, arsenals, infectionRules } from '../../shared/infection.js';
+import { sentViewTime } from '../../shared/snapshot-view.js';
+import { tickRate, snapshotTicks, protocol, arsenals, infectionRules } from '../../shared/infection.js';
 import { InfectionMatch } from './match.js';
 
 // The transport authenticates a seat with a random resume key. The game never receives a client-selected ID.
@@ -125,14 +126,12 @@ export class Room {
     if (peer.waiting || !peer.socket || this.peers.get(peer.secret) !== peer) return false;
     // Only use a frame sent to this seat during this life. A client never
     // supplies a timestamp, an enemy position or an amount of compensation.
-    const view = peer.views.get(msg.viewTick);
-    const time = view && view.round === msg.round && view.life === msg.life ? view.time : null;
-    return this.match.input(peer.id, msg, time);
+    return this.match.input(peer.id, msg, sentViewTime(peer.views, msg, snapshotTicks));
   }
   // Manual stepping for simulations uses the same phases as the worker.
   tick() {
     this.advance();
-    if (this.frame % 2 === 0) this.publish();
+    if (this.frame % snapshotTicks === 0) this.publish();
   }
   advance() {
     this.frame++;
