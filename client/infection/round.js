@@ -106,7 +106,6 @@ export function createInfectionRound({
     state = me = meData = null;
   }
   function leave() {
-    clearStagedRoomPassword();
     leaveMatch();
     location.replace(lobbyHref());
   }

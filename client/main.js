@@ -372,6 +372,7 @@ function closeMatchSocket(reason){
   else old?.close();
 }
 function leaveSession(reason='leave'){
+  clearStagedRoomPassword();
   intentionalLeave=true;
   matchSession.end();
   closeMatchSocket(reason);

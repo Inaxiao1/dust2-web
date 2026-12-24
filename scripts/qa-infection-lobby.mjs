@@ -175,6 +175,8 @@ try {
   await m.fill('#roomPasswordInput', 'wrong');
   await m.click('#roomPasswordSubmit');
   await m.waitForSelector('#match-password-prompt input');
+  // A player may spend longer than the join timeout looking up the password.
+  if (process.env.INFECTION_QA_LONG_PASSWORD === '1') await m.waitForTimeout(32000);
   assert.ok(!m.url().includes('wrong'));
   await m.fill('#match-password-prompt input', 'test123');
   await m.click('#match-password-prompt button[type=submit]');
