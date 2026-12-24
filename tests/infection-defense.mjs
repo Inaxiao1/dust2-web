@@ -28,6 +28,25 @@ test('pyramid bot routes with real collision and movement', { skip }, async (t) 
     for (const a of crew(m)) a.body = createPlayerState({ x: -15, y: 0, z: -22 });
     return m;
   }
+  await t.test('infected climb the crates and jump from the bridge to either rear pad', () => {
+    for (const x of [-9.4, 2.7]) {
+      for (const bridge of [false, true]) {
+        const m = active();
+        for (const a of crew(m)) a.body = createPlayerState({ x: 15, y: 0, z: 39 });
+        const target = crew(m).find((a) => a.kit);
+        target.body = createPlayerState({ x, y: 6.975, z: -25.7 });
+        const bot = crew(m).find((a) => a.spec.base === (bridge ? 'alpha' : 'carrier'));
+        bot.bot = true;
+        bot.body = createPlayerState(bridge ? { x: 0, y: 6.975, z: -20 } : { x: -6, y: 0, z: -9 });
+        let crossed = false;
+        for (let i = 0; i < (bridge ? 120 : 600) && target.kit; i++) {
+          m.step();
+          if (bot.body.y > 7.1 && bot.body.z < -22.5 && bot.body.z > -24.3) crossed = true;
+        }
+        assert.ok(crossed && bot.body.y >= 6.9 && target.spec.claw, `pad ${x}, bridge ${bridge}`);
+      }
+    }
+  });
   await t.test('warmup distributes unique positions, climbs and crawls before infection', () => {
     const m = match(),
       bots = crew(m),

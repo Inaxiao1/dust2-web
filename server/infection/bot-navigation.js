@@ -91,11 +91,13 @@ export function navigation(map) {
       points: [[x + nx * 1.05, y, z + nz * 1.05], exits[0]],
     })),
   ];
+  const landings = [];
   for (const { kind, points, both } of passages) {
-    const route = points.map((v) => ({ ...point(v), kind }));
+    const route = points.map((v, index) => ({ ...point(v), kind, jump: kind === 'hop' && index > 0 }));
     const a = nearest(route[0]),
       b = nearest(route.at(-1));
     if (!a || !b || a === b) continue;
+    if (kind === 'hop' && route[0].y === route.at(-1).y) landings.push(route.at(-1));
     const cost = distance(a, b) * (kind === 'stairs' ? 1 : 1.8);
     connect(a, b, route, cost);
     if (both) connect(b, a, [...route].reverse(), cost);
@@ -194,7 +196,11 @@ export function navigation(map) {
     rows.push(row);
   }
   const radar = { step, left: (xmin - 0.5) * step, top: (zmin - 0.5) * step, rows };
-  return { path, nearest, dist, posts, radar };
+  // Line of sight alone does not imply a walkable floor between two platforms.
+  function acrossGap(from, to) {
+    return landings.some((pad) => Math.abs(to.y - pad.y) < 0.4 && flat(to, pad) < 2.3 && flat(from, pad) > 2.3);
+  }
+  return { path, nearest, dist, posts, radar, acrossGap };
 }
 
 export function steer(body, input, goal, speed = 1) {
@@ -224,7 +230,8 @@ export function follow(a, nav, goal, aiming = false) {
   }
   let next = r.points[r.index];
   while (r.index < r.points.length - 1) {
-    const near = next.kind === 'crawl' ? 0.18 : next.kind ? 0.36 : 0.55;
+    if (next.kind === 'hop' && (!b.grounded || Math.abs(b.y - next.y) > 0.2)) break;
+    const near = next.kind === 'hop' ? 0.26 : next.kind === 'crawl' ? 0.18 : next.kind ? 0.36 : 0.55;
     if (flat(b, next) > near || Math.abs(b.y - next.y) > 0.62 || b.ladderId) break;
     r.index++;
     next = r.points[r.index];
@@ -239,6 +246,22 @@ export function follow(a, nav, goal, aiming = false) {
   if (now - r.last > 1.7) {
     a.route = null;
     return false;
+  }
+  if (next.kind === 'hop' && next.jump) {
+    const start = r.points[r.index - 1];
+    const gap = next.y === start.y;
+    if (gap && b.grounded && flat(b, start) < 0.55 && Math.abs(b.y - start.y) < 0.2) {
+      if (now < a.nextHop) return true;
+      steer(b, i, next);
+      return true;
+    }
+    if (b.grounded && Math.abs(b.y - start.y) < 0.2 && (gap || next.y > b.y + 0.4)) {
+      if (now < a.nextHop || (!gap && Math.hypot(b.vx, b.vz) > 1.2)) return true;
+      i.jump = true;
+      a.nextHop = now + 0.82;
+    }
+    steer(b, i, next, Math.min(1, flat(b, next) * 1.6));
+    return true;
   }
   const climb = b.ladderId || next.kind === 'ladder';
   const crawl = next.kind === 'crawl' || (b.crouch && !isHullClear(at(b, b.y + 0.03)));

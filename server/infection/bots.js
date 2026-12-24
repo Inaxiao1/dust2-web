@@ -146,7 +146,9 @@ export function think(a, targets, nav, phase, drops) {
   const waypoint = a.route?.points[a.route.index];
   // Do not drop a jump or crawl midway just because a target came into view.
   const crossing = waypoint && (waypoint.kind || waypoint.jump || !b.grounded);
-  if (nav && (!seen || b.ladderId || (!scout && !close && (crossing || Math.abs(t.body.y - b.y) > 0.38)))) {
+  const needsRoute = !scout && !close &&
+    (crossing || Math.abs(t.body.y - b.y) > 0.38 || nav?.acrossGap?.(b, t.body));
+  if (nav && (!seen || b.ladderId || needsRoute)) {
     const slot = t.order?.slot;
     const goal = slot && distance(slot, t.body) < 1 ? slot : t.body;
     if (!follow(a, nav, goal, !!seen && close)) a.focusUntil = 0;

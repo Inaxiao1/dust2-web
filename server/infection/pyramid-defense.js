@@ -62,6 +62,21 @@ export const pyramidDefense = {
   ],
   // Explicit transitions where a regular grid cannot sample the opening or stairs.
   passages: [
+    // The stacked crates lead to the suspended bridge. Both rear pads require a gap jump.
+    {
+      kind: 'hop',
+      points: [
+        [-12.6, 0, -14.65],
+        [-10.95, 1.2, -14.65],
+        [-9.75, 2.4, -14.65],
+        [-8.55, 3.6, -14.65],
+        [-9.7, 4.775, -17.15],
+        [-8.4, 5.6, -19.65],
+        [-6.2, 6.975, -20.65],
+      ],
+    },
+    { kind: 'hop', points: [[-6, 6.975, -20.9], [-9.15, 6.975, -25.55]] },
+    { kind: 'hop', points: [[2.7, 6.975, -20.9], [2.7, 6.975, -25.55]] },
     {
       kind: 'crawl',
       both: true,
