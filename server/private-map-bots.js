@@ -215,7 +215,9 @@ export class PrivateMapBots {
    if(defuse){const closest=[...room.players.values()].filter(q=>automated(q)&&q.team==='CT').sort((a,b)=>distance(a,room.bomb)-distance(b,room.bomb))[0];if(closest?.id!==p.id)return input;}
    input.forward=input.right=0;input.fire=input.fire2=input.jump=false;input.interact=true;input.crouch=true;return input;
   }
-  if(!engaging&&this.director.strategy?.tempo==='contact')input.walk=true;
+  // Scripted jumps own their approach speed and landing. Resume the squad's
+  // walking pace on the first ordinary movement command after the link.
+  if(!engaging&&!move?.scriptedJump&&this.director.strategy?.tempo==='contact')input.walk=true;
   p.botAI.role=order.role;p.botAI.site=order.site;p.botAI.lane=order.lane;p.botAI.action=p.botAI.peek?'peek-'+p.botAI.peek.phase:engaging?'engage':heard?'check-'+p.botAI.heardKind:order.state;p.botAI.engaging=engaging;p.botAI.path=s.path.slice(s.index);p.botAI.goal=goal;p.botAI.aimPoint=aimPoint||heard||report?.point;p.botAI.wantMove=Math.hypot(input.forward,input.right)>.15;
   return move?.scriptedJump?input:this.utility(p,s,input,order,report,engaging,dt);
  }
