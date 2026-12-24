@@ -24,7 +24,7 @@ export function mountPortalRoom(id, graphicsMode) {
     loading.querySelector('#loading-team').textContent = '随机感染';
     loading.querySelector('#loading-weapon').textContent = '准备装备';
     loading.querySelector('#loading-tip').textContent = '枪击可以暂时击倒感染者，近战可永久淘汰。';
-    const cover = staticBase('mode-previews/' + arena.preview);
+    const cover = staticBase('mode-previews/' + (arena.cover || arena.preview));
     loading.style.setProperty('--loading-map-cover', 'url("' + cover + '")');
     return;
   }

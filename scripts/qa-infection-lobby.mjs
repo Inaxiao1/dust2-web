@@ -80,6 +80,16 @@ try {
   url = origin + '/perf/';
   console.log('Screenshots', output);
   pc = await load(false);
+  await pc.click('[data-quick-mode=any]');
+  const third=pc.locator('.stage-map-tile:visible').nth(2);
+  assert.equal(await third.getAttribute('data-map'),'de_pyramid');
+  await third.click();
+  await pc.waitForFunction(()=>document.querySelector('#quickJoinTitle').textContent.includes('日轮石室'));
+  await pc.waitForTimeout(500);
+  await shot(pc,'any-pyramid');
+  await create(pc);
+  await pc.waitForSelector('[data-custom-mode=infection].active');
+  await pc.click('#closeCustomModal');
   for (const mode of ['defuse', 'deathmatch']) {
     await pc.click('[data-quick-mode=' + mode + ']');
     await create(pc);

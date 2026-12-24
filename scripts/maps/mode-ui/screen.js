@@ -63,13 +63,21 @@ const matchRouteUrl = (mapId, params) => {
 const storageKey = 'duskrain.map-graphics.v1';
 const knownMode = mode => Object.hasOwn(modeLabels, mode) ? mode : 'defuse';
 const rules = matchModes.modes;
-const supportsMode = (map, mode) => matchModes.supports(map,knownMode(mode));
+const supportsMode = (map, mode) => mode === 'any'
+  ? matchModes.ids.some(id => matchModes.supports(map,id))
+  : matchModes.supports(map,knownMode(mode));
 const mapPreferences = new Map();
 function mapForMode(mode) {
   const preferred = mapPreferences.get(mode) || selected;
   return preferred && supportsMode(preferred, mode) ? preferred : maps.find(map => supportsMode(map, mode));
 }
+function quickRule() {
+  const map = mapForMode(quickMode);
+  return quickMode === 'any' && map?.modes?.length === 1 ? map.modes[0] : quickMode;
+}
 function selectMap(map) {
+  if (!map.modes) mapPreferences.delete('any');
+  else if (quickMode === 'any') mapPreferences.set('any', map);
   if (map.modes) {
     for (const mode of map.modes) mapPreferences.set(mode, map);
   } else selected = map;
@@ -629,7 +637,7 @@ function openCustomModal() {
   if (!customModal) return;
   closeReportModal();
   lastFocusedBeforeModal = document.activeElement;
-  if (quickMode !== 'any') customMode = quickMode;
+  if (quickRule() !== 'any') customMode = quickRule();
   if (!rules[customMode].offline) customMatchType = 'online';
   syncCustomUI();
   customModal.hidden = false;
@@ -1184,7 +1192,7 @@ function setStageMapVisual(map) {
   if ($('stageMapZh')) $('stageMapZh').textContent = map.nameZh;
   if ($('stageMapEn')) $('stageMapEn').textContent = map.name;
   if ($('stageMapSize')) {
-    $('stageMapSize').textContent = map.modes && rules[quickMode] ? rules[quickMode].info.label+' · '+modeLabels[quickMode] : Number.isFinite(map.gzipBytes)
+    $('stageMapSize').textContent = map.modes && rules[map.modes[0]] ? rules[map.modes[0]].info.label+' · '+modeLabels[map.modes[0]] : Number.isFinite(map.gzipBytes)
       ? `极速加载 · ${(map.gzipBytes / 1e6).toFixed(1)} MB`
       : '5v5 经典地图';
   }
@@ -1278,7 +1286,7 @@ function renderQuickJoinUI(rec) {
 async function refreshQuickJoin() {
   const request = ++recommendationRequest;
   const preferredMap = mapForMode(quickMode)?.id || 'de_dust2';
-  const params = new URLSearchParams({ mode: quickMode, preferredMap });
+  const params = new URLSearchParams({ mode: quickRule(), preferredMap });
   try {
     const rec = await apiJson('/perf/quick-join.json?' + params);
     if (request !== recommendationRequest) return;
@@ -1459,7 +1467,7 @@ function updateSelectedMap() {
   if ($('commandSelectedMap')) $('commandSelectedMap').textContent = '首选地图：' + map.nameZh;
   syncModeMaps(stageTiles,quickMode);
   syncMapPager();
-  for (const id of ['quickOfflineBtn','quickOfflineMobile','offlineFromError']) if ($(id)) $(id).hidden = !rules[knownMode(quickMode)].offline;
+  for (const id of ['quickOfflineBtn','quickOfflineMobile','offlineFromError']) if ($(id)) $(id).hidden = !rules[knownMode(quickRule())].offline;
   syncCustomUI();
   refreshQuickJoin();
   $('announce').textContent = '已选择 ' + map.nameZh;
@@ -1585,8 +1593,8 @@ function renderModes(available) {
 }
 
 function launchQuickOffline() {
-  if (!rules[knownMode(quickMode)].offline) return;
-  const mode = knownMode(quickMode);
+  if (!rules[knownMode(quickRule())].offline) return;
+  const mode = knownMode(quickRule());
   const bots = customBots > 0 ? customBots : 9;
   const map=mapForMode(mode);
   if(!map)return;
@@ -1681,9 +1689,9 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
   $('quickJoinTitle').textContent = '正在匹配…';
   $('quickJoinHint').textContent = '正在查询可用房间';
   try {
-    if (controlPlaneEnabled && quickMode !== 'infection') {
+    if (controlPlaneEnabled && quickRule() !== 'infection') {
       const ticket = await postApiJson('/perf/api/quick-join', {
-        mode: quickMode,
+        mode: quickRule(),
         preferredMap,
         playerName: toyIdentity.playerName,
         playerUid: toyIdentity.uid || '',
@@ -1700,7 +1708,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
         return;
       }
     }
-    const params = new URLSearchParams({ mode: quickMode, preferredMap });
+    const params = new URLSearchParams({ mode: quickRule(), preferredMap });
     const fresh = await apiJson('/perf/quick-join.json?' + params).catch(() => null);
     if (changed()) return;
     if (fresh?.action === 'full' || fresh?.clusterFull) {
@@ -1746,10 +1754,11 @@ async function load() {
         performanceURL: matchRouteUrl(map.id, ''),
         ...(routes.get(map.id) || {}),
       }));
+    maps = matchModes.lobbyOrder(maps, RT?.bundledMaps);
     if (!maps.length) throw new Error('empty');
     selected = [query.get('map'), saved.map, 'de_dust2'].map(id => maps.find(map => !map.modes && map.id === id)).find(Boolean) || maps[0];
     for (const map of maps) {
-      if (map.preview) images[map.id] = { thumbnail:map.preview, performance:map.preview };
+      if (map.preview) images[map.id] = { thumbnail:map.preview, performance:map.cover || map.preview };
       if (map.primaryWeapons?.includes(saved.primary)) primary = saved.primary;
     }
     const available = matchModes.available(maps);

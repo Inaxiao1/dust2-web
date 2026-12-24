@@ -19,8 +19,8 @@ export async function useMatchBuild(page, origin) {
       ? route.fulfill({ path: file })
       : route.fallback();
   });
-  await page.route(origin + '/perf/mode-previews/de_pyramid-thumb.jpg', (route) =>
-    route.fulfill({ path: resolve('scripts/maps/local-previews/de_pyramid-thumb.jpg') })
+  for (const file of ['de_pyramid-tile.webp','de_pyramid-sun.webp']) await page.route(origin + '/perf/mode-previews/'+file, (route) =>
+    route.fulfill({ path: resolve('scripts/maps/local-previews',file) })
   );
   await page.route(origin + '/icons/icon-192.png', (route) =>
     route.fulfill({ path: resolve('public/icons/icon-192.png') })

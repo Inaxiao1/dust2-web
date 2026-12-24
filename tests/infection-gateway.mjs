@@ -156,3 +156,12 @@ test(
     assert.equal((await json('rooms.json')).totalRooms, 2);
   }
 );
+
+import { matchModes } from '../shared/match-modes.js';
+test('lobby keeps bundled maps ahead of downloads and features Pyramid third', () => {
+  const maps = ['dust2','mirage','inferno','nuke','train','pyramid'].map(name => ({ id:'de_'+name }));
+  const order = (items,local) => matchModes.lobbyOrder(items,local).map(m => m.id.slice(3));
+  assert.deepEqual(order(maps,['de_dust2','de_mirage','de_nuke']),['dust2','mirage','pyramid','nuke','inferno','train']);
+  assert.deepEqual(order(maps.slice(0,-1),['de_nuke']),['nuke','dust2','mirage','inferno','train']);
+  assert.deepEqual(order(maps),['dust2','mirage','pyramid','inferno','nuke','train']);
+});

@@ -492,9 +492,10 @@ if (infection) {
     bundledZstAssets.push(name);
   });
   writeToyBuffer('assets/infection/config.json', Buffer.from(JSON.stringify(config)));
-  copyToyFile(path.join(ROOT,'scripts/maps/local-previews/de_pyramid-thumb.jpg'),'mode-previews/de_pyramid-thumb.jpg');
   const catalog = JSON.parse(catalogBytes);
   const { pyramidMap } = await import('../server/local-mode-maps.js');
+  for (const file of [pyramidMap.preview, pyramidMap.cover])
+    copyToyFile(path.join(ROOT,'scripts/maps/local-previews',file),'mode-previews/'+file);
   catalog.maps.push({...pyramidMap, modes:['infection']});
   catalogBytes=Buffer.from(JSON.stringify(catalog));
 }

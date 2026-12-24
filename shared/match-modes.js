@@ -88,6 +88,17 @@ export function createModeRegistry(definitions) {
     modes: Object.freeze(modes),
     ids,
     supports,
+    lobbyOrder(maps, bundledMaps) {
+      const local = [], downloads = [];
+      const bundled = Array.isArray(bundledMaps) ? new Set(bundledMaps) : null;
+      for (const map of maps) {
+        if (map.id === 'de_pyramid') continue;
+        (bundled && !bundled.has(map.id) ? downloads : local).push(map);
+      }
+      const pyramid = maps.find(map => map.id === 'de_pyramid');
+      if (pyramid) local.splice(2, 0, pyramid);
+      return local.concat(downloads);
+    },
     labels: Object.freeze(Object.fromEntries(ids.map((id) => [id, modes[id].label]))),
     available: (maps) => ids.filter((id) => maps.some((map) => supports(map, id))),
     compatible: (id, other) => !!modes[other] && (id === 'any' || modes[id]?.pool === modes[other].pool),
@@ -133,6 +144,6 @@ export const matchModes = createModeRegistry(modeDefinitions);
 // Public map metadata only. Worker paths and feature flags stay server-side.
 export const infectionMaps = Object.freeze({
   de_pyramid: Object.freeze({
-    id: 'de_pyramid', name: 'Pyramid', nameZh: '日轮石室', preview: 'de_pyramid-thumb.jpg',
+    id: 'de_pyramid', name: 'Pyramid', nameZh: '日轮石室', preview: 'de_pyramid-tile.webp', cover: 'de_pyramid-sun.webp',
   }),
 });

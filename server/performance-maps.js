@@ -1633,7 +1633,7 @@ const server=http.createServer(async(req,res)=>{
     const allowed=kind==='ui'?/\.(?:css|js|mjs|woff2|ttf|svg|png|webp|jpe?g|avif)$/i:/\.(?:webp|png|jpe?g|avif)$/i;
     const directory=path.join(reviewAssets,kind==='ui'?'mode-ui':'mode-previews');
     const isPreviewManifest=kind==='mode-previews'&&name==='previews.json';
-    if(kind==='mode-previews' && [...modeMaps.values()].some(map=>map.preview===name)){
+    if(kind==='mode-previews' && [...modeMaps.values()].some(map=>map.preview===name || map.cover===name)){
       file(req,res,path.join(reviewAssets,'local-previews',name));return;
     }
     const location=allowed.test(name)||isPreviewManifest?safePath(directory,name):null;
