@@ -66,6 +66,11 @@ async function load(t) {
 }
 const shot = (p, s) => p.screenshot({ path: join(output, s + '.jpg'), quality: 78 });
 const create = (p) => p.locator('#openCustomModal:visible,#openCustomFromBar:visible').first().click();
+async function checkCanvas(page) {
+  const rect = await page.locator('#game-canvas').boundingBox();
+  const { width, height } = page.viewportSize();
+  assert.deepEqual(rect, { x: 0, y: 0, width, height }, 'Game world must cover the same viewport as the HUD');
+}
 let pc, m;
 try {
   while (!origin)
@@ -107,6 +112,7 @@ try {
   );
   assert.equal(scripts.filter((path) => /^\/perf\/assets\/main-[\w-]+\.js$/.test(path)).length, 1);
   assert.ok(!scripts.some((path) => path.endsWith('/play.js')));
+  await checkCanvas(pc);
   await shot(pc, 'pc');
   const room = new URL(pc.url()).searchParams.get('room');
   assert.match(room, /^[A-F0-9]{6}$/);
@@ -162,6 +168,10 @@ try {
   await m.click('#match-password-prompt button[type=submit]');
   await m.tap('#resume-button');
   await m.waitForSelector('#identity:not(:empty)');
+  for (const [width, height] of [[667, 375], [1024, 768], [390, 844], [844, 390]]) {
+    await m.setViewportSize({ width, height });
+    await checkCanvas(m);
+  }
   await shot(m, 'match');
   assert.equal(new URL(m.url()).searchParams.get('room'), room);
   await m.tap('#touch-controls [data-action=menu]');

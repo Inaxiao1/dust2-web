@@ -6,7 +6,6 @@ body.infection {
   user-select: none;
   background: #12191c;
 }
-#game-canvas,
 #pulse {
   position: fixed;
   inset: 0;
