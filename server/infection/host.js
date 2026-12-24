@@ -5,6 +5,7 @@ import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +19,8 @@ import { tickRate, snapshotTicks, protocol, infectionRoles, arsenals } from '../
 import { infectionModelPath } from '../../shared/infection-models.js';
 import { registerRoleModels } from '../role-models.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION, compatibilityError } from '../../shared/online-build.js';
+import { createPlayerTelemetry } from '../player-telemetry.js';
+import { createAntiCheat } from '../anti-cheat.js';
 
 const base = fileURLToPath(new URL('../../', import.meta.url));
 // shared/physics.js has one global collision world per JS worker.
@@ -67,6 +70,61 @@ async function createHost({
     map = await loadMap('depot', root);
   }
   const nav = navigation(map);
+  const telemetryUrl = (process.env.PERF_TELEMETRY_URL || '').trim();
+  const telemetryToken = (process.env.PERF_TELEMETRY_TOKEN || '').trim();
+  const telemetryOutbox = [];
+  let telemetryFlushing = false;
+  async function flushTelemetry() {
+    if (!telemetryUrl || !telemetryToken || !telemetryOutbox.length || telemetryFlushing) return;
+    telemetryFlushing = true;
+    const batch = telemetryOutbox.splice(0, 64);
+    try {
+      await fetch(telemetryUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
+        body: JSON.stringify({ events: batch }),
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      telemetryOutbox.unshift(...batch);
+      if (telemetryOutbox.length > 512) telemetryOutbox.length = 512;
+    } finally {
+      telemetryFlushing = false;
+    }
+  }
+  const telemetryFlushTimer = telemetryUrl && telemetryToken
+    ? setInterval(() => void flushTelemetry(), 5000)
+    : null;
+  telemetryFlushTimer?.unref?.();
+  const emitSecurityEvent = (event) => {
+    if (!telemetryUrl || !telemetryToken || !event) return;
+    if (telemetryOutbox.length < 512) telemetryOutbox.push(event);
+    if (event.k === 'ac' || telemetryOutbox.length >= 16) void flushTelemetry();
+  };
+  const hashIp = (value) => {
+    if (typeof value === 'string' && /^[a-f0-9]{12}$/.test(value)) return value;
+    return createHash('sha256').update(String(value || '')).digest('hex').slice(0, 12);
+  };
+  const mapId = map.key.startsWith('de_') ? map.key : 'de_' + map.key;
+  const telemetry = createPlayerTelemetry({ mapId, emitEvent: emitSecurityEvent, hashIp });
+  const acBanUrl = telemetryUrl && telemetryToken
+    ? telemetryUrl.replace(/\/internal\/telemetry(?:\?.*)?$/, '/internal/ac-ban')
+    : '';
+  const antiCheat = createAntiCheat({
+    mapId,
+    emitEvent: emitSecurityEvent,
+    persistBans: !acBanUrl,
+    onBanIssued: acBanUrl
+      ? (payload) => {
+          void fetch(acBanUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + telemetryToken },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => {});
+        }
+      : null,
+  });
   const bundle = await build({
     configFile: false,
     define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
@@ -225,7 +283,6 @@ async function createHost({
         'private, max-age=900'
       );
     }
-    const file = files.get(path);
     if (path === '/room-directory.json' || path === '/internal-rooms.json') {
       const rows = [...rooms.values()].map((room) => room.directoryEntry());
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -243,7 +300,37 @@ async function createHost({
         )
       );
     }
-    if (path === '/health') return res.end(JSON.stringify({ protocol, map: map.key, rooms: rooms.size }));
+    if (path === '/internal/ac-bans-sync') {
+      const remote = req.socket?.remoteAddress || '';
+      const loopback = !req.headers['x-forwarded-for'] && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote);
+      const auth = String(req.headers.authorization || '');
+      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      if (req.method !== 'POST' || !loopback || !telemetryToken || !tokensMatch(telemetryToken, token)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false }));
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total <= 1024 * 1024) chunks.push(chunk);
+      });
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const changed = antiCheat.mergeBans(body);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true, changed, summary: antiCheat.summary() }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
+    const file = files.get(path);
+    if (path === '/health')
+      return res.end(JSON.stringify({ protocol, map: map.key, rooms: rooms.size, antiCheat: antiCheat.summary() }));
     if (!file) {
       res.writeHead(404);
       return res.end();
@@ -351,14 +438,25 @@ async function createHost({
             }
           } else {
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
-            room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password });
+            room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password, antiCheat, telemetry });
           }
           if (!room.hasValidResumeToken(join.resumeToken, join.playerUid) && !room.directoryEntry().joinable) {
             return socket.send(
               JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
             );
           }
-          peer = room.connect(socket, join);
+          const rawRemoteIp = request?.socket?.remoteAddress || '';
+          const clientIpHash = typeof request?.headers?.['x-cs2-client-ip-hash'] === 'string'
+            ? request.headers['x-cs2-client-ip-hash'].slice(0, 16)
+            : hashIp(rawRemoteIp);
+          const banIpHash = typeof request?.headers?.['x-cs2-ban-ip-hash'] === 'string'
+            ? request.headers['x-cs2-ban-ip-hash'].slice(0, 24)
+            : '';
+          peer = room.connect(socket, join, {
+            ipHash: clientIpHash,
+            banIpHash,
+            transport: request?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws',
+          });
           rooms.set(room.key, room);
           clearTimeout(timeout);
         } else {
@@ -422,6 +520,8 @@ async function createHost({
   }).start();
   function close() {
     clearInterval(timer);
+    if (telemetryFlushTimer) clearInterval(telemetryFlushTimer);
+    void flushTelemetry();
     for (const ws of wss.clients) ws.terminate();
     wss.close();
     http.close();

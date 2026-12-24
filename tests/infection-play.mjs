@@ -14,6 +14,8 @@ import { InfectionMatch } from '../server/infection/match.js';
 import { Room } from '../server/infection/rooms.js';
 import { navigation } from '../server/infection/bots.js';
 import { launch } from '../server/infection/host.js';
+import { createAntiCheat } from '../server/anti-cheat.js';
+import { createPlayerTelemetry } from '../server/player-telemetry.js';
 
 const root = fileURLToPath(new URL('../../地图评估/', import.meta.url));
 const step = (m, n) => {
@@ -321,6 +323,8 @@ test(
     }
     const owner = await join();
     const code = owner.joined.room;
+    const health = await fetch('http://127.0.0.1:' + h.port + '/health').then((response) => response.json());
+    assert.equal(health.antiCheat.activeSessions, 1);
     const clients = [owner, ...(await Promise.all(Array.from({ length: 15 }, () => join(code))))];
     assert.equal(new Set(clients.map((s) => s.joined.id)).size, 16);
     assert.equal(await join(code), null);
@@ -406,6 +410,86 @@ test('infection accepts snapshot acknowledgements and reports unknown commands w
   const error = JSON.parse(errorBytes);
   assert.equal(error.code, 'UNKNOWN_MESSAGE');
   assert.equal(ws.readyState, WebSocket.OPEN);
+});
+
+test('infection rooms feed the shared anti-cheat and player telemetry sessions', async () => {
+  const map = await loadMap('depot', root);
+  const nav = navigation(map);
+  const records = [];
+  const telemetry = createPlayerTelemetry({ mapId: 'de_depot', emitEvent: (event) => records.push(event) });
+  const antiCheat = createAntiCheat({ mapId: 'de_depot', persistBans: false, enforceMode: 'soft', emitEvent: (event) => records.push(event) });
+  const room = new Room('SEC123', { map, nav, antiCheat, telemetry });
+  const ws = { readyState: 1, bufferedAmount: 0, send() {} };
+  const peer = room.connect(
+    ws,
+    { version: protocol, weapon: 'ak47', snapshotDelta: 1, ackDelta: 1, playerUid: 'toy.security', touchMode: 1 },
+    { ipHash: 'aabbccddeeff', banIpHash: '00112233445566778899', transport: 'ws' }
+  );
+  assert.equal(antiCheat.summary().activeSessions, 1);
+  const actor = room.match.actors.get(peer.id);
+  assert.equal(
+    room.input(peer, { round: room.round, life: actor.state.life, seq: 1, yaw: 0, pitch: 0, forward: 0, right: 0 }),
+    true
+  );
+  room.tick();
+  room.publish();
+  assert.equal(records.some((event) => event.k === 'sess'), false);
+  room.disconnect(peer, ws, true);
+  assert.equal(antiCheat.summary().activeSessions, 0);
+  assert.equal(records.some((event) => event.k === 'sess' && event.md === 'infection'), true);
+});
+
+test('infection neutralizes an anomalous fire edge before the match consumes ammo', async () => {
+  const map = await loadMap('depot', root);
+  const antiCheat = createAntiCheat({ mapId: 'de_depot', persistBans: false, enforceMode: 'soft' });
+  const room = new Room('AC123', { map, nav: navigation(map), antiCheat });
+  const socket = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const peers = Array.from({ length: 4 }, () => room.connect(socket(), { version: protocol, weapon: 'ak47' }));
+  while (room.match.state.phase === 'warmup') room.tick();
+  const peer = peers.find((candidate) => room.match.actors.get(candidate.id)?.kit);
+  assert.ok(peer, 'at least one connected human should retain a firearm after infection starts');
+  const actor = room.match.actors.get(peer.id);
+  const ammo = actor.kit.slots[actor.kit.slot].ammo;
+  assert.equal(
+    room.input(peer, {
+      round: room.round,
+      life: actor.state.life,
+      seq: 1,
+      yaw: 0,
+      pitch: 0,
+      forward: 0,
+      right: 0,
+      fire: true,
+      moves: [{ yaw: 1, pitch: 0 }],
+    }),
+    true
+  );
+  room.tick();
+  assert.equal(actor.kit.slots[actor.kit.slot].ammo, ammo);
+  assert.equal(room.match.events.some((event) => event.kind === 'shot' && event.id === peer.id), false);
+});
+
+test('infection AFK warning releases a kicked seat back to a bot', async () => {
+  const map = await loadMap('depot', root);
+  const room = new Room('AFK123', { map, nav: navigation(map), afkKickMs: 100, afkWarnMs: 50 });
+  const ws = {
+    readyState: 1,
+    bufferedAmount: 0,
+    messages: [],
+    send(packet) { this.messages.push(JSON.parse(packet)); },
+    close(_code, _reason) { this.readyState = 3; },
+  };
+  const peer = room.connect(ws, { version: protocol, weapon: 'ak47' });
+  while (room.match.state.phase === 'warmup') room.tick();
+  const actor = room.match.actors.get(peer.id);
+  peer.afkTickAt = 1000;
+  room.afkLastCheck = 0;
+  room.checkAfk(1051);
+  assert.equal(ws.messages.at(-1).code, 'AFK_WARNING');
+  room.checkAfk(2051);
+  assert.equal(ws.messages.at(-1).code, 'AFK_KICK');
+  assert.equal(room.peers.has(peer.secret), false);
+  assert.equal(actor.bot, true);
 });
 
 test('mixed role slots, independent map registration and spawn constraints', async () => {
