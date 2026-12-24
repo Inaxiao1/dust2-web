@@ -17,6 +17,7 @@ import { Room } from './rooms.js';
 import { tickRate, snapshotTicks, protocol, infectionRoles, arsenals } from '../../shared/infection.js';
 import { infectionModelPath } from '../../shared/infection-models.js';
 import { registerRoleModels } from '../role-models.js';
+import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION, compatibilityError } from '../../shared/online-build.js';
 
 const base = fileURLToPath(new URL('../../', import.meta.url));
 // shared/physics.js has one global collision world per JS worker.
@@ -266,7 +267,7 @@ async function createHost({
       origin === 'http://' + req.headers.host ||
       (process.env.DUSTII_PRIVATE_MAP_ID && req.headers['x-cs2-gateway'] === '1'),
   });
-  wss.on('connection', (socket) => {
+  wss.on('connection', (socket, request) => {
     let room,
       peer,
       rate = 0,
@@ -294,9 +295,18 @@ async function createHost({
         if (!peer) {
           if (msg?.type !== 'join' || msg.version !== protocol || msg.mode !== 'infection')
             throw Error('无效模式或版本');
-          const code = typeof msg.room === 'string' ? msg.room.trim().toUpperCase() : '';
-          const password = roomPassword(msg.password);
-          if (msg.existing || code || msg.resumeToken) {
+          const incompatible = compatibilityError(msg);
+          if (incompatible) {
+            socket.send(JSON.stringify({ type: 'error', code: 'INCOMPATIBLE_CLIENT', message: incompatible }));
+            return;
+          }
+          const verifiedUid = typeof request?.headers?.['x-cs2-verified-uid'] === 'string'
+            ? request.headers['x-cs2-verified-uid'].trim().slice(0, 128)
+            : '';
+          const join = verifiedUid ? { ...msg, playerUid: verifiedUid } : msg;
+          const code = typeof join.room === 'string' ? join.room.trim().toUpperCase() : '';
+          const password = roomPassword(join.password);
+          if (join.existing || code || join.resumeToken) {
             room = rooms.get(code);
             if (!room) {
               return socket.send(
@@ -307,7 +317,7 @@ async function createHost({
                 })
               );
             }
-            if (msg.resumeOnly === true && !room.peers.has(msg.resumeToken)) {
+            if (join.resumeOnly === true && !room.peers.has(join.resumeToken)) {
               return socket.send(
                 JSON.stringify({
                   type: 'error',
@@ -316,7 +326,7 @@ async function createHost({
                 })
               );
             }
-            if (room.password && !room.peers.has(msg.resumeToken) && !tokensMatch(room.password, password)) {
+            if (room.password && !room.peers.has(join.resumeToken) && !tokensMatch(room.password, password)) {
               socket.send(
                 JSON.stringify({
                   type: 'error',
@@ -330,28 +340,36 @@ async function createHost({
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
             room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password });
           }
-          if (!room.peers.has(msg.resumeToken) && !room.directoryEntry().joinable) {
+          if (!room.peers.has(join.resumeToken) && !room.directoryEntry().joinable) {
             return socket.send(
               JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
             );
           }
-          peer = room.connect(socket, msg);
+          peer = room.connect(socket, join);
           rooms.set(room.key, room);
           clearTimeout(timeout);
         } else {
           if (msg?.ackSid !== undefined) room.acknowledge(peer, msg.ackSid);
           if (msg?.type === 'ping' && Number.isFinite(msg.time))
             socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
+          else if (msg?.type === 'snapAck') {
+            // The acknowledgement was handled above. Keep the message type
+            // explicit so the shared protocol does not classify it as unknown.
+          }
+          else if (msg?.type === '_bp') {
+            // Gateway backpressure telemetry is transport metadata and does not
+            // belong to the infection rules layer.
+          }
           else if (msg?.type === 'input') room.input(peer, msg);
           else if (msg?.type === 'buy') {
             if (typeof msg.weapon !== 'string') throw Error('无效的购买物品。');
             const result = room.buy(peer, msg.weapon);
-            if (!result.ok) socket.send(JSON.stringify({ type: 'error', code: 'BUY_REJECTED', message: result.message }));
+            if (!result.ok) socket.send(JSON.stringify({ type: 'error', code: result.code || 'BUY_REJECTED', message: result.message }));
             else socket.send(JSON.stringify({ type: 'purchase', ...result }));
           } else if (msg?.type === 'refund') {
             const result = room.refund(peer, msg.weapon);
             socket.send(JSON.stringify(result.ok ? { type: 'refund', ...result } : { type: 'error', code: 'REFUND_REJECTED', message: result.message }));
-          }
+          } else if (msg?.type) socket.send(JSON.stringify({ type: 'error', code: 'UNKNOWN_MESSAGE', message: '不支持的消息类型。' }));
         }
       } catch (e) {
         socket.close(

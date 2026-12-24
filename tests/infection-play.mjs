@@ -340,6 +340,70 @@ test(
   }
 );
 
+test('infection welcome uses the shared room contract and rejects incompatible assets', { timeout: 10000 }, async (t) => {
+  const h = await launch({ port: 0, key: 'depot', root: '/no-local-models' });
+  const sockets = [];
+  t.after(() => {
+    for (const ws of sockets) ws.terminate();
+    h.close();
+  });
+  const open = async (fields, headers) => {
+    const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws', { headers });
+    sockets.push(ws);
+    await once(ws, 'open');
+    ws.send(JSON.stringify({ type: 'join', version: protocol, mode: 'infection', ...fields }));
+    const [message] = await once(ws, 'message');
+    return JSON.parse(message);
+  };
+  const welcome = await open({
+    playerUid: 'toy.test-user',
+    touchMode: 1,
+    clientBuild: '1.4.0-perf.6.2',
+    rulesVersion: 2,
+    assetVersion: '5a82c6eead18b7e0',
+  });
+  assert.equal(welcome.type, 'welcome');
+  assert.equal(welcome.mode, 'infection');
+  assert.equal(welcome.clientBuild, '1.4.0-perf.6.2');
+  assert.equal(welcome.rulesVersion, 2);
+  assert.equal(welcome.assetVersion, '5a82c6eead18b7e0');
+  assert.equal(welcome.tickRate > 0, true);
+  assert.equal(welcome.snapshotRate > 0, true);
+  assert.equal(welcome.movementProtocol, 1);
+  assert.equal(welcome.shotProtocol, 1);
+  assert.equal(h.rooms.get(welcome.room).peers.get(welcome.resumeToken).playerUid, 'toy.test-user');
+  assert.equal(h.rooms.get(welcome.room).peers.get(welcome.resumeToken).touchMode, true);
+
+  const gatewayWelcome = await open({}, { 'x-cs2-verified-uid': 'gateway-user' });
+  assert.equal(h.rooms.get(gatewayWelcome.room).peers.get(gatewayWelcome.resumeToken).playerUid, 'gateway-user');
+
+  const incompatible = await open({ rulesVersion: 999 });
+  assert.equal(incompatible.type, 'error');
+  assert.equal(incompatible.code, 'INCOMPATIBLE_CLIENT');
+});
+
+test('infection accepts snapshot acknowledgements and reports unknown commands without closing', { timeout: 10000 }, async (t) => {
+  const h = await launch({ port: 0, key: 'depot', root: '/no-local-models' });
+  const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
+  t.after(() => {
+    ws.terminate();
+    h.close();
+  });
+  await once(ws, 'open');
+  ws.send(JSON.stringify({ type: 'join', version: protocol, mode: 'infection', snapshotDelta: 1, ackDelta: 1 }));
+  const [welcomeBytes] = await once(ws, 'message');
+  const welcome = JSON.parse(welcomeBytes);
+  assert.equal(welcome.type, 'welcome');
+  ws.send(JSON.stringify({ type: 'snapAck', ackSid: 0 }));
+  await pause(50);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  ws.send(JSON.stringify({ type: 'futureCommand' }));
+  const [errorBytes] = await once(ws, 'message');
+  const error = JSON.parse(errorBytes);
+  assert.equal(error.code, 'UNKNOWN_MESSAGE');
+  assert.equal(ws.readyState, WebSocket.OPEN);
+});
+
 test('mixed role slots, independent map registration and spawn constraints', async () => {
   const catalog = roleCatalog({ runner: { base: 'carrier', speed: 1.3, hp: 1900 } });
   const { m, scouts, alpha } = await simulation({ catalog, roster: { carrier: ['carrier', 'runner'] } });

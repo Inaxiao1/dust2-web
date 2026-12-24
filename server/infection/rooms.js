@@ -5,6 +5,7 @@ import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { sentViewTime } from '../../shared/snapshot-view.js';
 import { tickRate, snapshotTicks, protocol, arsenals, infectionRules } from '../../shared/infection.js';
 import { InfectionMatch } from './match.js';
+import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../../shared/online-build.js';
 
 // The transport authenticates a seat with a random resume key. The game never receives a client-selected ID.
 export class Room {
@@ -79,8 +80,24 @@ export class Room {
       const occupied = new Set([...this.peers.values()].map((p) => p.id));
       const id = [...this.match.actors.keys()].find((k) => !occupied.has(k));
       if (!id) throw Error('房间人数已满，请换房');
-      peer = { id, secret: randomUUID(), weapon, waiting: this.match.state.phase !== 'warmup' };
+      const playerUid = typeof join.playerUid === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(join.playerUid.trim())
+        ? join.playerUid.trim()
+        : null;
+      peer = {
+        id,
+        secret: randomUUID(),
+        weapon,
+        playerUid,
+        touchMode: join.touchMode === 1,
+        buyAt: -Infinity,
+        waiting: this.match.state.phase !== 'warmup',
+      };
       this.peers.set(peer.secret, peer);
+    }
+    if (resumed) {
+      if (typeof join.playerUid === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(join.playerUid.trim()))
+        peer.playerUid = join.playerUid.trim();
+      peer.touchMode = join.touchMode === 1;
     }
     if (this.match.state.phase === 'warmup') peer.waiting = false;
     peer.socket = socket;
@@ -93,12 +110,21 @@ export class Room {
       JSON.stringify({
         type: 'welcome',
         mode: 'infection',
+        clientBuild: CLIENT_BUILD,
+        rulesVersion: RULES_VERSION,
+        assetVersion: ASSET_VERSION,
         ackDelta: peer.stream ? 1 : 0,
         id: peer.id,
         resumeToken: peer.secret,
         reconnectGraceMs: infectionRules.grace * 1000,
         resumed,
         room: this.key,
+        locked: Boolean(this.password),
+        capacity: this.match.actors.size,
+        tickRate,
+        snapshotRate: tickRate / snapshotTicks,
+        movementProtocol: 1,
+        shotProtocol: 1,
         version: protocol,
       })
     );
@@ -131,6 +157,9 @@ export class Room {
   buy(peer, weapon) {
     if (!peer || this.peers.get(peer.secret) !== peer || peer.waiting)
       return { ok: false, message: '当前席位还不能购买武器。' };
+    const now = (this.frame * 1000) / tickRate;
+    if (now - peer.buyAt < 250) return { ok: false, code: 'BUY_RATE', message: '购买操作过于频繁。' };
+    peer.buyAt = now;
     const result = this.match.buy(peer.id, weapon);
     if (result.ok && result.slot === 1) peer.weapon = result.weapon;
     return result;

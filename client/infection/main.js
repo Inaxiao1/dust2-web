@@ -36,7 +36,9 @@ import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
 import { Crosshair } from '../crosshair.js';
 import { WeaponShop } from '../shop.js';
-import { readLocalEquipment } from '../toy-cloud-progress.js';
+import { readLocalEquipment, getSharedToyProgress } from '../toy-cloud-progress.js';
+import { ToyIdentity, getStoredOperatorUid } from '../../scripts/maps/mode-ui/toy-identity.js';
+import { createGameSocket } from '../rtc-transport.js';
 import * as T from 'three';
 import { SnapshotReceiver } from '../../shared/snapshot-delta.js';
 import {
@@ -48,6 +50,7 @@ import {
   snapshotTicks,
 } from '../../shared/infection.js';
 import { infectionShopWeapons } from '../../shared/infection.js';
+import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../../shared/online-build.js';
 import { actors, arena, prepareAssets, mapSight } from './visuals.js';
 import { controls } from './input.js';
 import '../ingame-mw.css';
@@ -99,6 +102,9 @@ const primary = query.get('primary') || preferences.readJSON('duskrain.map-graph
 const weapon = Object.hasOwn(arsenals, primary) && primary !== 'deagle' ? primary : 'ak47';
 const sound = feedback(weapon);
 const { tone, unlock, audio } = sound;
+const toyIdentity = globalThis[Symbol.for('cs2.toyIdentity')] || new ToyIdentity();
+const toyProgress = getSharedToyProgress(toyIdentity);
+void toyProgress.init();
 const session = new MatchSession({
   mapId,
   graceMs: infectionRules.grace * 1000,
@@ -418,6 +424,13 @@ function event(e, listener) {
   }
   if (e.kind === 'reload' && e.id === id)
     audio.weaponReload(e.weapon || me.weapon, { empty: meData?.kit?.empty });
+  if (e.kind === 'result') toyProgress.recordRoundComplete();
+  if (['down', 'eliminate', 'infect'].includes(e.kind) && e.by === id) {
+    toyProgress.recordKill({
+      weapon: e.kind === 'infect' || e.kind === 'eliminate' ? 'knife' : me?.weapon || 'ak47',
+      headshot: Boolean(e.head),
+    });
+  }
   if (e.kind === 'result')
     tone(
       state.winner === config.catalog[me.role].team ||
@@ -638,22 +651,34 @@ async function retryQuickJoin(message) {
 function connect() {
   if (!playing || entry.aborted) return;
   const resume = session.ticket(room);
+  const identityToken = toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
   const endpoint = new URL('ws', location.href);
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = (socket = new WebSocket(endpoint));
+  const ws = (socket = createGameSocket(endpoint.href, { enableRtc: true }));
   snapshots = new SnapshotReceiver((ackSid) => {
     if (ws === socket && ws.readyState === 1 && ws.bufferedAmount < 16384)
       ws.send(JSON.stringify({ type: 'snapAck', ackSid }));
   });
   lastFrame = time();
-  const join = () =>
+  const join = async () => {
+    const token = await identityToken;
+    if (!playing || entry.aborted || ws.readyState !== 1) return;
     ws.send(
       JSON.stringify({
         type: 'join',
         mode: 'infection',
         version: protocol,
+        clientBuild: CLIENT_BUILD,
+        rulesVersion: RULES_VERSION,
+        assetVersion: ASSET_VERSION,
         snapshotDelta: 1,
         ackDelta: 1,
+        touchMode: touch ? 1 : 0,
+        reconnect: true,
+        movementProtocol: 1,
+        shotProtocol: 1,
+        ...(token ? { identityToken: token } : {}),
+        playerUid: toyProgress.uid || getStoredOperatorUid(),
         room,
         existing: !!room,
         resumeToken: resume,
@@ -662,10 +687,11 @@ function connect() {
         password,
       })
     );
-  ws.onopen = () => {
-    if (ws === socket) join();
   };
-  ws.onmessage = (ev) => {
+  ws.addEventListener('open', () => {
+    if (ws === socket) join();
+  });
+  ws.addEventListener('message', (ev) => {
     if (ws !== socket) return;
     const msg = JSON.parse(ev.data);
     if (msg.type === 'pong' && Number.isFinite(msg.time)) {
@@ -785,8 +811,8 @@ function connect() {
       event(e, listener);
     }
     prediction.reconcile({ shotAck: meData?.seq });
-  };
-  ws.onclose = (e) => {
+  });
+  ws.addEventListener('close', (e) => {
     if (ws !== socket || !playing) return;
     renderedView = null;
     remotePlayers.clear();
@@ -797,7 +823,7 @@ function connect() {
     const retry = e.code !== 4000 && session.retry({ connect, expired: failed, allowInitial: !id });
     if (!retry) return failed();
     banner('正在恢复连接…');
-  };
+  });
 }
 const frameWatchdog = setInterval(() => {
   if (!playing || !socket || $('match-password-prompt')) return;
