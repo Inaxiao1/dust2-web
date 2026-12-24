@@ -1,3 +1,4 @@
+import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
 import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { tickRate, protocol, arsenals, infectionRules } from '../../shared/infection.js';
@@ -15,6 +16,19 @@ export class Room {
     this.wins = { survivors: 0, infected: 0, draw: 0 };
     this.restart = null;
     this.start();
+  }
+  resetStream(peer) {
+    peer.views.clear();
+    peer.stream?.reset();
+    peer.full = true;
+    peer.round = this.round;
+    peer.eventCursor = peer.confirmedEvent = this.match.serial;
+  }
+  acknowledge(peer, ackSid) {
+    if (!peer.stream || !peer.socket || this.peers.get(peer.secret) !== peer) return;
+    const confirmed = peer.stream.acknowledge(ackSid);
+    if (confirmed) peer.confirmedEvent = confirmed.marker;
+    if (ackSid === 0) peer.eventCursor = peer.confirmedEvent;
   }
   directoryEntry() {
     const capacity = this.match.actors.size;
@@ -35,9 +49,9 @@ export class Room {
     this.match = new InfectionMatch({ ...this.options, seed: randomInt(0x100000000), round: ++this.round });
     this.restart = null;
     this.baseline = null;
-    this.lastEvent = 0;
+    this.published = 0;
     for (const peer of this.peers.values()) {
-      peer.views.clear();
+      this.resetStream(peer);
       if (!peer.socket) {
         peer.waiting = true;
         continue;
@@ -61,13 +75,15 @@ export class Room {
     if (this.match.state.phase === 'warmup') peer.waiting = false;
     peer.socket = socket;
     peer.views = new Map();
-    peer.full = true;
+    peer.stream = join.snapshotDelta === 1 && join.ackDelta === 1 ? new SnapshotSender() : null;
+    this.resetStream(peer);
     peer.expires = null;
     if (!peer.waiting) this.match.link(peer.id, true, peer.weapon);
     socket.send(
       JSON.stringify({
         type: 'welcome',
         mode: 'infection',
+        ackDelta: peer.stream ? 1 : 0,
         id: peer.id,
         resumeToken: peer.secret,
         room: this.key,
@@ -79,6 +95,8 @@ export class Room {
   disconnect(peer, socket, left = false) {
     if (peer.socket !== socket) return;
     peer.socket = null;
+    peer.stream = null;
+    peer.views.clear();
     // Intentional exits do not reserve a seat. A live round still admits
     // replacements only as spectators. During warmup the bot can resume.
     if (left) {
@@ -104,7 +122,12 @@ export class Room {
     const time = view && view.round === msg.round && view.life === msg.life ? view.time : null;
     return this.match.input(peer.id, msg, time);
   }
+  // Manual stepping for simulations uses the same phases as the worker.
   tick() {
+    this.advance();
+    if (this.frame % 2 === 0) this.publish();
+  }
+  advance() {
     this.frame++;
     if (this.restart !== null && this.frame >= this.restart) this.start();
     this.match.step();
@@ -117,23 +140,42 @@ export class Room {
       this.wins[this.match.state.winner]++;
       this.restart = this.frame + tickRate * 6;
     }
-    if (this.frame % 2) return;
+  }
+  publish(now = performance.now()) {
+    this.published++;
     const current = { ...this.match.snapshot(), type: 'snapshot', room: this.key, tick: this.match.frames };
     const time = this.match.recordPoses();
-    current.events = current.events.filter((e) => e.seq > this.lastEvent);
-    this.lastEvent = this.match.serial;
-    // Do not alias mutable containers from the next simulation step.
+    const events = current.events;
+    current.events = [];
+    // Private ammo and inventory stay outside the shared public snapshot.
     current.drops = current.drops.slice();
-    const delta = encodeDeltaSnapshot(current, this.baseline);
+    const patches = new Map();
+    let legacyDelta;
+    const batches = new Map();
     for (const peer of this.peers.values()) {
       const socket = peer.socket;
       if (!socket || socket.readyState !== 1) continue;
+      if (peer.round !== this.round) this.resetStream(peer);
       if (socket.bufferedAmount > 128 * 1024) {
         if (socket.bufferedAmount > 512 * 1024) socket.terminate();
         peer.full = true;
         continue;
       }
-      const state = peer.full || this.frame % 90 === 0 ? current : delta;
+      const full = peer.full || this.published % 45 === 0;
+      const packet = peer.stream
+        ? peer.stream.encode(current, now, { full, cache: patches, marker: this.match.serial })
+        : full
+          ? current
+          : (legacyDelta ??= encodeDeltaSnapshot(current, this.baseline));
+      if (!packet) continue;
+      // A congested socket catches up from its own cursor. Keep events out
+      // of the cached deltas so another seat cannot replay them by mistake.
+      let batch = batches.get(peer.eventCursor);
+      if (!batch) {
+        batch = events.filter((e) => e.seq > peer.eventCursor);
+        batches.set(peer.eventCursor, batch);
+      }
+      const state = batch.length ? { ...packet, events: batch } : packet;
       socket.send(
         JSON.stringify({
           type: 'frame',
@@ -152,6 +194,7 @@ export class Room {
         // Eight 15 Hz frames cover network jitter. The hit query separately caps rewind at 200 ms.
         if (peer.views.size > 8) peer.views.delete(peer.views.keys().next().value);
       }
+      peer.eventCursor = this.match.serial;
       peer.full = false;
     }
     this.baseline = current;

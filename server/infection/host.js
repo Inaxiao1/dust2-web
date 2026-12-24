@@ -1,3 +1,4 @@
+import { createRoomLoop } from '../room-loop.js';
 import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
 import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
@@ -345,9 +346,12 @@ async function createHost({
           peer = room.connect(socket, msg);
           rooms.set(room.key, room);
           clearTimeout(timeout);
-        } else if (msg?.type === 'ping' && Number.isFinite(msg.time)) {
-          socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
-        } else if (msg?.type === 'input') room.input(peer, msg);
+        } else {
+          if (msg?.ackSid !== undefined) room.acknowledge(peer, msg.ackSid);
+          if (msg?.type === 'ping' && Number.isFinite(msg.time))
+            socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
+          else if (msg?.type === 'input') room.input(peer, msg);
+        }
       } catch (e) {
         socket.close(
           e.message === '该席位仍在线' ? 4010 : 4000,
@@ -356,40 +360,42 @@ async function createHost({
       }
     });
   });
-  let next = performance.now(),
-    ping = next;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    if (now >= ping) {
-      ping = now + 5000;
-      for (const s of wss.clients) {
-        if (!s.alive) s.terminate();
-        else {
-          s.alive = false;
-          s.ping();
-        }
-      }
-    }
-    for (let step = 0; now >= next && step < 3; step++, next += 1000 / tickRate) {
-      for (const [k, room] of rooms) {
-        if (![...room.peers.values()].some((p) => p.socket)) {
-          room.emptySince ??= now;
-          if (now - room.emptySince > 14000) {
-            rooms.delete(k);
-            continue;
+  let ping = 0;
+  const timer = createRoomLoop({
+    rooms,
+    tickRate,
+    snapshotRate: tickRate / 2,
+    maxSteps: 3,
+    beforePoll(now) {
+      if (now >= ping) {
+        ping = now + 5000;
+        for (const s of wss.clients) {
+          if (!s.alive) s.terminate();
+          else {
+            s.alive = false;
+            s.ping();
           }
-        } else room.emptySince = null;
-        try {
-          room.tick();
-        } catch (err) {
-          console.error('暂停异常房间', k, err);
-          rooms.delete(k);
-          for (const p of room.peers.values()) p.socket?.close(1011, '房间重置');
         }
       }
-    }
-    if (now - next > 100) next = now + 1000 / tickRate;
-  }, 8);
+    },
+    active(room, key, wall, now) {
+      if (![...room.peers.values()].some((p) => p.socket)) {
+        room.emptySince ??= now;
+        if (now - room.emptySince > 14000) {
+          rooms.delete(key);
+          return false;
+        }
+      } else room.emptySince = null;
+      return true;
+    },
+    advance: (room) => room.advance(),
+    publish: (room, wall) => room.publish(wall),
+    onError(err, room, key) {
+      console.error('暂停异常房间', key, err);
+      rooms.delete(key);
+      for (const p of room.peers.values()) p.socket?.close(1011, '房间重置');
+    },
+  }).start();
   function close() {
     clearInterval(timer);
     for (const ws of wss.clients) ws.terminate();

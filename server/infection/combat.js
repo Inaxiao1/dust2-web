@@ -1,8 +1,6 @@
 import { rewindShotTargets } from '../shot-targets.js';
-import { accuracyForShot, sampleShotDirection, eyePosition } from '../../shared/aim.js';
-import { traceBullet } from '../bullet-penetration.js';
-import { rayHitPlayer } from '../player-hit.js';
-import { EQUIP_SECONDS, reloadCommitSeconds, loadAmmo, bulletDamage } from '../firearm.js';
+import { resolveGunfire } from '../gunfire.js';
+import { EQUIP_SECONDS, reloadCommitSeconds, loadAmmo } from '../firearm.js';
 import { weaponFireInterval } from '../../shared/revolver.js';
 import { Vector3 } from 'three';
 import { WEAPONS } from '../../shared/weapons.js';
@@ -42,10 +40,8 @@ export function shotPose(t) {
 }
 
 function fireGun(a, targets, gun, signal, queue, history) {
-  const b = a.body,
-    origin = eyePosition(b),
-    zoomLevel = gun.zoomFovs.length > 1 && a.input.alt ? 1 : 0;
-  const accuracy = accuracyForShot(gun, b, zoomLevel);
+  const zoomLevel =
+    gun.zoomFovs.length > 1 && a.input.alt ? Math.min(a.input.zoomLevel || 1, gun.zoomFovs.length - 1) : 0;
   const { players, rewindMs } = rewindShotTargets(
     history,
     targets.map(shotPose),
@@ -53,23 +49,30 @@ function fireGun(a, targets, gun, signal, queue, history) {
     a.now * 1000
   );
   const shooter = { id: a.id, team: a.spec.team };
-  const results = new Map(),
-    pellets = [];
-  const point = ({ x, y, z }) => ({ x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3) });
-  for (let i = 0; i < (gun.pellets || 1); i++) {
-    const direction = sampleShotDirection(b.yaw, b.pitch, accuracy, a.random);
-    const trace = traceBullet({ origin, direction, weapon: gun, shooter, players, now: a.now, rayHitPlayer });
-    const pellet = { end: point(trace.end), hitWorld: trace.hitWorld };
-    if (trace.segments.length) pellet.segments = trace.segments.map((s) => ({ exit: point(s.exit) }));
-    pellets.push(pellet);
-    for (const hit of trace.hits) {
-      const target = targets.find((t) => t.id === hit.playerId);
+  const results = new Map();
+  const { origin, pellets: traces } = resolveGunfire({
+    shooter,
+    pose: a.body,
+    weapon: gun,
+    players,
+    now: a.now,
+    zoomLevel,
+    random: a.random,
+    headMultiplier: 2.5,
+    onHit(victim, damage, hit) {
+      const target = targets.find((t) => t.id === victim.id);
       const result = results.get(target) ?? { damage: 0, head: false };
-      result.damage += bulletDamage(gun, hit.distance, hit.headshot, hit.damageScale, 2.5);
+      result.damage += damage;
       result.head ||= hit.headshot;
       results.set(target, result);
-    }
-  }
+    },
+  });
+  const point = ({ x, y, z }) => ({ x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3) });
+  const pellets = traces.map((trace) => {
+    const pellet = { end: point(trace.end), hitWorld: trace.hitWorld };
+    if (trace.segments.length) pellet.segments = trace.segments.map((s) => ({ exit: point(s.exit) }));
+    return pellet;
+  });
   signal('shot', a.id, {
     weapon: gun.id,
     life: a.state.life,

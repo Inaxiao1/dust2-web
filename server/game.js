@@ -1,4 +1,4 @@
-import {rayHitPlayer} from './player-hit.js';
+import {resolveGunfire} from './gunfire.js';
 export {rayHitPlayer} from './player-hit.js';
 import {isBombSpotted} from './bomb-radar.js';
 import {objectiveMvp,roundMvp,matchMvp} from './mvp.js';
@@ -48,11 +48,11 @@ import {BOT_DIFFICULTIES,normalizeBotDifficulty} from '../shared/bot-difficulty.
 import {recoverNavigation,navigationEdge} from './bot-navigation.js';
 import { DroppedWeapons } from './dropped-weapons.js';
 import { traceBullet as defaultTraceBullet } from './bullet-penetration.js';
-import {eyePosition,accuracyForShot,sampleShotDirection} from '../shared/aim.js';
+import {eyePosition} from '../shared/aim.js';
 import {rewindShotTargets} from './shot-targets.js';
 import {PlayerTimeline,MAX_REWIND_MS,INTERPOLATION_DELAY_MS} from '../shared/player-timeline.js';
 import {MovementStream,sanitizeMoves,movementState} from '../shared/movement-commands.js';
-import {EQUIP_SECONDS,reloadCommitSeconds,loadAmmo,bulletDamage} from './firearm.js';
+import {EQUIP_SECONDS,reloadCommitSeconds,loadAmmo} from './firearm.js';
 import {traceKnife,knifeDamage,knifeInterval} from '../shared/melee.js';
 import {RevolverTrigger,revolverFireMode,weaponFireInterval} from '../shared/revolver.js';
 import {MinHeap} from '../shared/min-heap.js';
@@ -914,43 +914,22 @@ export class GameRoom {
       }else p.nextShotAt=start+weaponFireInterval(w,fireMode)*1000;
     }
     const zoomLevel=clamp(command?input.zoomLevel:p.zoomLevel||0,0,w.zoomFovs.length-1),scoped=zoomLevel>0;
-    const accuracy=accuracyForShot(w,p,zoomLevel,ammo.burstMode,fireMode),targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now,p);
-    const origin=eye(p),pellets=[],hits=new Map();
-    for(let pellet=0;pellet<(w.pellets||1);pellet++){
-      const dir=sampleShotDirection(input.yaw,input.pitch,accuracy);
-      const breakableHit=this.mapBreakables?raycastWorldHit(origin,dir,w.range):null;
-      let trace;
-      if(this.traceBullet&&w.id!=='knife')trace=this.traceBullet({origin,direction:dir,weapon:w,shooter:p,players:targets.players,now,rayHitPlayer,raycastWorld});
-      if(!trace){
-        const worldDistance=raycastWorld(origin,dir,w.range);
-        let nearest=worldDistance===null?w.range:Math.min(w.range,worldDistance),victim=null,headshot=false;
-        for(const other of targets.players){
-          if(!other.alive||other.id===p.id||other.team===p.team||now<other.protectionUntil)continue;
-          const hit=rayHitPlayer(origin,dir,other,nearest);
-          if(hit&&hit.distance<nearest){nearest=hit.distance;victim=other;headshot=hit.headshot;}
-        }
-        trace={end:{x:origin.x+dir.x*nearest,y:origin.y+dir.y*nearest,z:origin.z+dir.z*nearest},hitWorld:!victim&&worldDistance!==null&&worldDistance<=w.range,hits:victim?[{playerId:victim.id,distance:nearest,headshot,damageScale:1}]:[]};
-      }
-      if(breakableHit&&!(trace.hits||[]).some(h=>h.distance<breakableHit.distance-.002))this.damageMapBreakable(breakableHit,w.damage,p);
-      const accepted=[],hitIds=new Set();
-      for(const result of trace.hits||[]){
-        const victim=this.players.get(result.playerId);
-        if(!victim?.alive||victim.team===p.team||victim.id===p.id||now<victim.protectionUntil||hitIds.has(victim.id)||!Number.isFinite(result.distance)||result.distance<0||result.distance>w.range)continue;
-        hitIds.add(victim.id);
-        const metadata={wallbang:result.wallbang===true,penetrations:Math.max(0,Math.min(4,Number.isInteger(result.penetrations)?result.penetrations:0))};
-        const headshot=result.headshot===true,scale=Number.isFinite(result.damageScale)?clamp(result.damageScale,0,1):1;
-        const damage=bulletDamage(w,result.distance,headshot,scale);
+    const targets=this.shotTargets(command?.input.viewTime,command?.receivedAt??now,p);
+    const hits=new Map();
+    const {origin,accuracy,pellets}=resolveGunfire({
+      shooter:p,aim:input,weapon:w,players:targets.players,now,zoomLevel,burstMode:ammo.burstMode,fireMode,
+      traceBullet:this.traceBullet,
+      findVictim:id=>this.players.get(id),
+      onBreakable:this.mapBreakables?wall=>this.damageMapBreakable(wall,w.damage,p):null,
+      onHit(victim,damage,metadata){
+        const {headshot}=metadata;
         // Trace all pellets against a temporary armor state. A winning kill may
         // end the match before later targets are applied, including their armor.
         const total=hits.get(victim.id)||{victim,armorState:{armor:victim.armor,helmet:victim.helmet},damage:0,headshot:false,armor:false,wallbang:false,penetrations:0};
         const hit=applyArmorDamage(damage,total.armorState,{headshot,armorRatio:w.armorRatio??1,bypassArmor:w.id==='knife'});
         total.damage+=hit.damage;total.headshot||=headshot;total.armor||=hit.armor;total.wallbang||=metadata.wallbang;total.penetrations=Math.max(total.penetrations,metadata.penetrations);hits.set(victim.id,total);
-        accepted.push({playerId:victim.id,headshot,...metadata});
-      }
-      const first=accepted[0];
-      pellets.push({end:trace.end,hitId:first?.playerId||null,hitWorld:trace.hitWorld===true,headshot:first?.headshot||false,wallbang:trace.wallbang===true||accepted.some(hit=>hit.wallbang),penetrations:Math.max(trace.penetrations||0,...accepted.map(hit=>hit.penetrations)),segments:trace.segments||[],...(accepted.length>1?{hits:accepted}:{})});
-
-    }
+      },
+    });
     const representative=pellets.find(pellet=>pellet.hitId)||pellets[0];
     this.emit('shot',{shooterId:p.id,weapon:p.weapon,shotId:input.shotId||0,inputSeq:input.seq,...(burstIndex?{burstIndex}:{}),...(w.id==='revolver'?{fireMode}:{}),zoomLevel,accuracy:accuracy.total,rewindMs:targets.rewindMs,aim:{yaw:input.yaw,pitch:input.pitch},origin,...representative,...(pellets.length>1?{pellets}: {})});
     if(p.bot&&w.zoomStyle==='scope')p.botAI.lastSniperShotAt=now;

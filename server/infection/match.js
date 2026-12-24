@@ -120,6 +120,7 @@ export class InfectionMatch {
     a.lastInput = this.frames;
     const i = {
       viewTime,
+      zoomLevel: msg.zoomLevel === 2 ? 2 : 1,
       yaw: clamp(msg.yaw, Math.PI * 2),
       pitch: clamp(msg.pitch, 1.48),
       forward: clamp(msg.forward, 1),
@@ -142,7 +143,7 @@ export class InfectionMatch {
   }
   signal = (kind, id, data = {}) => {
     this.events.push({ seq: ++this.serial, kind, id, ...data });
-    if (this.events.length > 48) this.events.shift();
+    if (this.events.length > 128) this.events.shift();
   };
   resolve(now, commands) {
     const changes = this.game.step(now, commands);

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 import { launch } from '../server/infection/host.js';
 import { protocol, tickRate } from '../shared/infection.js';
-import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
+import { SnapshotReceiver } from '../shared/snapshot-delta.js';
 const h = await launch({ port: 0 });
 const all = [],
   intervals = [];
@@ -14,17 +14,22 @@ let timer;
 let errors = 0,
   bytes = 0,
   frames = 0,
+  deltas = 0,
   active = 0,
   shots = 0,
   changed = 0;
 async function join(room, idx) {
   const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
   ws.on('error', () => errors++);
+  const stream = (ws.stream = new SnapshotReceiver((ackSid) =>
+    ws.send(JSON.stringify({ type: 'snapAck', ackSid }))
+  ));
   let last;
   ws.on('message', (buf) => {
     bytes += buf.length;
     const d = JSON.parse(buf);
     if (d.type === 'welcome') {
+      if (d.ackDelta !== 1) errors++;
       room = d.room;
       ws.seat = d.id;
       return;
@@ -33,7 +38,18 @@ async function join(room, idx) {
     if (last) intervals.push(now - last);
     last = now;
     frames++;
-    ws.snap = applyDeltaSnapshot(d.state, ws.snap);
+    const state = stream.accept(d.state);
+    if (!state) {
+      errors++;
+      return;
+    }
+    if (Number.isSafeInteger(d.state.baseSid)) deltas++;
+    if (state.round !== ws.snap?.round) ws.eventSeq = 0;
+    for (const event of state.events) {
+      if (event.seq <= ws.eventSeq) errors++;
+      ws.eventSeq = event.seq;
+    }
+    ws.snap = state;
     if (ws.snap.phase !== 'warmup') active++;
     shots += ws.snap.events.filter((e) => e.kind === 'shot').length;
     changed += ws.snap.events.filter((e) => e.kind === 'infect').length;
@@ -41,7 +57,17 @@ async function join(room, idx) {
   });
   await once(ws, 'open');
   const ready = once(ws, 'message');
-  ws.send(JSON.stringify({ type: 'join', mode: 'infection', version: protocol, room, weapon: 'p90' }));
+  ws.send(
+    JSON.stringify({
+      type: 'join',
+      mode: 'infection',
+      version: protocol,
+      room,
+      weapon: 'p90',
+      snapshotDelta: 1,
+      ackDelta: 1,
+    })
+  );
   ws.index = idx;
   all.push(ws);
   await ready;
@@ -67,6 +93,7 @@ try {
           type: 'input',
           round: s.round,
           viewTick: s.tick,
+          ackSid: ws.stream.sid,
           life: me.life,
           seq,
           forward: 1,
@@ -89,6 +116,7 @@ try {
     rooms: h.rooms.size,
     alive: all.filter((s) => s.readyState === 1).length,
     frames,
+    deltas,
     active,
     errors,
     shots: shots / 16,
@@ -104,6 +132,7 @@ try {
   assert.equal(report.alive, 64);
   assert.equal(report.rooms, 4);
   assert.equal(errors, 0);
+  assert.ok(deltas > 0);
   assert.ok(active > 0 && shots > 0);
 } finally {
   clearInterval(timer);

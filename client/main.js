@@ -51,7 +51,7 @@ import { getSharedToyProgress } from './toy-cloud-progress.js';
 import { ProgressionMenu } from './progression-menu.js';
 import { CaseMenu } from './case-menu.js';
 import { getCase } from '../shared/cases.js';
-import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
+import { SnapshotReceiver } from '../shared/snapshot-delta.js';
 import { WeaponShop } from './shop.js';
 import {LoadoutMenu} from './loadout-menu.js';
 import { AgentMenu } from './agent-menu.js';
@@ -121,9 +121,8 @@ function consumeJoinTicket(expectedMapId){
   }catch{return null;}
 }
 let stagedJoinTicket=consumeJoinTicket(privateMap?.mapId||'de_dust2');
-let activeResumeToken=null,activeReconnectGraceMs=30000,intentionalLeave=false,reconnectTimer=null,reconnectAttempts=0,lastFullSnapshot=null;
-const snapHistory=new Map();
-let lastAppliedSid=0,lastAckedSid=0,lastSentAckSid=0,lastAckSentAt=0,lastResyncReqAt=0;
+let activeResumeToken=null,activeReconnectGraceMs=30000,intentionalLeave=false,reconnectTimer=null,reconnectAttempts=0;
+const snapshots=new SnapshotReceiver(ackSid=>sendUnreliable({type:'snapAck',ackSid}));
 let lastRecentPlayersSyncAt=0;
 function syncRecentMatchPlayers(snap,force=false){
   if(isOfflineLocal||!room||!connectionId||!Array.isArray(snap?.players))return;
@@ -638,7 +637,7 @@ function sendInput(input){
   const pkt={type:'input',seq:input.seq,forward:r3(input.forward),right:r3(input.right),yaw:r4(input.yaw),pitch:r4(input.pitch),slot:input.slot};
   if(myId&&myId!==connectionId)pkt.bodyId=myId;
   if(self?.lifeId)pkt.lifeId=self.lifeId;
-  if(lastAckedSid>0){pkt.ackSid=lastAckedSid;lastSentAckSid=lastAckedSid;lastAckSentAt=performance.now();}
+  snapshots.attach(pkt);
   if(input.jump)pkt.jump=true;
   if(input.jumpId>0)pkt.jumpId=input.jumpId;
   if(input.crouch)pkt.crouch=true;
@@ -1111,7 +1110,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     const storedResume=resumeOpts?.resumeToken||(reqExisting?readStoredResume(privateMap?.mapId||'de_dust2',reqRoom):null);
     const joinPassword=isOfflineLocal?'':(pendingRoomPassword||consumeStagedRoomPassword(privateMap?.mapId||'de_dust2',reqRoom,reqExisting));
     if(joinPassword)pendingRoomPassword=joinPassword;
-    lastFullSnapshot=null;snapHistory.clear();lastAppliedSid=0;lastAckedSid=0;lastSentAckSid=0;lastAckSentAt=0;lastResyncReqAt=0;sessionInputKey=null;
+    snapshots.reset();sessionInputKey=null;
     const reqMode=ticket?.mode||$('mode').value;
     const reqWinTarget=!reqExisting&&selectedWinTarget&&isAllowedWinTarget(reqMode,selectedWinTarget)?selectedWinTarget:undefined;
     const identityToken=isOfflineLocal?null:(await toyIdentity.getIdentityToken({timeoutMs:1200}).catch(()=>null));
@@ -1189,40 +1188,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       hud.toast(welcomeToast);
       settle(null);
     } else if(data.type==='snapshot'||data.type==='snapshotDelta'){
-      let full=null;
-      if(Number.isInteger(data.sid)){
-        if(data.sid<=lastAppliedSid)return;
-        if(data.type==='snapshot'){
-          full=data;
-        }else{
-          const base=Number.isInteger(data.baseSid)?snapHistory.get(data.baseSid):lastFullSnapshot;
-          if(!base){
-            const nowMs=performance.now();
-            if(nowMs-lastResyncReqAt>350){lastResyncReqAt=nowMs;sendUnreliable({type:'snapAck',ackSid:0});}
-            return;
-          }
-          full=applyDeltaSnapshot(data,base);
-        }
-        if(!full)return;
-        snapHistory.set(data.sid,full);
-        if(snapHistory.size>25){
-          for(const oldSid of snapHistory.keys()){
-            if(oldSid<data.sid-20)snapHistory.delete(oldSid);
-            else break;
-          }
-        }
-        lastAppliedSid=data.sid;
-        lastAckedSid=data.sid;
-        const nowMs=performance.now();
-        if(lastAckedSid>lastSentAckSid&&nowMs-lastAckSentAt>150){
-          lastSentAckSid=lastAckedSid;lastAckSentAt=nowMs;
-          sendUnreliable({type:'snapAck',ackSid:lastAckedSid});
-        }
-      }else{
-        full=data.type==='snapshotDelta'?applyDeltaSnapshot(data,lastFullSnapshot):data;
-        if(!full)return;
-      }
-      lastFullSnapshot=full;
+      const full=snapshots.accept(data);
+      if(!full)return;
       const mismatch=privateCompatibilityError(full,privateMap);
       if(mismatch){rejected=true;clearConnectTimers();clearGameInput();releasePointerLockSafely();loadError(new Error(mismatch));connected=false;activeSocket.close();return;}
       handleSnapshot(full);
@@ -1848,8 +1815,8 @@ function releaseMatchResources(){
   viewWeapon?.dispose();viewWeapon=null;
   renderer.renderLists.dispose();
   remotePlayers.clear();movementPrediction.reset();shotPrediction.reset();
-  handledEvents.clear();snapHistory.clear();
-  lastFullSnapshot=null;lastShotEvidence=null;
+  handledEvents.clear();snapshots.reset();
+  lastShotEvidence=null;
   self=null;snapshot=null;spectating=null;spectatorLook=null;
 }
 function showMenu(){
@@ -2321,7 +2288,7 @@ function frame(now){
   const input=currentInput();
   while(fixed>=1/60){if(self.alive){if(movementSupported)movementPrediction.step(self,input,['live','ended'].includes(snapshot.round.phase));else if(['live','ended'].includes(snapshot.round.phase))stepPlayer(self,input,1/60);}localShoot(input,1/60);fixed-=1/60;}
   if(networkAcc>=1/30){networkAcc%=1/30;sendInput(input);}
-  if(pingAcc>=2){pingAcc=0;const ackPart=lastAckedSid>0?{ackSid:lastAckedSid}:{};if(lastAckedSid>0){lastSentAckSid=lastAckedSid;lastAckSentAt=performance.now();}sendUnreliable({type:'ping',time:performance.now(),...ackPart,...(ping>0?{rtt:Math.round(ping)}:{}),...(fps>0?{fps:Math.round(fps)}:{}),tr:socket?.transportMode==='UDP'?'u':'w',tm:touchControls?.enabled?1:0,...clientIntegrity.pingFields()});}
+  if(pingAcc>=2){pingAcc=0;const ackPart=snapshots.attach({});sendUnreliable({type:'ping',time:performance.now(),...ackPart,...(ping>0?{rtt:Math.round(ping)}:{}),...(fps>0?{fps:Math.round(fps)}:{}),tr:socket?.transportMode==='UDP'?'u':'w',tm:touchControls?.enabled?1:0,...clientIntegrity.pingFields()});}
   if(self.alive&&controlsEnabled()){
     const stepDist=self.stepDistance||0;
     if(stepDist<lastStep)lastStep=stepDist;

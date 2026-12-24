@@ -22,7 +22,8 @@ const errors = [];
 const delayed = process.env.INFECTION_QA_DELAY === '1';
 // Model an ordered WebSocket stream with deterministic jitter in each direction.
 // No changes to the server's tick rate, input handling or reconnect policy.
-async function slowLink(page) {
+let recovery = 'idle';
+async function slowLink(page, probe) {
   await page.routeWebSocket('**/ws', (client) => {
     const server = client.connectToServer();
     let closed = false;
@@ -31,6 +32,26 @@ async function slowLink(page) {
         deadline = 0,
         index = 0;
       from.onMessage((message) => {
+        if (probe && recovery !== 'idle' && recovery !== 'restored') {
+          const packet = JSON.parse(message);
+          if (recovery === 'armed' && from === server && packet.state?.type === 'snapshotDelta') {
+            // Simulate an unavailable base, not a dropped socket. Only the test proxy alters frames.
+            packet.state.baseSid = -1;
+            message = JSON.stringify(packet);
+            recovery = 'missing';
+          } else if (
+            recovery === 'missing' &&
+            from === client &&
+            packet.type === 'snapAck' &&
+            packet.ackSid === 0
+          ) {
+            recovery = 'requested';
+          } else if (recovery === 'requested' && from === server && packet.state?.type === 'snapshot') {
+            recovery = 'full';
+          } else if (recovery === 'full' && from === client && packet.ackSid > 0) {
+            recovery = 'restored';
+          }
+        }
         const now = performance.now();
         const jitter = [90, 140, 70, 110, 165, 80][index++ % 6];
         deadline = Math.max(deadline + 1, now + jitter);
@@ -98,7 +119,7 @@ try {
             })
           );
         });
-      if (delayed) await slowLink(p);
+      if (delayed) await slowLink(p, !touch);
       p.setDefaultTimeout(11000);
       await p.route(src + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
       return p;
@@ -237,6 +258,14 @@ try {
   await pc.screenshot({ path: output + '/pc.jpg' });
   const p = [...r.peers.values()][0],
     orig = p.socket;
+  if (delayed) {
+    const ammo = s.kit.slots[0].ammo;
+    recovery = 'armed';
+    await wait(() => recovery === 'restored', 'in-place snapshot recovery');
+    assert.equal(p.socket, orig);
+    assert.equal(s.kit.slots[0].ammo, ammo);
+    console.log('missing baseline recovered in place');
+  }
   p.socket.terminate();
   await wait(() => p.socket && p.socket !== orig, 'resume websocket');
   await pause(500);

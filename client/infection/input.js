@@ -435,6 +435,7 @@ export function controls({
       forward: stick.forward + down('forward') - down('back'),
       right: stick.right + down('right') - down('left'),
       fire: down('fire'),
+      ...(scopeLevel() > 1 ? { zoomLevel: 2 } : {}),
       alt: gun?.zoomFovs?.length > 1 ? scopeLevel() > 0 : down('altFire'),
       skill: !!skill && down('inspect'),
       crouch: down('crouch'),

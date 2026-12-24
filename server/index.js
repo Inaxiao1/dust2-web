@@ -16,6 +16,7 @@ import {BOT_DIFFICULTIES,normalizeBotDifficulty} from '../shared/bot-difficulty.
 import { botCount, isAllowedWinTarget, QUICK_JOIN_WIN_TARGETS } from '../shared/match-rules.js';
 import { initPhysics } from '../shared/physics.js';
 import {MAP} from '../shared/map-data.js';
+import { createRoomLoop } from './room-loop.js';
 import { GameRoom, TICK_RATE, SNAPSHOT_RATE } from './game.js';
 import {CLIENT_BUILD,RULES_VERSION,ASSET_VERSION,compatibilityError} from '../shared/online-build.js';
 import {ServerPerformance} from './performance-metrics.js';
@@ -23,6 +24,7 @@ import {serverDownloadConfig,sendDownloadConfig} from './download-config.js';
 import { verifyJoinToken } from './join-token.js';
 import { startControlPlaneReporter } from './control-plane-client.js';
 import { decodeInputBinary, encodeSnapshotBinary } from '../shared/binary-protocol.js';
+import { SnapshotSender } from './snapshot-stream.js';
 import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { createPlayerTelemetry } from './player-telemetry.js';
 import { createTelemetryStore } from './telemetry-store.js';
@@ -549,8 +551,7 @@ export async function startGameServer({
     if (wss.clients.size > maxWsConnections) { workerMetrics.wsConnectionsRejected++; socket.close(1013, 'Server busy'); return; }
     socket.isAlive = true; socket.playerId = null; socket.roomCode = null; socket.binaryProtocol = 0; socket.lastBinaryPlayers = null;
     socket.snapshotDelta = 0; socket.lastDeltaSnap = null; socket.reconnectOptIn = false; socket.resumeToken = null;
-    socket.ackDelta = 0; socket.nextSnapSid = 0; socket.clientAckSid = 0; socket.sentSnaps = null; socket.lastFullResyncAt = 0;
-    socket.snapSentAt = null; socket.measuredRtts = []; socket.inputKey = null;
+    socket.ackDelta = 0; socket.snapshots = null; socket.measuredRtts = []; socket.inputKey = null;
     socket.gatewayBufferedBytes = 0; socket.lastSnapshotSentAt = 0; socket.pendingEvents = []; socket.lastClientRtt = 0; socket.legacySkipToggle = false;
     const remoteAddr = String(req?.socket?.remoteAddress || '');
     const isLoopbackProxy = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
@@ -604,35 +605,16 @@ export async function startGameServer({
         return;
       }
       const applyClientAck = (ackSid) => {
-        if (!socket.ackDelta || !socket.sentSnaps || !Number.isInteger(ackSid)) return;
-        if (ackSid === 0) {
-          socket.clientAckSid = 0;
-          return;
-        }
-        if (ackSid > socket.clientAckSid && socket.sentSnaps.has(ackSid)) {
-          socket.clientAckSid = ackSid;
-          const sentAt = socket.snapSentAt?.get(ackSid);
-          if (Number.isFinite(sentAt)) {
-            const measured = now - sentAt;
-            if (measured >= 1 && measured <= 2000) {
-              socket.measuredRtts.push(measured);
-              if (socket.measuredRtts.length > 12) socket.measuredRtts.shift();
-              const sorted = [...socket.measuredRtts].sort((a, b) => a - b);
-              const stableRtt = sorted[Math.floor(sorted.length * 0.25)];
-              const r = socket.roomCode ? rooms.get(socket.roomCode) : null;
-              const pl = r && socket.playerId ? r.players.get(socket.playerId) : null;
-              if (pl) pl.serverRttMs = stableRtt;
-              if (socket.playerId) telemetry.recordServerRtt(socket.playerId, measured);
-            }
-            for (const oldSid of socket.snapSentAt.keys()) {
-              if (oldSid <= ackSid) socket.snapSentAt.delete(oldSid);
-              else break;
-            }
-          }
-          for (const oldSid of socket.sentSnaps.keys()) {
-            if (oldSid < ackSid) socket.sentSnaps.delete(oldSid);
-            else break;
-          }
+        const record = socket.snapshots?.acknowledge(ackSid);
+        if (!record) return;
+        const measured = now - record.sentAt;
+        if (measured >= 1 && measured <= 2000) {
+          socket.measuredRtts.push(measured);
+          if (socket.measuredRtts.length > 12) socket.measuredRtts.shift();
+          const sorted = [...socket.measuredRtts].sort((a,b)=>a-b);
+          const player = rooms.get(socket.roomCode)?.players.get(socket.playerId);
+          if (player) player.serverRttMs = sorted[Math.floor(sorted.length * 0.25)];
+          if (socket.playerId) telemetry.recordServerRtt(socket.playerId, measured);
         }
       };
       if (msg.type === 'snapAck') {
@@ -762,13 +744,9 @@ export async function startGameServer({
           socket.binaryProtocol = msg.binaryProtocol === 2 ? 2 : 0;
           socket.snapshotDelta = socket.binaryProtocol === 0 && msg.snapshotDelta === 1 ? 1 : 0;
           socket.ackDelta = socket.snapshotDelta === 1 && msg.ackDelta === 1 ? 1 : 0;
-          socket.nextSnapSid = 0;
-          socket.clientAckSid = 0;
-          socket.sentSnaps = socket.ackDelta ? new Map() : null;
-          socket.snapSentAt = socket.ackDelta ? new Map() : null;
+          socket.snapshots = socket.ackDelta ? new SnapshotSender() : null;
           socket.measuredRtts = [];
           socket.inputKey = randomBytes(16);
-          socket.lastFullResyncAt = 0;
           socket.reconnectOptIn = msg.reconnect === true;
           socket.resumeToken = player.resumeToken;
           socket.afkKicked = false;
@@ -827,13 +805,8 @@ export async function startGameServer({
             if (socket.readyState === WebSocket.OPEN) socket.send(encodeSnapshotBinary(initialSnap, null), { compress: false });
           } else if (socket.ackDelta === 1) {
             const playerSnap = snapshotForPlayer(initialSnap, player.id);
-            const stateSnap = playerSnap.events?.length ? { ...playerSnap, events: [] } : playerSnap;
-            socket.nextSnapSid = 1;
-            socket.clientAckSid = 0;
-            socket.sentSnaps.set(1, stateSnap);
-            socket.snapSentAt?.set(1, now);
-            socket.lastFullResyncAt = now;
-            send(socket, { ...playerSnap, sid: 1 });
+            const initial = socket.snapshots.encode(playerSnap, now);
+            send(socket, { ...playerSnap, sid: initial.sid });
           } else if (socket.snapshotDelta === 1) {
             const playerSnap = snapshotForPlayer(initialSnap, player.id);
             socket.lastDeltaSnap = playerSnap;
@@ -940,172 +913,145 @@ export async function startGameServer({
       reporter?.reportNow();
     });
   });
-  let tickNumber = 0,lastTickAt=performance.now();
-  const tickTimer = setInterval(() => {
-    const tickStarted=performance.now(),delay=Math.max(0,tickStarted-lastTickAt-1000/TICK_RATE);lastTickAt=tickStarted;
-    tickNumber++;
-    const nowWall = Date.now();
-    for (const [code, room] of rooms) {
+  const tickTimer = createRoomLoop({
+    rooms, tickRate:TICK_RATE, snapshotRate:SNAPSHOT_RATE,
+    active(room,code,nowWall){
       if (!room.humanCount && room.emptyExpiresAt) {
         if (nowWall >= room.emptyExpiresAt) {
           rooms.delete(code);
           reporter?.reportNow();
         }
-        continue;
+        return false;
       }
-      try {
-        room.tick(1 / TICK_RATE);
-        if (tickNumber % TICK_RATE === 0) {
-          for (const pid of room.clients.keys()) telemetry.samplePlayerSpeed(room.players.get(pid));
-        }
-        if (effectiveAfkKickMs > 0 && tickNumber % afkCheckStride === 0) {
-          const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
-          for (const [pid, sock] of room.clients) {
-            if (sock.readyState !== WebSocket.OPEN || sock.afkKicked) continue;
-            const lastAt = sock.afkTickAt || nowWall;
-            const dtMs = Math.min(5000, Math.max(0, nowWall - lastAt));
-            sock.afkTickAt = nowWall;
-            if (matchEnded) {
-              resetAfkState(sock, nowWall);
-              continue;
-            }
-            const controlled = typeof room.controlledPlayer === 'function'
-              ? room.controlledPlayer(pid)
-              : room.players.get(pid);
-            // In defuse, pause AFK accumulation while dead/spectating (a C4 round can exceed 120s);
-            // in deathmatch (3s respawn), accumulate continuously so AFK spawn-targets are evicted at 2 min sharp.
-            const shouldCount = room.mode === 'deathmatch' || Boolean(controlled?.alive);
-            if (!shouldCount) continue;
-            sock.afkMs = (sock.afkMs || 0) + dtMs;
-            if (!sock.afkWarned && effectiveAfkWarnMs > 0 && sock.afkMs >= effectiveAfkWarnMs && sock.afkMs < effectiveAfkKickMs) {
-              sock.afkWarned = true;
-              const remainSec = Math.max(1, Math.ceil((effectiveAfkKickMs - sock.afkMs) / 1000));
-              error(sock, 'AFK_WARNING', `检测到您已挂机，${remainSec} 秒后若无操作将自动移出房间。`);
-            }
-            if (sock.afkMs >= effectiveAfkKickMs) {
-              sock.afkKicked = true;
-              workerMetrics.afkKicks++;
-              const afkMin = Math.max(1, Math.round(effectiveAfkKickMs / 60000));
-              const kickMsg = effectiveAfkKickMs >= 60000
-                ? `您因挂机超过 ${afkMin} 分钟已被移出房间。`
-                : '您因长时间挂机已被移出房间。';
-              error(sock, 'AFK_KICK', kickMsg);
-              const closeTimer = setTimeout(() => { try { sock.close(1000, 'AFK'); } catch {} }, 40);
-              closeTimer.unref?.();
-              const forceClose = setTimeout(() => {
-                if (sock.readyState !== WebSocket.CLOSED) { try { sock.terminate(); } catch {} }
-              }, 3000);
-              forceClose.unref?.();
-            }
+      return true;
+    },
+    advance(room,dt,tickNumber,nowWall){
+      room.tick(dt);
+      if (tickNumber % TICK_RATE === 0) {
+        for (const pid of room.clients.keys()) telemetry.samplePlayerSpeed(room.players.get(pid));
+      }
+      if (effectiveAfkKickMs > 0 && tickNumber % afkCheckStride === 0) {
+        const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
+        for (const [pid, sock] of room.clients) {
+          if (sock.readyState !== WebSocket.OPEN || sock.afkKicked) continue;
+          const lastAt = sock.afkTickAt || nowWall;
+          const dtMs = Math.min(5000, Math.max(0, nowWall - lastAt));
+          sock.afkTickAt = nowWall;
+          if (matchEnded) {
+            resetAfkState(sock, nowWall);
+            continue;
+          }
+          const controlled = typeof room.controlledPlayer === 'function'
+            ? room.controlledPlayer(pid)
+            : room.players.get(pid);
+          // In defuse, pause AFK accumulation while dead/spectating (a C4 round can exceed 120s);
+          // in deathmatch (3s respawn), accumulate continuously so AFK spawn-targets are evicted at 2 min sharp.
+          const shouldCount = room.mode === 'deathmatch' || Boolean(controlled?.alive);
+          if (!shouldCount) continue;
+          sock.afkMs = (sock.afkMs || 0) + dtMs;
+          if (!sock.afkWarned && effectiveAfkWarnMs > 0 && sock.afkMs >= effectiveAfkWarnMs && sock.afkMs < effectiveAfkKickMs) {
+            sock.afkWarned = true;
+            const remainSec = Math.max(1, Math.ceil((effectiveAfkKickMs - sock.afkMs) / 1000));
+            error(sock, 'AFK_WARNING', `检测到您已挂机，${remainSec} 秒后若无操作将自动移出房间。`);
+          }
+          if (sock.afkMs >= effectiveAfkKickMs) {
+            sock.afkKicked = true;
+            workerMetrics.afkKicks++;
+            const afkMin = Math.max(1, Math.round(effectiveAfkKickMs / 60000));
+            const kickMsg = effectiveAfkKickMs >= 60000
+              ? `您因挂机超过 ${afkMin} 分钟已被移出房间。`
+              : '您因长时间挂机已被移出房间。';
+            error(sock, 'AFK_KICK', kickMsg);
+            const closeTimer = setTimeout(() => { try { sock.close(1000, 'AFK'); } catch {} }, 40);
+            closeTimer.unref?.();
+            const forceClose = setTimeout(() => {
+              if (sock.readyState !== WebSocket.CLOSED) { try { sock.terminate(); } catch {} }
+            }, 3000);
+            forceClose.unref?.();
           }
         }
-        if (tickNumber % (TICK_RATE / SNAPSHOT_RATE) === 0) {
-          const snapshot = room.snapshot(), sideSnaps = new Map(), jsonViews = new Map(), deltaViews = new Map();
-          telemetry.observeRoomEvents(room, snapshot.events);
-          antiCheat.observeRoomEvents(room, snapshot.events, nowWall);
-          for (const socket of room.clients.values()) {
-            if (socket.readyState === WebSocket.OPEN) {
-              const effectiveBuffered = Math.max(socket.bufferedAmount || 0, socket.gatewayBufferedBytes || 0);
-              if (socket.bufferedAmount > 1024 * 1024) { workerMetrics.slowClientDrops++; socket.close(1008, 'Client too slow'); continue; }
-              const side = room.players.get(socket.playerId)?.team;
-              if (!sideSnaps.has(side)) {
-                const visibleEnemyIds = visibilityCullingEnabled ? computeSideVisibleEnemies(room, side, nowWall) : null;
-                sideSnaps.set(side, snapshotForSide(snapshot, side, { visibleEnemyIds, maskEnemy: maskHiddenEnemy }));
+      }
+    },
+    publish(room,nowWall){
+      const snapshot = room.snapshot(), sideSnaps = new Map(), jsonViews = new Map(), deltaViews = new Map();
+      telemetry.observeRoomEvents(room, snapshot.events);
+      antiCheat.observeRoomEvents(room, snapshot.events, nowWall);
+      for (const socket of room.clients.values()) {
+        if (socket.readyState === WebSocket.OPEN) {
+          const effectiveBuffered = Math.max(socket.bufferedAmount || 0, socket.gatewayBufferedBytes || 0);
+          if (socket.bufferedAmount > 1024 * 1024) { workerMetrics.slowClientDrops++; socket.close(1008, 'Client too slow'); continue; }
+          const side = room.players.get(socket.playerId)?.team;
+          if (!sideSnaps.has(side)) {
+            const visibleEnemyIds = visibilityCullingEnabled ? computeSideVisibleEnemies(room, side, nowWall) : null;
+            sideSnaps.set(side, snapshotForSide(snapshot, side, { visibleEnemyIds, maskEnemy: maskHiddenEnemy }));
+          }
+          const sideSnap = sideSnaps.get(side);
+          // Lossless backpressure coalescing:
+          // 1) When client transport queue exceeds 24 KB, skip intermediate movement ticks while preserving events.
+          // 2) For legacy single-channel ordered UDP clients experiencing SCTP queue buildup (reported RTT > 350ms),
+          //    pace down to 7.5 Hz until the ordered stream drains back below 350ms.
+          const legacyUdpBacklogged = socket.transport === 'udp' && !socket.ackDelta && socket.lastClientRtt > 350;
+          if (legacyUdpBacklogged) socket.legacySkipToggle = !socket.legacySkipToggle;
+          else socket.legacySkipToggle = false;
+          const shouldCoalesce = (effectiveBuffered > 24576 && (nowWall - socket.lastSnapshotSentAt) < 250)
+            || (legacyUdpBacklogged && socket.legacySkipToggle && !(sideSnap.events?.length));
+          if (!socket.ackDelta && socket.snapshotDelta === 1 && socket.lastDeltaSnap && socket.binaryProtocol !== 2 && shouldCoalesce) {
+            if (sideSnap.events?.length && socket.pendingEvents.length < 128) {
+              for (const ev of sideSnap.events) socket.pendingEvents.push(ev);
+            }
+            continue;
+          }
+          if (socket.binaryProtocol === 2) {
+            const frame = encodeSnapshotBinary(sideSnap, socket.lastBinaryPlayers);
+            socket.lastBinaryPlayers = new Map(sideSnap.players.map(p => [p.id, { ...p }]));
+            socket.send(frame, { compress: false });
+          } else if (socket.ackDelta === 1) {
+            const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
+            if (playerSnap.events?.length) {
+              // Gameplay events always travel on the reliable ordered channel for 100% delivery.
+              socket.send(JSON.stringify({ type: 'events', events: playerSnap.events }));
+            }
+            const packet = socket.snapshots.encode(playerSnap, nowWall);
+            if (packet) socket.send(JSON.stringify(packet));
+          } else if (socket.snapshotDelta === 1 && socket.lastDeltaSnap) {
+            const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
+            let payload;
+            if (socket.pendingEvents.length > 0) {
+              const merged = { ...playerSnap, events: [...socket.pendingEvents.splice(0), ...(playerSnap.events || [])] };
+              payload = JSON.stringify(encodeDeltaSnapshot(merged, socket.lastDeltaSnap));
+            } else if (playerSnap === sideSnap) {
+              let byPrev = deltaViews.get(side);
+              if (!byPrev) { byPrev = new Map(); deltaViews.set(side, byPrev); }
+              payload = byPrev.get(socket.lastDeltaSnap);
+              if (payload === undefined) {
+                payload = JSON.stringify(encodeDeltaSnapshot(playerSnap, socket.lastDeltaSnap));
+                byPrev.set(socket.lastDeltaSnap, payload);
               }
-              const sideSnap = sideSnaps.get(side);
-              // Lossless backpressure coalescing:
-              // 1) When client transport queue exceeds 24 KB, skip intermediate movement ticks while preserving events.
-              // 2) For legacy single-channel ordered UDP clients experiencing SCTP queue buildup (reported RTT > 350ms),
-              //    pace down to 7.5 Hz until the ordered stream drains back below 350ms.
-              const legacyUdpBacklogged = socket.transport === 'udp' && !socket.ackDelta && socket.lastClientRtt > 350;
-              if (legacyUdpBacklogged) socket.legacySkipToggle = !socket.legacySkipToggle;
-              else socket.legacySkipToggle = false;
-              const shouldCoalesce = (effectiveBuffered > 24576 && (nowWall - socket.lastSnapshotSentAt) < 250)
-                || (legacyUdpBacklogged && socket.legacySkipToggle && !(sideSnap.events?.length));
-              if (!socket.ackDelta && socket.snapshotDelta === 1 && socket.lastDeltaSnap && socket.binaryProtocol !== 2 && shouldCoalesce) {
-                if (sideSnap.events?.length && socket.pendingEvents.length < 128) {
-                  for (const ev of sideSnap.events) socket.pendingEvents.push(ev);
-                }
-                continue;
-              }
-              if (socket.binaryProtocol === 2) {
-                const frame = encodeSnapshotBinary(sideSnap, socket.lastBinaryPlayers);
-                socket.lastBinaryPlayers = new Map(sideSnap.players.map(p => [p.id, { ...p }]));
-                socket.send(frame, { compress: false });
-              } else if (socket.ackDelta === 1) {
-                const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
-                if (playerSnap.events?.length) {
-                  // Gameplay events always travel on the reliable ordered channel for 100% delivery.
-                  socket.send(JSON.stringify({ type: 'events', events: playerSnap.events }));
-                }
-                const stateSnap = playerSnap.events?.length ? { ...playerSnap, events: [] } : playerSnap;
-                const sid = ++socket.nextSnapSid;
-                socket.sentSnaps.set(sid, stateSnap);
-                while (socket.sentSnaps.size > 30) {
-                  const oldest = socket.sentSnaps.keys().next().value;
-                  if (oldest === socket.clientAckSid && socket.sentSnaps.size > 1) {
-                    const iter = socket.sentSnaps.keys();
-                    iter.next();
-                    socket.sentSnaps.delete(iter.next().value);
-                  } else {
-                    socket.sentSnaps.delete(oldest);
-                  }
-                }
-                const baseSnap = socket.clientAckSid > 0 ? socket.sentSnaps.get(socket.clientAckSid) : null;
-                if (baseSnap) {
-                  const delta = encodeDeltaSnapshot(stateSnap, baseSnap);
-                  // Keep "type":"snapshotDelta","sid":... first so gateway routes it onto unreliable 'cs2-u'.
-                  const { type: _t, ...rest } = delta;
-                  if (socket.snapSentAt) {
-                    socket.snapSentAt.set(sid, nowWall);
-                    if (socket.snapSentAt.size > 40) socket.snapSentAt.delete(socket.snapSentAt.keys().next().value);
-                  }
-                  socket.send(JSON.stringify({ type: 'snapshotDelta', sid, baseSid: socket.clientAckSid, ...rest }));
-                } else if (nowWall - socket.lastFullResyncAt >= 400) {
-                  socket.lastFullResyncAt = nowWall;
-                  if (socket.snapSentAt) {
-                    socket.snapSentAt.set(sid, nowWall);
-                    if (socket.snapSentAt.size > 40) socket.snapSentAt.delete(socket.snapSentAt.keys().next().value);
-                  }
-                  socket.send(JSON.stringify({ ...stateSnap, sid }));
-                }
-              } else if (socket.snapshotDelta === 1 && socket.lastDeltaSnap) {
-                const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
-                let payload;
-                if (socket.pendingEvents.length > 0) {
-                  const merged = { ...playerSnap, events: [...socket.pendingEvents.splice(0), ...(playerSnap.events || [])] };
-                  payload = JSON.stringify(encodeDeltaSnapshot(merged, socket.lastDeltaSnap));
-                } else if (playerSnap === sideSnap) {
-                  let byPrev = deltaViews.get(side);
-                  if (!byPrev) { byPrev = new Map(); deltaViews.set(side, byPrev); }
-                  payload = byPrev.get(socket.lastDeltaSnap);
-                  if (payload === undefined) {
-                    payload = JSON.stringify(encodeDeltaSnapshot(playerSnap, socket.lastDeltaSnap));
-                    byPrev.set(socket.lastDeltaSnap, payload);
-                  }
-                } else {
-                  payload = JSON.stringify(encodeDeltaSnapshot(playerSnap, socket.lastDeltaSnap));
-                }
-                socket.lastDeltaSnap = playerSnap;
-                socket.send(payload);
-              } else {
-                if (socket.snapshotDelta === 1) {
-                  const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
-                  socket.lastDeltaSnap = playerSnap;
-                  socket.send(JSON.stringify(playerSnap));
-                } else {
-                  if (!jsonViews.has(side)) jsonViews.set(side, JSON.stringify(sideSnap));
-                  socket.send(jsonViews.get(side));
-                }
-              }
-              socket.lastSnapshotSentAt = nowWall;
+            } else {
+              payload = JSON.stringify(encodeDeltaSnapshot(playerSnap, socket.lastDeltaSnap));
+            }
+            socket.lastDeltaSnap = playerSnap;
+            socket.send(payload);
+          } else {
+            if (socket.snapshotDelta === 1) {
+              const playerSnap = snapshotForPlayer(sideSnap, socket.playerId);
+              socket.lastDeltaSnap = playerSnap;
+              socket.send(JSON.stringify(playerSnap));
+            } else {
+              if (!jsonViews.has(side)) jsonViews.set(side, JSON.stringify(sideSnap));
+              socket.send(jsonViews.get(side));
             }
           }
+          socket.lastSnapshotSentAt = nowWall;
         }
-      } catch (e) { console.error(`[room ${room.code}]`, e); for (const socket of room.clients.values()) error(socket, 'SIMULATION_ERROR', '房间模拟出现错误，请重新加入。'); }
-    }
-    performanceMetrics.record(performance.now()-tickStarted,delay);
-  }, 1000 / TICK_RATE);
+      }
+    },
+    onError(e,room){
+      console.error('[room '+room.code+']', e);
+      for(const socket of room.clients.values())error(socket,'SIMULATION_ERROR','房间模拟出现错误，请重新加入。');
+    },
+    measure:(duration,delay)=>performanceMetrics.record(duration,delay),
+  }).start();
   const heartbeatTimer = setInterval(() => {
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);

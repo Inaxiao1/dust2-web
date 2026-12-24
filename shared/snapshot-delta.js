@@ -165,3 +165,59 @@ export function applyDeltaSnapshot(packet, prevSnapshot) {
 
   return full;
 }
+
+/** Handles both ordered legacy snapshots and deltas against a named, acknowledged base. */
+export class SnapshotReceiver {
+  constructor(sendAck) {
+    this.sendAck = sendAck;
+    this.history = new Map();
+    this.reset();
+  }
+  reset() {
+    this.history.clear();
+    this.current = null;
+    this.sid = this.lastSent = 0;
+    this.lastAckAt = this.lastRequest = -Infinity;
+    this.recovering = false;
+  }
+  attach(packet, now = performance.now()) {
+    if (this.sid && !this.recovering) {
+      packet.ackSid = this.sid;
+      this.lastSent = this.sid;
+      this.lastAckAt = now;
+    }
+    return packet;
+  }
+  accept(packet, now = performance.now()) {
+    if (!packet || (packet.type !== 'snapshot' && packet.type !== 'snapshotDelta')) return null;
+    const numbered = Number.isSafeInteger(packet.sid);
+    if (numbered && packet.sid <= this.sid) return null;
+    let state = packet;
+    if (packet.type === 'snapshotDelta') {
+      const base = Number.isSafeInteger(packet.baseSid) ? this.history.get(packet.baseSid) : this.current;
+      if (!base || this.recovering) {
+        if (numbered && now - this.lastRequest >= 350) {
+          this.lastRequest = now;
+          this.recovering = true;
+          this.sendAck?.(0);
+        }
+        return null;
+      }
+      state = applyDeltaSnapshot(packet, base);
+    }
+    if (numbered) {
+      if (state !== packet) state.sid = packet.sid;
+      this.sid = packet.sid;
+      this.history.set(this.sid, state);
+      if (this.history.size > 30) this.history.delete(this.history.keys().next().value);
+      this.recovering = false;
+      if (this.sid > this.lastSent && (packet.type === 'snapshot' || now - this.lastAckAt > 150)) {
+        this.lastSent = this.sid;
+        this.lastAckAt = now;
+        this.sendAck?.(this.sid);
+      }
+    }
+    this.current = state;
+    return state;
+  }
+}

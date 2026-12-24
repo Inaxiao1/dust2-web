@@ -31,7 +31,7 @@ import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
 import { Crosshair } from '../crosshair.js';
 import * as T from 'three';
-import { applyDeltaSnapshot } from '../../shared/snapshot-delta.js';
+import { SnapshotReceiver } from '../../shared/snapshot-delta.js';
 import { arsenals, protocol, infectionRules, supplies } from '../../shared/infection.js';
 import { actors, arena, prepareAssets, mapSight } from './visuals.js';
 import { controls } from './input.js';
@@ -60,7 +60,9 @@ let sight,
   meData,
   waiting,
   playing = false;
-let renderedTick = null;
+let renderedTick = null,
+  snapshots,
+  lastEvent = 0;
 let seq = 0,
   life = '',
   timeout,
@@ -183,7 +185,7 @@ function send() {
     socket.bufferedAmount > 16384
   )
     return;
-  const packet = input.packet();
+  const packet = snapshots.attach(input.packet());
   packet.pitch = aimPitch(packet.pitch, recoil);
   if (me.weapon === 'awp' && !zoomed()) packet.alt = false;
   socket.send(
@@ -563,6 +565,7 @@ function stop(msg) {
   models?.reset();
   sound.reset();
   state = null;
+  snapshots?.reset();
   me = null;
   life = '';
   resume = null;
@@ -603,6 +606,10 @@ function connect() {
   const endpoint = new URL('ws', location.href);
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = (socket = new WebSocket(endpoint));
+  snapshots = new SnapshotReceiver((ackSid) => {
+    if (ws === socket && ws.readyState === 1 && ws.bufferedAmount < 16384)
+      ws.send(JSON.stringify({ type: 'snapAck', ackSid }));
+  });
   lastFrame = time();
   const join = () =>
     ws.send(
@@ -610,6 +617,8 @@ function connect() {
         type: 'join',
         mode: 'infection',
         version: protocol,
+        snapshotDelta: 1,
+        ackDelta: 1,
         room,
         existing: !!room,
         resumeToken: resume,
@@ -670,20 +679,19 @@ function connect() {
       return;
     }
     if (msg.type !== 'frame') return;
+    const next = snapshots.accept(msg.state);
+    if (!next) return;
     connected = true;
     retries = 0;
     lastFrame = time();
     const prev = state;
-    state = applyDeltaSnapshot(msg.state, prev);
+    state = next;
     if (lastFrame >= nextPing && ws.readyState === 1 && ws.bufferedAmount < 16384) {
       nextPing = lastFrame + 2;
-      ws.send(JSON.stringify({ type: 'ping', time: performance.now() }));
-    }
-    if (!state) {
-      ws.close();
-      return;
+      ws.send(JSON.stringify(snapshots.attach({ type: 'ping', time: performance.now() })));
     }
     if (!prev || prev.round !== state.round) {
+      lastEvent = 0;
       observation.reset();
       models.reset();
       sound.reset();
@@ -714,7 +722,11 @@ function connect() {
     hud(msg.wins);
     const listener = observedPlayer();
     sound.update(state, me, listener === me ? input.angles.yaw : listener.yaw, teamOf, waiting, listener);
-    for (const e of state.events) event(e, listener);
+    for (const e of state.events || []) {
+      if (e.seq <= lastEvent) continue;
+      lastEvent = e.seq;
+      event(e, listener);
+    }
     prediction.reconcile({ shotAck: meData?.seq });
   };
   ws.onclose = (e) => {
