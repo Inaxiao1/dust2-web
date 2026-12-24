@@ -1,3 +1,4 @@
+import { infectionTouchActions } from './presentation.js';
 import {
   UnlockedMouseLook,
   bindResumeInput,
@@ -58,7 +59,7 @@ export function controls({
     slot = 0,
     previous = 1,
     desired = null,
-    skill = '',
+    skill = null,
     hasKit = false;
   let touch, ui;
   const live = () =>
@@ -246,7 +247,6 @@ export function controls({
     $('scoreboard').hidden = true;
   };
   $('scoreboard').querySelector('.board-heading').append(dismiss);
-  const button = (key) => touch.element.querySelector('[data-action="' + key + '"]');
   async function lock() {
     unlock();
     if (touch.enabled) {
@@ -464,14 +464,14 @@ export function controls({
       slot,
       warm,
       winner,
-      action,
+      action?.label,
+      !!kit,
       !!near,
       kit?.grenades,
       touch.active,
       touch.enabled,
     ].join('|');
-    const lostSkillKey = skill && button('inspect').style.display === 'none';
-    if (lastState === signature && !lostSkillKey) return;
+    if (lastState === signature) return;
     lastState = signature;
     touch.update({
       weapon,
@@ -483,30 +483,8 @@ export function controls({
       equipment: alive && hasKit,
       spectator: !alive,
       canCycle,
+      actions: infectionTouchActions({ kit, weapon, alive, canCycle, warm, action, near }),
     });
-    if (!touch.enabled || !touch.active) return;
-    const inspectButton = button('inspect');
-    // A player may hide inspect in the shared editor. Keep their saved layout
-    // intact, but make this reserved action reachable while a skill is available.
-    if (skill && inspectButton.style.display === 'none') {
-      inspectButton.style.removeProperty('display');
-      inspectButton.dataset.skillFallback = 'true';
-    } else if (!skill && inspectButton.dataset.skillFallback) {
-      delete inspectButton.dataset.skillFallback;
-      touch._applyCustomLayout?.();
-    }
-    inspectButton.toggleAttribute('data-skill', !!skill);
-    inspectButton.textContent = skill ? (skill === '开启护盾' ? '护盾' : '变身') : '检视';
-    button('inspect').setAttribute('aria-label', skill || '检视武器');
-    button('inspect').hidden = !(skill || hasKit);
-    button('utility').textContent = '雷 ×' + (kit?.grenades || 0);
-    button('utility').disabled ||= !kit?.grenades || warm;
-    button('interact').hidden = !near;
-    button('altFire').hidden = observing ? !canCycle : !['knife', 'awp'].includes(weapon);
-    button('reload').hidden = weapon === 'knife';
-    for (const b of touch.element.querySelectorAll('[data-slot]')) b.hidden = !hasKit;
-    if (alive && !hasKit)
-      for (const b of touch.element.querySelectorAll('[data-action="fire"]')) b.textContent = '轻击';
   }
   return {
     angles,

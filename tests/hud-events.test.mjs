@@ -190,3 +190,49 @@ test('HUD.event processes shot, hit, and kill events cleanly without throwing Re
     globalThis.Image = prevImage;
   }
 });
+
+test('shared HUD frame retains latency meaning, loadout and team state across rooms', async () => {
+  const { HUD } = await import('../client/hud.js');
+  const prevDoc = globalThis.document;
+  const root = makeElement('div', 'hud');
+  const originalSet = root.setAttribute;
+  let writes = 0;
+  root.setAttribute = (key,value) => { if(key === 'data-team') writes++; originalSet(key,value); };
+  const elements = Object.fromEntries(['score-ct', 'score-t', 'mode-label', 'room-label', 'board-room', 'network-status']
+    .map(id => [id, makeElement('span',id)]));
+  const hud = Object.assign(Object.create(HUD.prototype), {
+    elements, feed: [], seenEvents: new Set(), revealed: new Map(),
+    loadout: { update(self) { this.weapon = self.weapon; } },
+    updateVitals(self, meta) { this.hint = meta.labels?.hint; },
+  });
+  globalThis.document = { getElementById: () => root };
+  try {
+    const snap = { time: 3100, room: '81123', scores: {CT: 6, T: 10} };
+    const me = { id: 3, weapon: 'knife', team: 'T' };
+    const frame = { modeLabel: '生化对抗', boardLabel: '金字塔 · 81123 号房', labels: {hint: '护盾生效'} };
+    assert.equal(hud.updateFrame(snap, me, {...frame, time: 100}), 0);
+    assert.equal(elements['network-status'].textContent, '连接中');
+    assert.equal(elements['score-ct'].textContent, '6');
+    assert.equal(elements['score-t'].textContent, '10');
+    assert.equal(elements['board-room'].textContent, frame.boardLabel);
+    assert.equal(hud.hint, frame.labels.hint);
+    assert.equal(hud.loadout.weapon, 'knife');
+    assert.equal(hud.updateFrame(snap, me, {...frame, time: 3100, ping: 51}), 3);
+    assert.equal(elements['network-status'].textContent, '51 ms');
+    assert.ok(elements['network-status'].style.color);
+    assert.equal(writes, 1, 'an unchanged team should not trigger a DOM update');
+    hud.revealed.set(4, {});
+    const tick = hud.updateFrame({...snap,room:'LOCAL'}, {...me,team:'CT'}, {
+      modeLabel:'经典爆破', time:3500, transport:'LOCAL', ping:0, fps:60
+    });
+    assert.equal(tick, 0);
+    assert.equal(hud.revealed.size, 0);
+    assert.equal(writes, 2);
+    assert.equal(hud.hint, undefined);
+    assert.equal(elements['board-room'].textContent, '本地人机 · 经典爆破');
+    assert.equal(elements['network-status'].textContent, '0 ms · 本地人机 · 60 FPS');
+    assert.equal(elements['network-status'].style.color, '');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

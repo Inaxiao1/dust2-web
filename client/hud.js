@@ -81,9 +81,8 @@ export class HUD {
     if (element && element.textContent !== content) element.textContent = content;
   }
 
-  update(snapshot, self, { ping = 0, fps = 0, transport = null, spectating = null, equippedSkins = null, interactKey='E',canTakeBot=false,touch=false, scoreboardKey = 'Tab', menuKey = 'Esc', nextSpectatorKey = '左键', previousSpectatorKey = '右键' } = {}) {
-    if (!snapshot || !self) return;
-    const time = now();
+  // Common frame for all modes. Round objectives and death presentation stay with the ruleset.
+  updateFrame(snapshot, self, {time = now(), modeLabel, boardLabel, labels, ping = null, fps = null, transport, equippedSkins = null} = {}) {
     if (this.snapshotTime !== snapshot.time || this.lastSnapshot?.room !== snapshot.room) {
       if (this.lastSnapshot && this.lastSnapshot.room !== snapshot.room) {
         this.revealed.clear();
@@ -97,27 +96,38 @@ export class HUD {
     this.lastSnapshot = snapshot;
     this.lastSelf = self;
     this.myId = self.id;
-    this.killCards.update(snapshot,self);
-    this.loadout.update(self, equippedSkins);
     const elapsed = Math.max(0, (time - this.receivedAt) / 1000);
-    this.deathScreen.update(snapshot, self, { elapsed, spectating, interactKey,canTakeBot,touch,scoreboardKey, menuKey, nextSpectatorKey, previousSpectatorKey });
-    const round = snapshot.round || {};
-    const bomb = snapshot.bomb || {};
-    const mode = snapshot.mode === 'defuse' ? 'defuse' : 'deathmatch';
     const weapon = EQUIPMENT[self.weapon] || getWeapon(self.weapon || 'pistol');
     const hud=document.getElementById('hud');
     if(hud && hud.getAttribute('data-team')!==self.team)hud.setAttribute('data-team',self.team);
 
     this.text('score-ct', number(snapshot.scores?.CT));
     this.text('score-t', number(snapshot.scores?.T));
-    this.text('mode-label', mode === 'defuse' ? '经典爆破' : '团队死斗');
-    this.text('room-label', snapshot.room === 'LOCAL' ? '本地人机' : (snapshot.room || '------'));
-    this.text('board-room', `${snapshot.room === 'LOCAL' ? '本地人机' : (snapshot.room || '')} · ${mode === 'defuse' ? '经典爆破' : '团队死斗'}`);
+    const roomLabel = snapshot.room === 'LOCAL' ? '本地人机' : snapshot.room;
+    this.text('mode-label', modeLabel);
+    this.text('room-label', roomLabel || '------');
+    this.text('board-room', boardLabel ?? ((roomLabel || '') + ' · ' + modeLabel));
     const linkTag = transport === 'LOCAL' ? ' · 本地人机' : transport === 'UDP' ? ' · UDP直连' : transport === 'WS' ? ' · WS' : '';
-    this.text('network-status', `${Math.round(clamp(ping, 0, 9999))} ms${linkTag} · ${Math.round(clamp(fps, 0, 999))} FPS`);
+    const latency = ping == null ? '连接中' : Math.round(clamp(ping, 0, 9999)) + ' ms' + linkTag;
+    const frames = fps == null ? '' : ' · ' + Math.round(clamp(fps, 0, 999)) + ' FPS';
+    this.text('network-status', latency + frames);
     const network = this.elements['network-status'];
     if (network) network.style.color = time - this.receivedAt > 2500 ? '#f09b83' : '';
-    this.updateVitals(self,{equippedSkins,elapsed,round,bomb,weapon,hud});
+    this.loadout.update(self, equippedSkins);
+    this.updateVitals(self,{equippedSkins,elapsed,round:snapshot.round||{},bomb:snapshot.bomb||{},weapon,hud,labels});
+    return elapsed;
+  }
+
+  update(snapshot, self, { ping = 0, fps = 0, transport = null, spectating = null, equippedSkins = null, interactKey='E',canTakeBot=false,touch=false, scoreboardKey = 'Tab', menuKey = 'Esc', nextSpectatorKey = '左键', previousSpectatorKey = '右键' } = {}) {
+    if (!snapshot || !self) return;
+    const time = now();
+    const mode = snapshot.mode === 'defuse' ? 'defuse' : 'deathmatch';
+    const elapsed = this.updateFrame(snapshot, self, { time, ping, fps, transport, equippedSkins,
+      modeLabel: mode === 'defuse' ? '经典爆破' : '团队死斗' });
+    this.killCards.update(snapshot,self);
+    this.deathScreen.update(snapshot, self, { elapsed, spectating, interactKey,canTakeBot,touch,scoreboardKey, menuKey, nextSpectatorKey, previousSpectatorKey });
+    const round = snapshot.round || {};
+    const bomb = snapshot.bomb || {};
 
     const closest = (MAP.labels || []).reduce((best, label) => {
       const gap = distanceXZ(self, label);
@@ -284,12 +294,13 @@ export class HUD {
     for(const team of ['CT','T']){const host=this.elements[`team-roster-${team.toLowerCase()}`];if(!host)continue;const players=(snapshot.players||[]).filter(p=>p.team===team);host.replaceChildren(...Array.from({length:Math.max(5,players.length)},(_,i)=>{const p=players[i],card=document.createElement('div');card.className=`roster-player${p?'':' empty'}${p&&!p.alive?' dead':''}${p?.id===self.id?' self':''}`;card.dataset.team=team;if(!p){card.append(uiIcon(team));card.title='空位';return card;}card.title=`${p.bot?'BOT ':''}${p.name} · ${p.alive?'存活':'阵亡'}`;const assetPreview=AGENT_ASSETS[p.agentId]?.preview,preview=typeof assetPreview==='string'?assetPreview:assetPreview?.file;if(preview){const image=document.createElement('img');image.src=imageAssetURL(preview);image.alt='';image.className='roster-portrait';card.append(image);}else card.append(uiIcon(team));if(!p.alive)card.append(uiIcon('death','阵亡','roster-death'));const label=document.createElement('span');label.textContent=p.name||'玩家';card.append(label);const health=document.createElement('i');health.style.width=`${p.alive?(p.team===self.team?clamp(p.health,0,100):100):0}%`;card.append(health);if(p.hasBomb&&p.team===self.team)card.append(uiIcon('c4','携带炸弹','roster-bomb'));return card;}));}
   }
 
-  radarFrame(snapshot,viewer,focus,time,bombCamera,rotate){
+  radarFrame(snapshot,viewer,focus,time,bombCamera,rotate,layer){
     if(!this.context||!viewer||!snapshot)return;
     const turning=focus.yaw!==this.lastRadarYaw;
     if(time-this.lastRadar<(turning?1000/60:1000/30)-.5)return;
     this.lastRadar=time;this.lastRadarYaw=focus.yaw;
-    renderMatchRadar({canvas:this.radar,ctx:this.context,map:MAP,image:this.radarReady?this.radarImage:null,
+    renderMatchRadar({canvas:this.radar,ctx:this.context,map:layer?.map||MAP,
+      image:layer?layer.image:(this.radarReady?this.radarImage:null),supplies:layer?.supplies,
       snapshot,viewer,focus,time,rotate,receivedAt:this.receivedAt,revealed:this.revealed,bombCamera});
   }
 

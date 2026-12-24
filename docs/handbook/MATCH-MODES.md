@@ -19,13 +19,13 @@
 
 ## 对局会话
 
-每个页面使用一个 \`client/match-session.js\` 的 MatchSession，由页面负责网络通道和界面操作。
+每个页面使用一个 `client/match-session.js` 的 MatchSession，由页面负责网络通道和界面操作。
 
 1. 玩家开始一次新的进房流程时调用 begin，保存返回的取消信号。异步加载、房间推荐和密码窗口都要在继续前检查这个信号。更换传输线路、重试握手和自动重连沿用当前会话。
 2. 向同一房间重连时通过 ticket 获取凭证。收到服务端欢迎包调用 welcome，收到可用快照后调用 synchronized。仅握手成功不会重置失败次数。每次重试检查原始保留时间，切后台不会延长重试窗口。
 3. 给页面绑定 bindMatchPage。切后台和进入浏览器历史缓存时保留进度。刷新时先保留席位再释放页面资源。主动退出调用 end、关闭连接并返回大厅。退出与取消都要阻止延迟回调重新连接。
 
-本地预览服务开启三个模式后，运行 \`PERF_PORT=39759 node scripts/qa-match-session.mjs\`。脚本会在本机浏览器测试页面模拟连接中断、刷新、重复失败、重连期间退出和加载期间取消。需要 Chromium 和 Playwright，可通过 CHROME_BIN、INFECTION_PLAYWRIGHT 指定。
+本地预览服务开启三个模式后，运行 `PERF_PORT=39759 node scripts/qa-match-session.mjs`。脚本会在本机浏览器测试页面模拟连接中断、刷新、重复失败、重连期间退出和加载期间取消。需要 Chromium 和 Playwright，可通过 CHROME_BIN、INFECTION_PLAYWRIGHT 指定。
 
 ## 服务端席位与空房
 
@@ -48,6 +48,13 @@
 客户端按连接创建或重置 SnapshotReceiver。用 accept 还原状态，返回空值时跳过整个更新，包括随帧的个人信息。用 attach 将确认号随输入或心跳发出。服务端每条连接使用独立的 SnapshotSender，换局清空历史时延续序号，防止上局迟到的确认选中新局状态。
 
 运行 `node --test tests/mode-runtime.mjs tests/infection-play.mjs tests/snapshot-delta.mjs tests/rtc-gateway.mjs`，再用浏览器验证创建和加入房间、开火、切枪、断线、换局及退出。新模式若有独立地图进程，仍需实现进程启动、房间协议及生命周期。
+
+## 对局界面与操作
+
+- 模式提供一份面向界面的快照和本机视角。时间统一用毫秒，弹药、背包只放在本机视角里。可参考 `client/infection/presentation.js`。公用的 `HUD.updateFrame` 负责房号、连线信息、比分、阵营、血量和装备。回合目标、交互提示和身份技能由具体模式提供。常规模式仍通过 `HUD.update` 调用这条路径。
+- 用 `HUD.radarFrame` 传入当前镜头的位置和角度。专用地图可以传入自己的底图和投影参数，以及可见的补给位置。观战时焦点跟随正在观看的玩家，玩家可见性规则仍由玩法和服务器决定。
+- `TouchControls.update` 的 `actions` 按输入动作名传递临时显示文字、辅助标签、样式和隐藏、禁用状态。模式只能额外禁用按键。临时必需的按键用 `required` 标记，隐藏的原键在技能结束后自动恢复。模式代码无需查找触摸按钮或修改保存布局。布局在恢复、转屏、修改设置或必需键变化时更新。
+- 运行 `node --test tests/match-presentation.mjs tests/hud-events.test.mjs tests/infection-play.mjs`。本地大厅启动后运行 `PERF_PORT=39759 node scripts/qa-match-touch.mjs` 检查三个模式的按键、布局重测次数与暂停恢复。用 `node scripts/qa-infection.mjs` 单独检查变身、预先隐藏检视键、旋转屏幕、淘汰和观战。
 
 ## 发布前检查
 

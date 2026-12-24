@@ -1,0 +1,71 @@
+// Convert one server update to the common HUD, observer and radar shapes.
+// Only the local player gets private kit information.
+export function infectionFrame({ state, me, kit, waiting, room, teamOf }) {
+  const slot = kit?.slots[kit.slot],
+    now = state.time;
+  const viewer = {
+    ...me,
+    waiting,
+    team: teamOf(me),
+    health: me.hp,
+    maxHealth: me.maxHp,
+    alive: !waiting && me.status === 'alive',
+    inventory: kit?.slots.map((s) => s.id) || [],
+    weapon: slot?.id || 'knife',
+    slot: kit ? kit.slot + 1 : 3,
+    ammo: slot?.ammo,
+    reserve: slot?.reserve,
+    utilityCounts: { hegrenade: kit?.grenades || 0 },
+    reloadRemaining: Math.max(0, (kit?.reload || 0) - now),
+  };
+  const scores = { CT: 0, T: 0 };
+  const players = state.players.map((p) => {
+    const team = teamOf(p);
+    if (p.status !== 'out') scores[team]++;
+    return {
+      ...p,
+      team,
+      alive: p.status === 'alive',
+      crouch: p.height < 1.6,
+      spawnProtectionRemaining: p.immune ? 1 : 0,
+      name: '#' + p.id,
+    };
+  });
+  return {
+    viewer,
+    snapshot: {
+      room,
+      players,
+      mode: 'infection',
+      time: now * 1000,
+      round: { phase: state.phase, number: state.round },
+      scores,
+    },
+  };
+}
+
+const shield = Object.freeze({ label: '护盾', ariaLabel: '开启护盾', kind: 'skill', required: true });
+const transform = Object.freeze({ label: '变身', ariaLabel: '变身守卫', kind: 'skill', required: true });
+
+export function infectionSkill(skill, phase, playable) {
+  if (!playable || phase === 'warmup') return null;
+  if (skill === 'shield') return shield;
+  if (skill === 'transform' && phase === 'finale') return transform;
+  return null;
+}
+
+export function infectionTouchActions({ kit, weapon, alive, canCycle, warm, action, near }) {
+  const slot = { hidden: !kit };
+  return {
+    inspect: action || { hidden: !kit },
+    utility: { ...slot, label: '雷 ×' + (kit?.grenades || 0), disabled: !kit?.grenades || warm },
+    interact: { hidden: !near },
+    altFire: { hidden: alive ? !['knife', 'awp'].includes(weapon) : !canCycle },
+    reload: { hidden: weapon === 'knife' },
+    primary: slot,
+    secondary: slot,
+    knife: slot,
+    bomb: { hidden: true },
+    fire: alive && !kit ? { label: '轻击' } : undefined,
+  };
+}

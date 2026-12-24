@@ -97,8 +97,13 @@ export function mountTouchLayout(panel, modal, touch) {
       const key = idOf(el);
       const b = saved.buttons[key];
       const base = bases.get(key);
-      if (!b || !base) continue;
-      if (b.hidden === true && !TOUCH_REQUIRED_IDS.has(key)) {
+      // A temporarily essential action uses the default position if its
+      // regular button was hidden. Never rewrite the user's layout.
+      const hidden = b?.hidden === true && !TOUCH_REQUIRED_IDS.has(key);
+      const fallback = hidden && !!touch.state?.actions?.[el.dataset.action]?.required;
+      el.toggleAttribute('data-layout-fallback', fallback);
+      if (!b || !base || fallback) continue;
+      if (hidden) {
         el.style.setProperty('display', 'none', 'important');
         continue;
       }

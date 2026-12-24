@@ -311,7 +311,30 @@ try {
   const leader = next.actors.get(t.id);
   assert.equal(leader.spec.skill, 'shield');
   await mb.bringToFront();
-  await mb.tap('#touch-controls [data-action=inspect][data-skill]');
+  const inspect = mb.locator('#touch-controls [data-action=inspect]');
+  const skillKey = mb.locator(
+    '#touch-controls [data-action=inspect][data-action-kind=skill][data-layout-fallback]'
+  );
+  await skillKey.waitFor({ state: 'visible' });
+  const savedLayout = await mb.evaluate(() => localStorage.getItem('dust2.touch-layout.v1'));
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+  ]) {
+    await mb.setViewportSize({ width, height });
+    await mb.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await skillKey.isVisible(), true);
+    assert.equal(await skillKey.getAttribute('aria-label'), '开启护盾');
+    assert.equal(
+      await skillKey.evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+      }),
+      true,
+      'skill center receives input'
+    );
+  }
+  await skillKey.tap();
   await wait(() => leader.state.shieldUntil > next.state.time, 'shield with hidden inspect');
   assert.equal(
     await mb.evaluate(() => JSON.parse(localStorage.getItem('dust2.touch-layout.v1')).buttons.inspect.hidden),
@@ -332,6 +355,12 @@ try {
   next.resolve(next.state.time, Array(50).fill(action('blade', killer, leader)));
   assert.equal(leader.state.status, 'out');
   await mb.waitForFunction(() => document.querySelector('#identity').textContent.startsWith('观战 #'));
+  await inspect.waitFor({ state: 'hidden' });
+  assert.equal(await inspect.getAttribute('data-layout-fallback'), null);
+  assert.equal(await inspect.getAttribute('data-action-kind'), null);
+  assert.equal(await inspect.getAttribute('aria-label'), '检视武器');
+  assert.equal(await mb.evaluate(() => localStorage.getItem('dust2.touch-layout.v1')), savedLayout);
+  console.log('hidden inspect reserved for shield through orientation changes, restored after elimination');
   const watching = await mb.locator('#identity').textContent();
   await mb.tap('.touch-fire');
   await mb.waitForFunction((before) => document.querySelector('#identity').textContent !== before, watching);

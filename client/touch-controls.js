@@ -1,3 +1,4 @@
+import {bindTouchActions} from './touch-actions.js';
 import {mountTouchLayout} from './touch-layout-editor.js';
 import {TouchInput,normalizeTouch,touchLookDelta,touchModeEnabled,touchActionKind} from '../shared/touch-input.js';
 import {deviceTypeToTouchMode,getStoredDeviceType,setStoredDeviceType,subscribeDeviceType} from './device-profile.js';
@@ -45,6 +46,7 @@ export class TouchControls {
    <div class="touch-portrait-note">右侧滑屏瞄准 · 左上可点射</div>`;
   document.body.append(this.element);
   this.buttons=[...this.element.querySelectorAll('[data-action]')];
+  this.renderActions=bindTouchActions(this.buttons);
   this.stick=this.element.querySelector('.touch-joystick');
   this.knob=this.stick.querySelector('i');
   this.input=new TouchInput({
@@ -118,7 +120,7 @@ export class TouchControls {
   if(enabled!==this.enabled){this.clear();this.enabled=enabled;this.controls.mouse=!enabled;this.onMode?.(enabled);}
   document.body.classList.toggle('touch-device',enabled);
   this.element.style.setProperty('--touch-size',this.settings.size);
-  this.element.hidden=!enabled||!this.active;
+  this.syncVisibility();
  }
  configure(values){
   const modeChanged=values?.mode!==undefined;
@@ -131,7 +133,22 @@ export class TouchControls {
   }
   this.refreshMode();
  }
- setActive(active){if(this.previewOnly){this.active=false;this.element.hidden=true;return;}active=!!active;if(this.active&&!active)this.clear();this.active=active;this.element.hidden=!this.enabled||!active;if(active&&this.enabled)this._applyCustomLayout?.();}
+ setActive(active){
+  active=!!active&&!this.previewOnly;
+  if(this.active&&!active)this.clear();
+  this.active=active;
+  this.syncVisibility();
+ }
+ syncVisibility(){
+  // The match loop calls setActive every frame. Re-reading storage and
+  // measuring the whole layout is only needed when controls become visible.
+  const hidden=!this.active||!this.enabled;
+  if(this.element.hidden===hidden)return;
+  this.element.hidden=hidden;
+  if(hidden)return;
+  if(this.state)this.renderButtons(this.state);
+  this._applyCustomLayout?.();
+ }
  clear(){this.input?.clear();this.drawStick();this.element?.querySelectorAll('.pressed').forEach(b=>b.classList.remove('pressed'));}
  drawStick(){if(!this.input)return;const {right,forward}=this.input.axes;const travel=Math.max(22,(this.stick?.offsetWidth||112)*0.3);this.knob.style.transform=`translate(${right*travel}px,${-forward*travel}px)`;}
  drawHeld(){this.buttons.forEach(b=>b.classList.toggle('pressed',this.controls.down(b.dataset.action)));}
@@ -139,20 +156,12 @@ export class TouchControls {
  update(state){
   this.state=state;if(this.previewOnly)return;
   document.body.classList.toggle('touch-spectator',state.spectator);document.body.classList.toggle('touch-utility',state.slot===4);if(!this.enabled||!this.active)return;
-  for(const b of this.buttons){const a=b.dataset.action;const combat=['fire','altFire','reload'].includes(a),movement=['jump','crouch','walk'].includes(a),equipment=['primary','secondary','knife','utility','bomb','drop','interact'].includes(a);
-   b.disabled=(combat&&!state.combat&&!(state.equipment&&state.burstWeapon&&a==='altFire')&&!(state.spectator&&state.canCycle!==false&&['fire','altFire'].includes(a)))||(movement&&!state.moving)||(equipment&&!state.equipment&&!(a==='interact'&&state.canTakeBot))||(a==='inspect'&&(!state.alive||state.spectator))||(a==='buy'&&!state.alive);
-   if(b.dataset.slot){const slot=Number(b.dataset.slot);b.disabled||=!state.slots.includes(slot);b.classList.toggle('selected',state.slot===slot);}
-  }
-  const fireLabel=state.spectator?'下一位':state.slot===4?'投掷':state.slot===5?'下包':'开火';
-  const leftFireLabel=state.slot===4?'投掷':state.slot===5?'下包':'开火';
-  const rightFire=this.element.querySelector('.touch-fire');
-  const leftFire=this.element.querySelector('.touch-fire-left');
-  if(rightFire)rightFire.textContent=fireLabel;
-  if(leftFire)leftFire.textContent=leftFireLabel;
-  this.element.querySelector('.touch-alt').textContent=state.spectator?'上一位':state.slot===3?'重刀':state.weapon==='revolver'?'扳锤':state.burstWeapon?'切模式':'开镜';
-  this.element.querySelector('.touch-alt').disabled||=state.slot===4;
-  this.element.querySelector('.touch-use').textContent=state.canTakeBot?'控制人机':state.hasBomb?'下包':state.planted?'拆包':'拾取';
-  this.element.querySelector('.touch-throw').hidden=state.slot!==4||!state.alive;
+  if(this.renderButtons(state))this._refreshLayout?.();
+ }
+ renderButtons(state){
+  const tray=this.element.querySelector('.touch-throw'),hidden=state.slot!==4||!state.alive;
+  if(tray.hidden!==hidden)tray.hidden=hidden;
+  return this.renderActions(state);
  }
  get axes(){return this.input.axes;}
 }

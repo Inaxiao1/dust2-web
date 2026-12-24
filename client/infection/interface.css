@@ -197,7 +197,7 @@ body.infection [hidden] {
 .infection.touch-device #touch-controls .touch-portrait-note {
   display: none;
 }
-.infection.touch-device #touch-controls [data-skill-fallback] {
+.infection.touch-device #touch-controls [data-layout-fallback] {
   border-color: var(--ig-gold);
   color: var(--ig-gold-soft);
 }
@@ -239,7 +239,7 @@ body.infection [hidden] {
 .infection #scoreboard .score-table-wrap {
   overscroll-behavior: contain;
 }
-.infection #touch-controls [data-action='inspect'][data-skill] {
+.infection #touch-controls [data-action='inspect'][data-action-kind='skill'] {
   background: #e0b359 !important;
   color: #171a21 !important;
   border-color: #ffdb89 !important;
