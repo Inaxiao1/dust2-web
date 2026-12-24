@@ -1,7 +1,5 @@
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { getStaticRuntime } from '../../shared/static-runtime.js';
-import { loadedSkin, requestSkin } from '../skin-assets.js';
-import { STARTER_SKINS } from '../../shared/progression.js';
 import { PlayerModel } from '../models.js';
 import { readRoomModel } from '../role-models.js';
 import { disposeModelSource } from '../resource-lifecycle.js';
@@ -131,14 +129,11 @@ export function squadMember(source, guard, shape, blade, geometry) {
       }
       lastX = p.x;
       lastZ = p.z;
-      const skinId = STARTER_SKINS[id];
       const near = !guard && !throwing && detailed && !geometry.disabled;
-      if (near) requestSkin(skinId);
       actor.updatePose(
         {
           alive: true,
           weapon: id,
-          skinId,
           inventory: [id],
           pitch: p.pitch,
           yaw: p.yaw,
@@ -151,7 +146,7 @@ export function squadMember(source, guard, shape, blade, geometry) {
           reloadRemaining: p.reloadUntil ? Math.max(0, p.reloadUntil - serverTime) : 0,
         },
         dt,
-        { showWeapon: near && !!loadedSkin(skinId) }
+        { showWeapon: near }
       );
       if (guard) return;
       if (actor.gun.visible && !geometry.apply(actor.weaponSpec.visual)) actor.gun.visible = false;

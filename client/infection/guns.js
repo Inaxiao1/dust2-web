@@ -3,9 +3,9 @@ import * as T from 'three';
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { readRoomModel } from '../role-models.js';
 import { ViewWeapon, loadWeaponAnimations } from '../viewmodel.js';
-import { loadSkin, loadedSkin, retainSkin, releaseSkin } from '../skin-assets.js';
-import { loadGlove, applyGloveToArms } from '../glove-assets.js';
-import { loadAgentArms, loadedAgentArms, retainAgentArms, releaseAgentArms } from '../agent-arms.js';
+import { loadWeaponSkin, weaponSkinId, loadedSkin } from '../skin-assets.js';
+import { loadGlove } from '../glove-assets.js';
+import { loadAgentArms } from '../agent-arms.js';
 import { STARTER_SKINS, STARTER_AGENTS, STARTER_GLOVE_ID } from '../../shared/progression.js';
 import { getSkin } from '../../shared/skins.js';
 import { UTILITY_ASSETS } from '../../shared/utility-assets.js';
@@ -68,16 +68,15 @@ export class InfectionWeapons extends ViewWeapon {
     const dual = id === 'dual',
       gun = dual ? 'knife' : id;
     const utility = gun === 'hegrenade';
-    let skinId = utility ? gun : dual ? STARTER_SKINS.knife : this.equipment.skins[gun];
+    const requested = weaponSkinId(gun, dual ? STARTER_SKINS.knife : this.equipment.skins[gun]);
     const { signal } = this.controller;
-    const opts = { priority: !utility, timeoutMs: 9000, signal };
-    const model = loadSkin(skinId, opts).catch((e) => {
-      if (signal.aborted || utility || skinId === STARTER_SKINS[gun]) throw e;
-      skinId = STARTER_SKINS[gun];
-      return loadSkin(skinId, opts);
-    });
-    const [source, appearance] = await Promise.all([model, this.appearance]);
+    const [model, appearance] = await Promise.all([
+      loadWeaponSkin(requested, { priority: !utility, timeoutMs: 9000, signal, fallbackToDefault: !utility && !dual }),
+      this.appearance,
+    ]);
     if (signal.aborted) return;
+    if (!model) throw Error('武器外观暂不可用');
+    const { id: skinId, source } = model;
     const skin = getSkin(skinId) || UTILITY_ASSETS[skinId];
     const family = dual ? 'knife' : skin.animationFamily || gun;
     let animations = source.animations;
@@ -86,7 +85,9 @@ export class InfectionWeapons extends ViewWeapon {
         this.commonMotion ??= loadWeaponAnimations(signal)
           .then(clip => clip.animations)
           .catch(error => { this.commonMotion = null; throw error; });
-        this.motion.set(id, await this.commonMotion);
+        const clips = await this.commonMotion;
+        if (signal.aborted) return;
+        this.motion.set(id, clips);
       } else if (!this.motion.has(id)) {
         const bytes = await readRoomModel('gear/' + id + '-motion?v=2', signal, utility);
         if (signal.aborted) return;
@@ -114,23 +115,8 @@ export class InfectionWeapons extends ViewWeapon {
   build(id, skinId, agentId, gloveId) {
     if (skinId !== 'dual') return super.build(id, skinId, agentId, gloveId);
     const stock = this.ready.get('dual').skinId;
-    const item = this.buildItem({
-      id,
-      skinId,
-      agentId,
-      gloveId,
-      armSource: loadedAgentArms(agentId),
-      source: loadedSkin(stock),
-      family: 'knife',
-      animations: this.motion.get('dual'),
-      applyGlove: applyGloveToArms,
-    });
-    retainSkin(stock);
-    retainAgentArms(agentId);
-    item.release = () => {
-      releaseSkin(stock);
-      releaseAgentArms(agentId);
-    };
+    const item = super.build(id, stock, agentId, gloveId, { family: 'knife', animations: this.motion.get('dual') });
+    item.skinId = skinId;
     item.weapon.visible = false;
     const root = item.root;
     root.updateMatrixWorld(true);

@@ -110,35 +110,50 @@ function retainAndUploadRoomSkin(skinId,source,renderer){
   });
   for(const texture of textures)renderer.initTexture(texture);
 }
-// Keep the visible sources alive until the first rendered snapshot has created
-// its own actor/viewmodel references. Room changes and failures also release them.
-export async function warmRoomSkin(id,signal,renderer,{fallbackToDefault=false,timeoutMs=0}={}){
+// One selection policy for local hands and remote actors, including utility
+// models which never inherit a cosmetic from the previous slot.
+export function weaponSkinId(weapon, requested) {
+  if (Object.prototype.hasOwnProperty.call(UTILITY_ASSETS,weapon)) return weapon;
+  return getSkin(requested)?.weapon===weapon ? requested : STARTER_SKINS[weapon]||DEFAULT_SKINS[weapon];
+}
+
+export function requestVisibleSkin(weapon,id,priority=false) {
+  requestSkin(id,{priority});
+  if(loadedSkin(id)||Object.prototype.hasOwnProperty.call(UTILITY_ASSETS,weapon))return id;
+  const fallback=resolveFallbackSkin(id,weapon);
+  if(fallback&&!loadedSkin(fallback))requestSkin(fallback,{priority:true});
+  return fallback;
+}
+
+// Both pre-match warmup and in-round purchases prefer decoded or bundled
+// substitutes. Only a room warmup pins a model beyond the caller's lifetime.
+export async function loadWeaponSkin(id,{signal,timeoutMs=0,priority=false,fallbackToDefault=false}={}){
   const normalized=getSkin(id)?.id??id;
-  const skipPrimary=fallbackToDefault&&isSkinBackedOff(normalized)&&!models.has(normalized);
-  if(!skipPrimary){
+  signal?.throwIfAborted();
+  const candidates=fallbackToDefault?[normalized,...fallbackSkinCandidates(normalized)]:[normalized];
+  for(const candidate of candidates){
+    if(fallbackToDefault&&isSkinBackedOff(candidate)&&!models.has(candidate))continue;
     try{
-      const source=await loadSkin(normalized,{signal,timeoutMs});
+      const source=await loadSkin(candidate,{signal,timeoutMs,priority});
       signal?.throwIfAborted();
-      retainAndUploadRoomSkin(normalized,source,renderer);
-      return {id:normalized,requestedId:normalized,fallback:false};
+      if(candidate!==normalized)skinFallbacks.set(normalized,candidate);
+      return {id:candidate,source};
     }catch(error){
       if(signal?.aborted||!fallbackToDefault)throw error;
-      markSkinFailed(normalized);
+      markSkinFailed(candidate);
     }
   }
-  for(const fbId of fallbackSkinCandidates(normalized)){
-    try{
-      const fbSource=await loadSkin(fbId,{signal,timeoutMs});
-      signal?.throwIfAborted();
-      retainAndUploadRoomSkin(fbId,fbSource,renderer);
-      skinFallbacks.set(normalized,fbId);
-      return {id:fbId,requestedId:normalized,fallback:true};
-    }catch(fbError){
-      if(signal?.aborted)throw fbError;
-      markSkinFailed(fbId);
-    }
-  }
-  return {id:null,requestedId:normalized,fallback:true,skipped:true};
+  return null;
+}
+
+// Keep visible sources alive until the first rendered snapshot owns them.
+export async function warmRoomSkin(id,signal,renderer,{fallbackToDefault=false,timeoutMs=0}={}){
+  const requestedId=getSkin(id)?.id??id;
+  const loaded=await loadWeaponSkin(requestedId,{signal,timeoutMs,fallbackToDefault});
+  signal?.throwIfAborted();
+  if(!loaded)return {id:null,requestedId,fallback:true,skipped:true};
+  retainAndUploadRoomSkin(loaded.id,loaded.source,renderer);
+  return {id:loaded.id,requestedId,fallback:loaded.id!==requestedId};
 }
 export function releaseRoomHands(){
   for(const id of roomHands)releaseSkin(id);

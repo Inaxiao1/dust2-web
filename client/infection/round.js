@@ -369,16 +369,11 @@ export function createInfectionRound({
     if (e.kind === 'shot' || e.kind === 'swing' || e.kind === 'heavy') {
       const a = state.players.find((p) => p.id === e.id);
       if (a && me) {
-        const { distance, pan } = sound.position(
-          a,
-          listener,
-          listener === me ? input.angles.yaw : listener.yaw
+        audio.shotAt(
+          e.kind === 'shot' ? e.weapon || a.weapon || 'ak47' : 'knife',
+          a, listener, listener === me ? input.angles.yaw : listener.yaw,
+          { range: 45, remote: e.id !== listener.id, heavy: e.kind === 'heavy', team: teamOf(a), shooterId: e.id }
         );
-        if (distance < 45)
-          audio.shot(e.kind === 'shot' ? e.weapon || a.weapon || 'ak47' : 'knife', distance, pan, {
-            remote: e.id !== listener.id,
-            heavy: e.kind === 'heavy',
-          });
       }
     }
     if (e.kind === 'reload' && e.id === id)

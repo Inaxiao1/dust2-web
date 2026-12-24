@@ -1592,7 +1592,7 @@ function handleEvent(e){
       if(self?.alive&&self.weapon===e.weapon)applyShotKick(getWeapon(e.weapon));
     }
     if(e.weapon==='knife'&&e.shooterId===myId&&e.hitWorld)audio.knife('wall');
-    if(e.shooterId!==myId&&self&&e.origin){const listener=spectating?camera.position:self,listenerYaw=spectating?camera.rotation.y:lookYaw;const {distance,pan}=soundPosition(e.origin,listener,listenerYaw,true);audio.shot(e.weapon,distance,pan,{remote:true,burstIndex:e.burstIndex,shooterId:e.shooterId,heavy:e.heavy,team:snapshot.players.find(p=>p.id===e.shooterId)?.team});}
+    if(e.shooterId!==myId&&self&&e.origin){const listener=spectating?camera.position:self,listenerYaw=spectating?camera.rotation.y:lookYaw;audio.shotAt(e.weapon,e.origin,listener,listenerYaw,{horizontalOnly:true,remote:true,burstIndex:e.burstIndex,shooterId:e.shooterId,heavy:e.heavy,team:snapshot.players.find(p=>p.id===e.shooterId)?.team});}
   }
   if(e.type==='footstep'&&self&&e.origin){
     if(!spectating&&e.playerId===myId)return;

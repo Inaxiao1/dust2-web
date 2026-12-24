@@ -7,9 +7,7 @@ import { loadPlayerAssets, choosePlayerAnimation, loadedPlayerAsset } from './pl
 import { loadViewModels } from './viewmodel.js';
 import { UTILITY_IDS } from '../shared/equipment.js';
 import { getWeapon, WEAPONS } from '../shared/weapons.js';
-import { DEFAULT_SKINS, getSkin } from '../shared/skins.js';
-import { STARTER_SKINS } from '../shared/progression.js';
-import { registerDefaultSkin, loadedSkin, requestSkin, resolveFallbackSkin, retainSkin, releaseSkin } from './skin-assets.js';
+import { registerDefaultSkin, loadedSkin, weaponSkinId, requestVisibleSkin, retainSkin, releaseSkin } from './skin-assets.js';
 import { disposeInstanceAnimation, disposeInstanceSkeletons } from './resource-lifecycle.js';
 import { prepareWeaponBounds } from './weapon-bounds.js';
 import { floorHeight } from '../shared/physics.js';
@@ -66,12 +64,9 @@ export class PlayerModel{
   }
   setWeapon(id,skinId,inventory){
     id=WEAPONS[id]||UTILITY_IDS.includes(id)||id==='c4'?id:'knife';
-    if(UTILITY_IDS.includes(id)||id==='c4')skinId=id;else if(getSkin(skinId)?.weapon!==id)skinId=STARTER_SKINS[id]||DEFAULT_SKINS[id];
+    skinId=weaponSkinId(id,skinId);
     if(this.weaponSpec&&id===this.weaponId&&skinId===this.skinId)return;
-    requestSkin(skinId);
-    const fallbackSkin=resolveFallbackSkin(skinId,id);
-    if(!loadedSkin(skinId)&&!UTILITY_IDS.includes(id)&&id!=='c4'&&fallbackSkin&&!loadedSkin(fallbackSkin))requestSkin(fallbackSkin,{priority:true});
-    const visibleSkin=loadedSkin(skinId)?skinId:UTILITY_IDS.includes(id)||id==='c4'?id:fallbackSkin,cacheKey=id+':'+visibleSkin;
+    const visibleSkin=requestVisibleSkin(id,skinId),cacheKey=id+':'+visibleSkin;
     if(!loadedSkin(visibleSkin)){this.gun.visible=false;return;}
     if(id===this.weaponId&&this.skinId===visibleSkin)return;this.weaponId=id;this.skinId=visibleSkin;this.gun.clear();
     if(!this.weaponCache.has(cacheKey)){

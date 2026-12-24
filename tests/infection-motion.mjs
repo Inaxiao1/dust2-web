@@ -157,3 +157,46 @@ test('leaving during weapon motion cancels the fetch and discards a late decoder
     fetcher.mock.restore();
   }
 });
+
+test('infection purchases and room warmup share cosmetic fallback, slot checks and abort handling', async () => {
+  const { markSkinFailed, warmRoomSkin, releaseRoomHands, weaponSkinId, requestVisibleSkin } =
+    await import('../client/skin-assets.js');
+  const { STARTER_SKINS } = await import('../shared/progression.js');
+  const requested = 'ak47-wild-lotus';
+  assert.equal(weaponSkinId('ak47', requested), requested);
+  assert.equal(weaponSkinId('hegrenade', requested), 'hegrenade');
+  assert.equal(weaponSkinId('c4', requested), 'c4');
+  assert.equal(weaponSkinId('awp', requested), STARTER_SKINS.awp);
+  registerDefaultSkin('ak47', { scene: new T.Group(), animations: [] });
+  markSkinFailed(requested);
+  const rig = new InfectionWeapons(new T.PerspectiveCamera());
+  try {
+    rig.appearance = Promise.resolve({agentId: 'ct-sas'});
+    rig.equipment = {skins: {ak47: requested}};
+    rig.motion.set('ak47', [{name: 'ak47/idle'}]);
+    await rig.loadItem('ak47');
+    const warm = await warmRoomSkin(requested, undefined, null, {fallbackToDefault: true});
+    assert.equal(warm.fallback, true);
+    assert.equal(warm.id, DEFAULT_SKINS.ak47);
+    assert.equal(rig.ready.get('ak47').skinId, warm.id);
+    assert.equal(requestVisibleSkin('ak47', requested), warm.id);
+    await assert.rejects(warmRoomSkin(requested, AbortSignal.abort(), null, {fallbackToDefault:true}), {name:'AbortError'});
+  } finally {
+    rig.dispose();
+    releaseRoomHands();
+  }
+});
+
+test('spatial gun audio preserves team horizontal distance, infection range and melee flags', async () => {
+  const { GameAudio } = await import('../client/audio.js');
+  const calls = [];
+  const audio = {shotAt:GameAudio.prototype.shotAt, shot(...args){ calls.push(args); }};
+  const source = {x:3,y:4,z:0}, listener = {x:0,y:0,z:0};
+  audio.shotAt('ak47', source, listener, 0, {horizontalOnly:true,remote:true,shooterId:5});
+  audio.shotAt('knife', source, listener, 0, {range:45,remote:true,heavy:true});
+  audio.shotAt('knife', source, listener, 0, {range:5});
+  assert.deepEqual(calls, [
+    ['ak47',3,1,{remote:true,shooterId:5}],
+    ['knife',5,1,{remote:true,heavy:true}],
+  ]);
+});

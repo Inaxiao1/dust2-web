@@ -398,6 +398,11 @@ export class GameAudio {
     return voice;
   }
 
+  shotAt(weapon, source, listener, yaw, { horizontalOnly = false, range = Infinity, ...options } = {}) {
+    const { distance, pan } = soundPosition(source, listener, yaw, horizontalOnly);
+    if (distance < range) this.shot(weapon, distance, pan, options);
+  }
+
   shot(id = 'ak47', distance = 0, pan = 0, options = {}) {
     if (!this.ready) return;
     const weapon = this.weaponId(id, options), remote = options.remote ?? distance > 0;
