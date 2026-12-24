@@ -78,6 +78,11 @@
   gap: 16px;
   align-items: stretch;
 }
+.prog-hero [data-prog-infection] {
+  grid-column: 1 / -1;
+  color: #a9b9be;
+  line-height: 1.5;
+}
 .prog-profile {
   display: flex;
   align-items: center;

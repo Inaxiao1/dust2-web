@@ -109,6 +109,8 @@ test('Toy Cloud v2 codec stays strictly within 128 keys x 1024 UTF-8 bytes even 
     headshots: 43210,
     matches: 1200,
     rounds: 21000,
+    infection: { downs: 10000000, headshots: 10000000, infections: 10000000,
+      eliminations: 10000000, rounds: 10000000, wins: 10000000 },
     wins: 720,
     weaponKills: Object.fromEntries(Object.keys(WEAPONS).map((w, i) => [w, 100 + i * 37])),
     grantedSkins: SKINS.map((s) => s.id),
@@ -191,6 +193,7 @@ test('Toy Cloud v2 codec stays strictly within 128 keys x 1024 UTF-8 bytes even 
   // Full lossless round-trip verification!
   const decoded = decodeToyCloudSnapshot(encoded, 'toy_extreme_player_0001');
   assert.equal(decoded.progress.kills, 98765);
+  assert.equal(decoded.progress.infection.eliminations, 10000000);
   assert.equal(decoded.progress.headshots, 43210);
   assert.equal(decoded.progress.bonusXp, 250000);
   assert.equal(decoded.progress.grantedSkins.length, SKINS.length);

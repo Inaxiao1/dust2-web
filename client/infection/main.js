@@ -425,22 +425,14 @@ function event(e, listener) {
   }
   if (e.kind === 'reload' && e.id === id)
     audio.weaponReload(e.weapon || me.weapon, { empty: meData?.kit?.empty });
-  if (e.kind === 'result') toyProgress.recordRoundComplete();
-  if (['down', 'eliminate', 'infect'].includes(e.kind) && e.by === id) {
-    toyProgress.recordKill({
-      weapon: e.kind === 'infect' || e.kind === 'eliminate' ? 'knife' : e.weapon || me?.weapon || 'ak47',
-      headshot: Boolean(e.head),
-    });
+  if (e.kind === 'result') {
+    const team = config.catalog[me.role].team;
+    const won = state.winner === team || (state.winner === 'survivors' && team === 'human');
+    toyProgress.recordInfectionEvent(e, { id, waiting, won });
+    tone(won ? 830 : 145, 0.82, 0.15);
+  } else if (e.by === id) {
+    toyProgress.recordInfectionEvent(e, { id, waiting });
   }
-  if (e.kind === 'result')
-    tone(
-      state.winner === config.catalog[me.role].team ||
-        (state.winner === 'survivors' && config.catalog[me.role].team === 'human')
-        ? 830
-        : 145,
-      0.82,
-      0.15
-    );
   if (['origin', 'infect', 'transform', 'evolve', 'shield'].includes(e.kind) && e.id === id) {
     const flash = $('pulse');
     flash.style.setProperty(

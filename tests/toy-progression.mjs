@@ -606,3 +606,46 @@ test('monotonic loadout/settings timestamps survive clock-skewed flushCloud pre-
   await fresh;
   assert.equal(calls, 2);
 });
+
+test('infection events stay out of standard stats and mastery across Toy saves', async () => {
+  const {device} = videoFixture();
+  const store = await device();
+  const seat = { id: '1', waiting: false };
+  const down = { kind: 'down', by: '1', weapon: 'ak47', head: true };
+  const result = { kind: 'result' };
+  const before = store.progress;
+  store.recordInfectionEvent(down, { ...seat, waiting: true });
+  store.recordInfectionEvent(result, { ...seat, waiting: true, won: true });
+  store.recordInfectionEvent({ ...down, by: '2' }, seat);
+  store.recordInfectionEvent({ kind: 'hit', by: '1' }, seat);
+  assert.deepEqual(store.progress, before);
+  store.recordInfectionEvent(down, seat);
+  store.recordInfectionEvent({kind:'infect', by:'1'}, seat);
+  store.recordInfectionEvent({kind:'eliminate', by:'1'}, seat);
+  store.recordInfectionEvent(result, { ...seat, won: true });
+  store.recordInfectionEvent(result, { ...seat, won: false });
+  const expected = { downs:1, headshots:1, infections:1, eliminations:1, rounds:2, wins:1 };
+  assert.deepEqual(store.progress.infection, expected);
+  assert.equal(store.career.xp, 130);
+  assert.ok(store.progress.economy.points > before.economy.points);
+  await store.flushCloud({force:true});
+  const other = await device();
+  assert.deepEqual(other.progress.infection, expected);
+  for (const key of ['kills','headshots','weaponKills','rounds','matches','wins'])
+    assert.deepEqual(other.progress[key], before[key]);
+  other.recordKill({weapon:'ak47'});
+  other.recordRoundComplete();
+  assert.equal(other.progress.weaponKills.ak47, 1);
+  assert.equal(other.progress.rounds, 1);
+  assert.deepEqual(other.progress.infection, expected);
+});
+
+test('infection stats merge independently and legacy records never backfill from normal kills', () => {
+  const legacy = {kills: 20, weaponKills:{knife:4}, rounds: 5};
+  const a = mergeProgress(legacy, {infection:{downs:2, headshots:8, rounds:1, wins:7}});
+  const b = mergeProgress(a, {infection:{infections:7, rounds:4, wins:0}});
+  assert.deepEqual(b.infection, {downs:2, headshots:2, eliminations:0, infections:7, rounds:4, wins:1});
+  assert.deepEqual(mergeProgress(b,b).infection, b.infection);
+  assert.equal(b.kills, 20);
+  assert.deepEqual(b.weaponKills, legacy.weaponKills);
+});

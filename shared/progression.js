@@ -372,6 +372,7 @@ export function createEmptyProgress(uid = '') {
     headshots: 0,
     matches: 0,
     rounds: 0,
+    infection: { downs: 0, headshots: 0, infections: 0, eliminations: 0, rounds: 0, wins: 0 },
     wins: 0,
     weaponKills: {},
     grantedSkins: [],
@@ -457,6 +458,9 @@ export function normalizeProgress(raw, fallbackUid = '') {
   base.headshots = Math.min(base.kills, clampInt(raw.headshots));
   base.matches = clampInt(raw.matches);
   base.rounds = clampInt(raw.rounds);
+  for (const key of Object.keys(base.infection)) base.infection[key] = clampInt(raw.infection?.[key]);
+  base.infection.headshots = Math.min(base.infection.headshots, base.infection.downs);
+  base.infection.wins = Math.min(base.infection.wins, base.infection.rounds);
   base.wins = Math.min(base.matches, clampInt(raw.wins));
   if (raw.weaponKills && typeof raw.weaponKills === 'object' && !Array.isArray(raw.weaponKills)) {
     for (const [weapon, count] of Object.entries(raw.weaponKills)) {
@@ -581,6 +585,8 @@ export function mergeProgress(localRaw, remoteRaw, uid = '') {
     headshots: Math.max(a.headshots, b.headshots),
     matches: Math.max(a.matches, b.matches),
     rounds: Math.max(a.rounds, b.rounds),
+    infection: Object.fromEntries(Object.keys(a.infection).map(key =>
+      [key, Math.max(a.infection[key], b.infection[key])])),
     wins: Math.max(a.wins, b.wins),
     weaponKills,
     grantedSkins,
@@ -795,7 +801,9 @@ const RANK_TITLES = [
 
 export function computeCareerLevel(progressRaw) {
   const p = normalizeProgress(progressRaw);
-  const xp = p.kills * 25 + p.headshots * 15 + p.rounds * 20 + p.matches * 120 + p.wins * 80 + p.bonusXp;
+  const bio = p.infection;
+  const infectionXp = (bio.downs + bio.infections + bio.eliminations) * 25 + bio.headshots * 15 + bio.rounds * 20;
+  const xp = infectionXp + p.kills * 25 + p.headshots * 15 + p.rounds * 20 + p.matches * 120 + p.wins * 80 + p.bonusXp;
   let level = 1;
   let floorXp = 0;
   let stepXp = 600;

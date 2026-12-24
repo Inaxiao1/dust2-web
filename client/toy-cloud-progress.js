@@ -97,6 +97,17 @@ export function readLocalEquipment(uid=getStoredOperatorUid(), storage=preferenc
   };
 }
 
+function awardCombatPoints(p, headshot) {
+  const pts = ECONOMY_RATES.killPoints + (headshot ? ECONOMY_RATES.headshotBonusPoints : 0);
+  p.economy.points += pts;
+  p.economy.totalPointsEarned += pts;
+}
+
+function awardRoundPoints(p) {
+  p.economy.points += ECONOMY_RATES.roundPoints;
+  p.economy.totalPointsEarned += ECONOMY_RATES.roundPoints;
+}
+
 export class ToyProgressStore extends EventTarget {
   constructor({
     identity = null,
@@ -667,7 +678,6 @@ export class ToyProgressStore extends EventTarget {
 
   /** Record a credited combat kill in memory + local cache (NEVER calls cloud API directly!). */
   recordKill({ weapon = null, headshot = false } = {}) {
-    const pts = ECONOMY_RATES.killPoints + (headshot ? ECONOMY_RATES.headshotBonusPoints : 0);
     return this._applyProgressMutation((p) => {
       p.kills++;
       if (headshot) p.headshots++;
@@ -676,17 +686,36 @@ export class ToyProgressStore extends EventTarget {
       } else if (weapon) {
         p.weaponKills[weapon] = 1;
       }
-      p.economy.points += pts;
-      p.economy.totalPointsEarned += pts;
+      awardCombatPoints(p, headshot);
     }, { flush: false });
+  }
+
+  // Consume the same deduplicated events as the infection HUD. A waiting seat belongs to a bot.
+  recordInfectionEvent(event, { id, waiting, won }) {
+    if (waiting || !id) return;
+    if (event.kind === 'result') {
+      return this._applyProgressMutation(p => {
+        p.infection.rounds++;
+        if (won) p.infection.wins++;
+        awardRoundPoints(p);
+      }, { flush: true });
+    }
+    if (event.by !== id || !['down', 'infect', 'eliminate'].includes(event.kind)) return;
+    const headshot = event.kind === 'down' && event.head;
+    return this._applyProgressMutation(p => {
+      if (event.kind === 'down') p.infection.downs++;
+      else if (event.kind === 'infect') p.infection.infections++;
+      else p.infection.eliminations++;
+      if (headshot) p.infection.headshots++;
+      awardCombatPoints(p, headshot);
+    });
   }
 
   /** Record completed round and opportunistically batch-sync to Toy Cloud Storage. */
   recordRoundComplete() {
     return this._applyProgressMutation((p) => {
       p.rounds++;
-      p.economy.points += ECONOMY_RATES.roundPoints;
-      p.economy.totalPointsEarned += ECONOMY_RATES.roundPoints;
+      awardRoundPoints(p);
     }, { flush: true, forceFlush: false });
   }
 

@@ -107,6 +107,7 @@ export class ProgressionMenu {
             </div>
 
             <div class="prog-stats-grid" data-prog-stats></div>
+            <small data-prog-infection hidden></small>
           </section>
 
           <section class="prog-section">
@@ -313,6 +314,12 @@ export class ProgressionMenu {
       ['完成局数', p.matches],
       ['总胜场', p.wins],
     ].map(([label, val]) => `<div class="prog-stat-box"><strong>${val}</strong><span>${label}</span></div>`).join('');
+
+    const bio = p.infection;
+    const line = this.element.querySelector('[data-prog-infection]');
+    line.hidden = !bio || !(bio.rounds || bio.downs || bio.eliminations || bio.infections);
+    line.textContent = line.hidden ? '' :
+      `生化对抗 · ${bio.rounds} 回合 · ${bio.wins} 胜 · ${bio.downs} 击倒 · ${bio.headshots} 爆头 · ${bio.infections} 感染 · ${bio.eliminations} 永久淘汰`;
 
     this.element.querySelector('[data-prog-unlock-summary]').textContent =
       `已解锁 ${summary.skinsUnlocked} / ${summary.skinsTotal} 皮肤与匕首 · ${summary.glovesUnlocked} / ${summary.glovesTotal} 手套 · ${summary.agentsUnlocked} / ${summary.agentsTotal} 探员`;
