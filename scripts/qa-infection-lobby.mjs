@@ -185,6 +185,14 @@ try {
   await other.goto(url + 'play/de_pyramid/?matchMode=infection&room=NOPE45&join=1');
   await other.waitForSelector('#loading-error:not([hidden])');
   assert.match(await other.locator('#loading-error-text').innerText(), /房间已经关闭/);
+  const unused = await other.evaluate(
+    () =>
+      performance
+        .getEntriesByType('resource')
+        .filter((entry) => /\/weapons\/.*\.glb|\/gear\/[\w-]+-motion/.test(entry.name)).length
+  );
+  assert.equal(unused, 0, 'a closed room should not request weapon files');
+  console.log('closed room did not start equipment downloads');
   await other.close();
   await m.close();
   pc = await load(false);

@@ -4,8 +4,9 @@ import { EQUIP_SECONDS, reloadCommitSeconds, loadAmmo } from '../firearm.js';
 import { weaponFireInterval } from '../../shared/revolver.js';
 import { Vector3 } from 'three';
 import { WEAPONS } from '../../shared/weapons.js';
-import { arsenals, meleeProfiles, supplies, tickRate } from '../../shared/infection.js';
-import { raycastWorld } from '../../shared/physics.js';
+import { arsenals, infectionRules, meleeProfiles, supplies, tickRate } from '../../shared/infection.js';
+import { GrenadeSimulation } from '../grenades.js';
+import { raycastWorldContact, raycastGrenadeWorld } from '../../shared/physics.js';
 import { clearLine } from './maps.js';
 
 export const eye = (b) => new Vector3(b.x, b.y + b.height - 0.17, b.z);
@@ -148,12 +149,13 @@ export function selectWeapon(a) {
     kit.reload = 0;
     kit.continueShell = false;
     kit.slot = i.slot;
+    a.throwUntil = 0;
     a.triggerWasDown = false;
     a.ready = Math.max(now + EQUIP_SECONDS, a.ready);
   }
 }
 
-export function combat(a, targets, queue, signal, grenades, history) {
+export function combat(a, targets, queue, signal, utility, history) {
   const { input: i, kit, now } = a;
   const spec = a.spec;
   if (kit) advanceReload(kit, now);
@@ -170,13 +172,16 @@ export function combat(a, targets, queue, signal, grenades, history) {
   }
   if (a.ready > now + 1e-8 || kit?.reload || a.pending || a.picking) return;
   if (kit && i.throw && kit.grenades > 0) {
-    kit.grenades--;
-    a.ready = now + 0.7;
-    const pos = eye(a.body),
-      vel = direction(a.body).multiplyScalar(14);
-    vel.y += 3;
-    grenades.push({ pos, vel, by: a.id, life: a.state.life, at: now + 1.45 });
-    signal('throw', a.id);
+    if (
+      utility.throwGrenade(
+        { ...a.body, id: a.id, lifeId: a.state.life, team: a.spec.team },
+        'hegrenade',
+        a.body
+      )
+    ) {
+      kit.grenades--;
+      a.ready = a.throwUntil = now + infectionRules.throwRecovery;
+    }
     return;
   }
   if (gun && gun.id !== 'knife') {
@@ -217,31 +222,41 @@ export function combat(a, targets, queue, signal, grenades, history) {
   queue(a, null, 'attack');
   signal(heavy ? 'heavy' : 'swing', a.id);
 }
-export function fly(grenades, actors, dt, now, queue, signal) {
-  for (let k = grenades.length - 1; k >= 0; k--) {
-    const g = grenades[k],
-      { pos, vel } = g;
-    vel.y -= 15 * dt;
-    const dir = vel.clone().normalize(),
-      len = vel.length() * dt;
-    const stop = raycastWorld(pos, dir, len + 0.04);
-    if (stop !== null) {
-      pos.addScaledVector(dir, Math.max(0, stop - 0.04));
-      vel.multiplyScalar(-0.21);
-    } else pos.addScaledVector(vel, dt);
-    if (now < g.at) continue;
-    grenades.splice(k, 1);
-    signal('blast', g.by, { at: pos.toArray() });
-    const a = actors.get(g.by);
-    if (!a?.kit || a.state.life !== g.life || a.state.status !== 'alive') continue;
-    for (const t of actors.values()) {
-      if (t.spec.team === a.spec.team || t.state.status !== 'alive') continue;
-      const aim = eye(t.body),
-        d = aim.distanceTo(pos);
-      if (d < 7 && clearLine(pos, aim))
-        queue(a, t, 'shot', { damage: Math.ceil((7 - d) * 128), impulse: 2, from: pos });
+// The shared simulation owns flight, contact normals, bounces and the fuse.
+// Only the damage policy and the compact event representation are mode-specific.
+export function infectionUtility(clock, signal) {
+  const blasts = [];
+  const simulation = new GrenadeSimulation({
+    clock,
+    raycastWorld: raycastGrenadeWorld,
+    raycastContact: raycastWorldContact,
+    onExplosion: (g) => blasts.push(g),
+    emit(type, event) {
+      const { x, y, z } = event.origin;
+      const at = [x, y, z].map((value) => Math.round(value * 100) / 100);
+      if (type === 'grenade_thrown') signal('throw', event.shooterId, { at });
+      if (type === 'grenade_bounce') signal('bounce', 0, { at });
+      if (type === 'explosion') signal('blast', event.ownerId, { at });
+    },
+  });
+  function step(dt, actors, queue) {
+    if (!simulation.projectiles.length) return;
+    simulation.tick(dt);
+    for (const g of blasts) {
+      const a = actors.get(g.ownerId);
+      if (!a?.kit || a.state.life !== g.ownerLife || a.state.status !== 'alive') continue;
+      const pos = new Vector3(g.x, g.y, g.z);
+      for (const t of actors.values()) {
+        if (t.spec.team === a.spec.team || t.state.status !== 'alive') continue;
+        const aim = eye(t.body),
+          d = aim.distanceTo(pos);
+        if (d < 7 && clearLine(pos, aim))
+          queue(a, t, 'shot', { damage: Math.ceil((7 - d) * 128), impulse: 2, from: pos });
+      }
     }
+    blasts.length = 0;
   }
+  return { simulation, step };
 }
 
 export class Drops {

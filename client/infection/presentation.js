@@ -37,6 +37,16 @@ export function infectionFrame({ state, me, kit, waiting, room, teamOf }) {
     snapshot: {
       room,
       players,
+      grenades: (state.grenades || []).map(([x, y, z, id, vx, vy, vz], i) => ({
+        id: id ?? 'legacy-' + i,
+        weapon: 'hegrenade',
+        x,
+        y,
+        z,
+        vx,
+        vy,
+        vz,
+      })),
       mode: 'infection',
       tick: state.tick,
       time: now * 1000,
@@ -70,4 +80,11 @@ export function infectionTouchActions({ kit, weapon, alive, canCycle, warm, acti
     bomb: { hidden: true },
     fire: alive && !kit ? { label: '轻击' } : undefined,
   };
+}
+
+const utilityEvents = { throw: 'grenade_thrown', bounce: 'grenade_bounce', blast: 'explosion' };
+export function infectionUtilityEvent(event) {
+  if (!Object.hasOwn(utilityEvents, event.kind) || !event.at) return null;
+  const [x, y, z] = event.at;
+  return { type: utilityEvents[event.kind], weapon: 'hegrenade', shooterId: event.id, origin: { x, y, z } };
 }

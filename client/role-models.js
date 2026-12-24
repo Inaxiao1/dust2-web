@@ -1,8 +1,9 @@
+import { allowOptionalPrefetch } from './device-profile.js';
 import { createTimedSignal } from './timed-signal.js';
 
 // URLs are relative to the room directory, including when the lobby supplies
 // a different <base> for shared game assets.
-async function readModel(url, signal, background) {
+export async function readRoomModel(url, signal, background = false) {
   const deadline = createTimedSignal(signal, 15000);
   try {
     const response = await fetch(new URL(url.replace(/^\//, ''), location.href), {
@@ -19,7 +20,7 @@ async function readModel(url, signal, background) {
 // Per-match sources survive round resets. A mode supplies the decoder. The
 // first-person decoder may borrow a material, never a skeleton or mixer.
 export class RoleModels {
-  constructor(models, parse, { signal, read = readModel } = {}) {
+  constructor(models, parse, { signal, read = readRoomModel } = {}) {
     this.models = models;
     this.parse = parse;
     this.read = read;
@@ -85,8 +86,7 @@ export class RoleModels {
     if (!signal.aborted && job.demand) return decode(url);
   }
   async prewarm(connection = globalThis.navigator?.connection) {
-    if (this.warmed || connection?.saveData || ['slow-2g', '2g', '3g'].includes(connection?.effectiveType))
-      return;
+    if (this.warmed || !allowOptionalPrefetch(connection)) return;
     this.warmed = true;
     // At most two compact views, one at a time, only after the first live frame.
     let budget = 2 * 1024 * 1024,

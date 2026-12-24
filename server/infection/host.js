@@ -125,7 +125,7 @@ async function createHost({
   // Only selected weapons download their motion. Optional weapons already
   // have separate files. Keep the fallback when external assets are absent.
   const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
-  for (const key of ['ak47', 'm4a4', 'awp', 'nova', 'bizon', 'deagle', 'knife']) {
+  for (const key of ['ak47', 'm4a4', 'awp', 'nova', 'bizon', 'deagle', 'knife', 'hegrenade']) {
     if (common)
       files.set('/gear/' + (key === 'knife' ? 'dual' : key) + '-motion', [
         'model/gltf-binary',

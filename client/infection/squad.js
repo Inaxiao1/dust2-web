@@ -2,6 +2,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadedSkin, requestSkin } from '../skin-assets.js';
 import { STARTER_SKINS } from '../../shared/progression.js';
 import { PlayerModel } from '../models.js';
+import { readRoomModel } from '../role-models.js';
 import { disposeModelSource } from '../resource-lifecycle.js';
 import { preparePlayerRig } from '../player-assets.js';
 
@@ -10,10 +11,8 @@ export async function squadAssets(signal) {
   const loader = new GLTFLoader();
   const [agent, motions] = await Promise.allSettled(
     ['squad', 'stances'].map(async (key) => {
-      const url = new URL('gear/' + key, location.href);
-      const response = await fetch(url, { signal });
-      if (!response.ok) throw Error('HTTP ' + response.status);
-      return loader.parseAsync(await response.arrayBuffer(), new URL('.', url).href);
+      const bytes = await readRoomModel('gear/' + key, signal);
+      return loader.parseAsync(bytes, new URL('gear/', location.href).href);
     })
   );
   const scene = agent.value?.scene;
@@ -85,6 +84,7 @@ export function squadMember(source, guard, shape, blade, geometry) {
   let weapon,
     fallback,
     lastSwing,
+    lastThrow,
     lastX,
     lastZ,
     vx = 0,
@@ -103,7 +103,12 @@ export function squadMember(source, guard, shape, blade, geometry) {
     node: actor.group,
     headingOffset: 0,
     animate(p, dt, until, t, detailed, serverTime) {
-      const id = guard ? 'knife' : p.weapon;
+      const throwing = !guard && p.throwUntil > serverTime;
+      const id = guard ? 'knife' : throwing ? 'hegrenade' : p.weapon;
+      if (throwing && p.throwUntil !== lastThrow) {
+        lastThrow = p.throwUntil;
+        actor.throwGrenade('full', { weapon: id, crouch: p.height < 1.6 });
+      }
       if (until > t && until !== lastSwing) {
         actor.shoot(id);
         lastSwing = until;
@@ -124,7 +129,7 @@ export function squadMember(source, guard, shape, blade, geometry) {
       lastX = p.x;
       lastZ = p.z;
       const skinId = STARTER_SKINS[id];
-      const near = !guard && detailed && !geometry.disabled;
+      const near = !guard && !throwing && detailed && !geometry.disabled;
       if (near) requestSkin(skinId);
       actor.updatePose(
         {
@@ -152,6 +157,7 @@ export function squadMember(source, guard, shape, blade, geometry) {
         fallback = null;
         weapon = id;
       }
+      if (throwing) return;
       if (!actor.gun.visible && !fallback) {
         if (id === 'knife') fallback = attachBlade(1);
         else {

@@ -14,7 +14,7 @@ import {
 } from '../room-access.js';
 import '../mobile-layout.css';
 import { HUD } from '../hud.js';
-import { infectionFrame, infectionSkill } from './presentation.js';
+import { infectionFrame, infectionSkill, infectionUtilityEvent } from './presentation.js';
 import { matchModes } from '../../shared/match-modes.js';
 import { hydrateHomeImages } from '../image-asset-url.js';
 import '../style.css';
@@ -198,7 +198,12 @@ function applyKick(weapon) {
   if (weapon.unzoomsAfterShot) zoomResume = time() + weapon.fireInterval;
 }
 function zoomed() {
-  return me?.weapon === 'awp' && time() >= zoomResume && !(meData?.kit?.reload > state.time);
+  return (
+    me?.weapon === 'awp' &&
+    !(me.throwUntil > state.time) &&
+    time() >= zoomResume &&
+    !(meData?.kit?.reload > state.time)
+  );
 }
 function send() {
   if (
@@ -323,7 +328,17 @@ function event(e, listener) {
   models.event(e, id, time(), predicted);
   if (predicted) return;
   if (localShot && e.weapon === me.weapon) applyKick(getWeapon(e.weapon));
-  if (waiting && !['blast', 'shot', 'swing', 'heavy'].includes(e.kind)) return;
+  const utility = infectionUtilityEvent(e);
+  if (utility) {
+    models.utilityEvent(utility);
+    audio.utilityEvent(
+      utility,
+      { x: listener.x, y: listener.y, z: listener.z, yaw: listener === me ? input.angles.yaw : listener.yaw },
+      listener.id
+    );
+    return;
+  }
+  if (waiting && !['shot', 'swing', 'heavy'].includes(e.kind)) return;
   if (e.kind === 'hit') {
     if (e.by === id) {
       display.hit(e.head, e.damage);
@@ -349,7 +364,6 @@ function event(e, listener) {
         });
     }
   }
-  if (e.kind === 'blast') audio.play('heExplosion', { level: 0.55, channel: 'utility' });
   if (e.kind === 'reload' && e.id === id)
     audio.weaponReload(e.weapon || me.weapon, { empty: meData?.kit?.empty });
   if (e.kind === 'result')
@@ -454,6 +468,7 @@ function hud(wins) {
       hint: kit ? (slot.id === 'knife' ? '轻击 / 重击' : input.bind('reload') + ' 换弹') : cooldown,
     },
   });
+  models.sync(snapshot);
   remotePlayers.push(snapshot, performance.now());
   spectator = viewer;
   roster = snapshot;
@@ -635,6 +650,11 @@ function connect() {
       replaceRoomUrl(invite.href);
       $('invite-button').onclick = $('pause-invite').onclick = () => copyRoomInvite(invite, room, display);
       if (!$('loading-screen').hidden) {
+        // An expired invite or a password challenge must not start loading
+        // equipment that will be discarded before the seat is confirmed.
+        models.preload(weapon);
+        models.preload('deagle');
+        models.preload('knife');
         $('loading-screen').hidden = true;
         $('hud').hidden = false;
         document.body.classList.add('playing');
@@ -842,13 +862,10 @@ async function boot() {
   sight = mapSight(world, config.map.exclude);
   const weaponGeometry = new RemoteWeaponGeometry(() => new WeaponWorker());
   models = actors(world, camera, config.catalog, sources, touch, weaponGeometry);
-  const primaryReady = models.preload(weapon);
   renderer.setAnimationLoop(frame);
   playing = true;
-  models.preload('deagle');
-  models.preload('knife');
   crosshair.refreshLayout();
-  if (!room) await primaryReady;
+  if (!room) await models.preload(weapon);
   if (entry.aborted) return;
   loading(2, '正在加入房间');
   connect();

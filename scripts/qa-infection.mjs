@@ -240,6 +240,29 @@ try {
   // Let the full equip animation settle before capturing the default HUD.
   await pause(1600);
   await mb.screenshot({ path: output + '/mobile.jpg' });
+  const grenadeEvents = (kind, actor) => m.events.filter((e) => e.kind === kind && e.id === actor.id);
+  const rounds = t.kit.slots[0].ammo;
+  await mb.tap('#touch-controls [data-action=utility]');
+  await wait(() => grenadeEvents('throw', t).length === 1, 'touch HE throw');
+  await mb.waitForSelector('#touch-controls [data-action=utility]:disabled');
+  await pause(145);
+  await mb.screenshot({ path: output + '/throw.jpg', quality: 95 });
+  assert.equal(t.kit.grenades, 0);
+  assert.equal(t.kit.slots[0].ammo, rounds);
+  await wait(() => grenadeEvents('blast', t).length === 1, 'one HE explosion');
+  await mb.tap('.touch-fire');
+  await wait(() => t.kit.slots[0].ammo < rounds, 'rifle resumes after HE');
+  await mb.waitForFunction(() =>
+    performance.getEntriesByType('resource').some((r) => r.name.includes('hegrenade-motion'))
+  );
+  const heFiles = await mb.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .filter((r) => r.name.includes('hegrenade-motion') || r.name.includes('hegrenade.glb'))
+      .map((r) => [new URL(r.name).pathname, r.encodedBodySize])
+  );
+  assert.equal(heFiles.length, 2);
+  console.log('HE throw and rifle resumed', JSON.stringify(heFiles));
   for (const [width, height] of [
     [320, 568],
     [568, 320],
@@ -288,6 +311,17 @@ try {
   await pc.bringToFront();
   await pause(500);
   await pc.screenshot({ path: output + '/pc.jpg' });
+  if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#mouse-recovery');
+  await pc.keyboard.press('Digit4');
+  await wait(() => grenadeEvents('throw', s).length === 1, 'keyboard HE throw');
+  await pc.keyboard.press('Digit2');
+  await wait(() => s.kit.slot === 1, 'switch during HE');
+  await wait(() => grenadeEvents('blast', s).length === 1, 'keyboard HE explosion');
+  assert.equal(s.kit.grenades, 0);
+  await pc.keyboard.press('Digit1');
+  await wait(() => s.kit.slot === 0, 'restore rifle');
+  console.log('keyboard HE switch and blast passed');
+
   const p = [...r.peers.values()][0],
     orig = p.socket;
   if (delayed) {

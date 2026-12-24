@@ -1,11 +1,13 @@
 import * as T from 'three';
 import { gameGLTFLoader } from '../gltf-loader.js';
+import { readRoomModel } from '../role-models.js';
 import { ViewWeapon } from '../viewmodel.js';
 import { loadSkin, loadedSkin, retainSkin, releaseSkin } from '../skin-assets.js';
 import { loadGlove, applyGloveToArms } from '../glove-assets.js';
 import { loadAgentArms, loadedAgentArms, retainAgentArms, releaseAgentArms } from '../agent-arms.js';
 import { STARTER_SKINS, STARTER_AGENTS, STARTER_GLOVE_ID } from '../../shared/progression.js';
 import { getSkin } from '../../shared/skins.js';
+import { UTILITY_ASSETS } from '../../shared/utility-assets.js';
 import { readLocalEquipment } from '../toy-cloud-progress.js';
 
 // First-person human weapons use the team's rig, assets, LRU and glove binding.
@@ -20,25 +22,28 @@ export class InfectionWeapons extends ViewWeapon {
     this.ready = new Map();
     this.loading = new Map();
     this.retryAt = new Map();
-    this.loader = gameGLTFLoader();
+    this.controller = new AbortController();
+    this.loader = gameGLTFLoader(undefined, { signal: this.controller.signal });
   }
   async loadAppearance() {
     const { agents, glove } = this.equipment;
+    const opts = { timeoutMs: 8000, signal: this.controller.signal };
     const [agentId, gloveId] = await Promise.all([
-      loadAgentArms(agents.CT, { timeoutMs: 8000 })
+      loadAgentArms(agents.CT, opts)
         .then(() => agents.CT)
-        .catch(async () => {
-          await loadAgentArms(STARTER_AGENTS.CT);
+        .catch(async (error) => {
+          if (opts.signal.aborted || agents.CT === STARTER_AGENTS.CT) throw error;
+          await loadAgentArms(STARTER_AGENTS.CT, opts);
           return STARTER_AGENTS.CT;
         }),
-      loadGlove(glove, { timeoutMs: 8000 })
+      loadGlove(glove, opts)
         .then(() => glove)
         .catch(() => STARTER_GLOVE_ID),
     ]);
     return { agentId, gloveId };
   }
   preload(id) {
-    if (!id) return;
+    if (!id || this.controller.signal.aborted) return;
     const loaded = this.ready.get(id);
     if (loaded && loadedSkin(loaded.skinId)) return;
     if (performance.now() < this.retryAt.get(id)) return;
@@ -50,6 +55,7 @@ export class InfectionWeapons extends ViewWeapon {
     const job = this.loadItem(id)
       .then(() => this.retryAt.delete(id))
       .catch((e) => {
+        if (this.controller.signal.aborted) return;
         this.retryAt.set(id, performance.now() + 10000);
         console.warn('使用备用武器外观', id, e.message);
       })
@@ -60,25 +66,32 @@ export class InfectionWeapons extends ViewWeapon {
   async loadItem(id) {
     const dual = id === 'dual',
       gun = dual ? 'knife' : id;
-    let skinId = dual ? STARTER_SKINS.knife : this.equipment.skins[gun];
-    const opts = { priority: true, timeoutMs: 9000 };
+    const utility = gun === 'hegrenade';
+    let skinId = utility ? gun : dual ? STARTER_SKINS.knife : this.equipment.skins[gun];
+    const { signal } = this.controller;
+    const opts = { priority: !utility, timeoutMs: 9000, signal };
     const model = loadSkin(skinId, opts).catch((e) => {
-      if (skinId === STARTER_SKINS[gun]) throw e;
+      if (signal.aborted || utility || skinId === STARTER_SKINS[gun]) throw e;
       skinId = STARTER_SKINS[gun];
       return loadSkin(skinId, opts);
     });
     const [source, appearance] = await Promise.all([model, this.appearance]);
-    const skin = getSkin(skinId);
+    if (signal.aborted) return;
+    const skin = getSkin(skinId) || UTILITY_ASSETS[skinId];
     const family = dual ? 'knife' : skin.animationFamily || gun;
     let animations = source.animations;
     if (dual || (!skin.animation && family === gun)) {
       if (!this.motion.has(id)) {
-        const clip = await this.loader.loadAsync(new URL('gear/' + id + '-motion?v=2', location.href).href);
+        const bytes = await readRoomModel('gear/' + id + '-motion?v=2', signal, utility);
+        if (signal.aborted) return;
+        const clip = await this.loader.parseAsync(bytes, new URL('gear/', location.href).href);
+        if (signal.aborted) return;
         this.motion.set(id, clip.animations);
       }
       animations = this.motion.get(id);
     }
     if (!animations.some((c) => c.name === family + '/idle')) throw Error('Missing idle clip');
+    if (utility && !animations.some((c) => c.name === family + '/throw')) throw Error('Missing throw clip');
     this.ready.set(id, { skinId, ...appearance });
   }
   set(id, key) {
@@ -138,10 +151,32 @@ export class InfectionWeapons extends ViewWeapon {
     });
     return item;
   }
-  update(...args) {
-    super.update(...args);
+  update(dt, player, ...options) {
+    // Quick throws are already released. Enter the native throw action before
+    // advancing the mixer so an unrelated draw pose never occupies a frame.
+    if (player?.weapon === 'hegrenade' && player.throwUntil && this.throwUntil !== player.throwUntil) {
+      this.set(player.weapon, player.skinId);
+      if (!this.waiting && this.active && this.id === 'hegrenade') {
+        this.shoot({ mode: 'full' });
+        const action = this.active.current;
+        action.time = Math.max(0, action.getClip().duration - player.throwRemaining);
+        this.throwUntil = player.throwUntil;
+      }
+    } else if (player?.weapon !== 'hegrenade') this.throwUntil = 0;
+    super.update(dt, player, ...options);
     if (this.active?.pairs)
       for (const [right, left] of this.active.pairs) left.quaternion.copy(right.quaternion);
+  }
+  dispose() {
+    if (this.controller.signal.aborted) return;
+    this.controller.abort();
+    this.reset();
+    super.dispose();
+    this.ready.clear();
+    this.loading.clear();
+    this.motion.clear();
+    this.retryAt.clear();
+    this.appearance = null;
   }
   reset() {
     this.group.visible = false;
@@ -149,6 +184,7 @@ export class InfectionWeapons extends ViewWeapon {
     this.active = null;
     this.id = '';
     this.flashTime = 0;
+    this.throwUntil = 0;
     this.reloadActive = false;
   }
 }

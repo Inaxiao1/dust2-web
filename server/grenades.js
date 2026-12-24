@@ -46,7 +46,7 @@ export class GrenadeSimulation {
     const speed=config.throwSpeed*.9*(.3+.7*strength);
     const origin={x:player.x,y:player.y+(player.crouch?.95:1.62)-(1-strength)*.3,z:player.z};
     const blocked=this.sweep(origin,direction,.4),offset=blocked?Math.max(0,blocked.distance-.01):.35;
-    const grenade={id:`grenade_${++this.serial}`,weapon,ownerId:player.id,team:player.team,decoyWeapon:Object.keys(player.inventory||{}).find(id=>getWeapon(id).slot===1)||Object.keys(player.inventory||{}).find(id=>getWeapon(id).slot===2)||player.loadoutPrimary||'ak47',
+    const grenade={id:`grenade_${++this.serial}`,weapon,ownerId:player.id,ownerLife:player.lifeId,team:player.team,decoyWeapon:Object.keys(player.inventory||{}).find(id=>getWeapon(id).slot===1)||Object.keys(player.inventory||{}).find(id=>getWeapon(id).slot===2)||player.loadoutPrimary||'ak47',
       x:origin.x+direction.x*offset,y:origin.y+direction.y*offset,z:origin.z+direction.z*offset,
       vx:direction.x*speed+(player.vx||0)*1.25,vy:direction.y*speed+(player.vy||0)*1.25,vz:direction.z*speed+(player.vz||0)*1.25,throwMode,throwStrength:strength,
       bornAt:this.clock(),detonateAt:this.clock()+config.fuse*1000};

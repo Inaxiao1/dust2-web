@@ -56,6 +56,12 @@
 
 运行 `node --test tests/mode-runtime.mjs tests/infection-play.mjs tests/snapshot-delta.mjs tests/rtc-gateway.mjs`，再用浏览器验证创建和加入房间、开火、切枪、断线、换局及退出。新模式若有独立地图进程，仍需实现进程启动、房间协议及生命周期。
 
+## 投掷物
+
+- 使用 `server/grenades.js` 的 `GrenadeSimulation` 管理初始化、碰撞、速度、引信与事件。时钟使用毫秒，`tick` 接收秒。模式负责检查持有量和释放条件，抛出成功后再扣库存。伤害规则挂在 `onExplosion`，身份可变的玩法需要核对 `ownerLife`。投掷者的生命序号只保留在服务端。
+- 客户端把状态转换成带有稳定编号、武器名、位置和速度的 `grenades`。只需要飞行及爆炸时直接用 `ProjectileEffects`。烟雾、燃烧和闪光由 `UtilityEffects` 在同一套飞行效果上扩展。每次快照调用 `sync`，逐帧调用 `update`，换局 `clear`，退房 `dispose`。
+- 在本地地图池运行 `PERF_PORT=39759 node scripts/qa-match-projectiles.mjs`，检查团队和爆破的购买、投掷与消耗。生化的快速投掷与中途切枪在 `scripts/qa-infection.mjs` 验证。
+
 ## 远端角色与射击位置
 
 常规房间使用 `new RemotePlayers()`，沿用毫秒时间戳。按固定模拟步发送快照的玩法传入 `{ tickRate, snapshotTicks }`，两项必须同时设置。坐标、角度、生命标识、阵营和存活状态通过对局的公共视图提供。收到有效帧调用 `push`，渲染时用 `samplePoses` 得到对手姿态，瞄准辅助也用同一批位置。人物模型无需额外平滑。仅当前画面绘制完成后保存 `reference`，发给服务端。

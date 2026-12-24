@@ -74,6 +74,7 @@ try {
   ];
   let crowd = false,
     weapon = 'ak47',
+    throwing = false,
     reload = 0;
   m.step = () => {
     m.frames++;
@@ -97,6 +98,7 @@ try {
         weapon: i === 1 ? weapon : i === 2 ? 'awp' : i === 3 ? null : 'ak47',
       });
       if (i === 1 && reload) p.reloadUntil = frame.time + reload;
+      if (i === 1 && throwing) p.throwUntil = frame.time + 0.7;
     });
     return frame;
   };
@@ -118,6 +120,10 @@ try {
   await page.waitForTimeout(370);
   await sample('reload');
   reload = 0;
+  throwing = true;
+  await page.waitForTimeout(280);
+  await sample('throw');
+  throwing = false;
   weapon = 'deagle';
   await page.waitForTimeout(450);
   await sample('pistol');

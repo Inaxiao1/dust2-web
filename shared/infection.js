@@ -144,6 +144,7 @@ export const infectionRules = Object.freeze({
   duration: 180,
   respawn: 5,
   grace: 12,
+  throwRecovery: 0.7,
   carrierHp: infectionRoles.carrier.hp,
   alphaHp: infectionRoles.alpha.hp,
   guardianHp: infectionRoles.guardian.hp,

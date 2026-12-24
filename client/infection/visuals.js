@@ -3,8 +3,11 @@ import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
 import { InfectionWeapons } from './guns.js';
 import { Effects } from '../shot-effects.js';
+import { allowOptionalPrefetch } from '../device-profile.js';
+import { ProjectileEffects } from '../projectile-effects.js';
 import { createWeaponLighting } from '../weapon-lighting.js';
 import { getWeapon } from '../../shared/weapons.js';
+import { infectionRules } from '../../shared/infection.js';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
@@ -446,6 +449,7 @@ export function nearestWeapons(players, viewer, catalog, eye, frustum, bounds, a
 }
 export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) {
   const traces = new Effects(scene);
+  const flight = new ProjectileEffects(scene);
   let native, lighting, viewerId;
   const frustum = new T.Frustum(),
     projection = new T.Matrix4(),
@@ -517,11 +521,17 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
     viewScene.add(hand);
   }
   return {
+    sync: (snapshot) => flight.sync(snapshot),
+    utilityEvent: (event) => flight.event(event),
     preload: (id) => guns.preload(id),
-    prewarm: () => sources.roles.prewarm(),
+    prewarm() {
+      sources.roles.prewarm();
+      if (allowOptionalPrefetch()) guns.preload('hegrenade');
+    },
     dispose() {
       this.reset();
       traces.dispose();
+      flight.dispose();
       lighting?.dispose();
       guns.dispose();
       weaponGeometry.dispose();
@@ -543,6 +553,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
       kick = tilt = 0;
       guns.reset();
       traces.clear();
+      flight.clear();
       viewerId = null;
       hand?.removeFromParent();
       hand = src = null;
@@ -562,13 +573,6 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
           scene.add(spark);
         }
       }
-      if (e.kind === 'blast' && e.at) {
-        const burst = new T.Mesh(shell, flashMaterial);
-        burst.position.fromArray(e.at);
-        burst.userData.until = time + 0.21;
-        bursts.push(burst);
-        scene.add(burst);
-      }
       if (['shot', 'swing', 'heavy'].includes(e.kind)) {
         attack.set(e.id, time + (e.kind === 'shot' ? 0.105 : e.kind === 'heavy' ? 0.86 : 0.49));
         if (viewerId === e.id && !predicted) {
@@ -582,6 +586,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
     },
     draw(renderer, state, me, dt, t, aim, reload, empty = false) {
       traces.update(dt);
+      flight.update(dt);
       viewerId = me.id;
       for (let i = bursts.length - 1; i >= 0; i--) {
         const b = bursts[i],
@@ -647,22 +652,17 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
         }
       }
       const seen = new Set();
-      for (const [id, item] of [
-        ...state.drops.map((d) => ['d' + d.id, d]),
-        ...state.grenades.map(([x, y, z], i) => ['g' + i, { x, y, z }]),
-      ]) {
+      for (const item of state.drops) {
+        const { id } = item;
         seen.add(id);
         let mesh = effects.get(id);
         if (!mesh) {
-          mesh =
-            id[0] === 'g'
-              ? shape('frag', (b) => b(0x526036, 0, 0, 0, 0.18, 0.19, 0.18))
-              : shape('crate', (b) => {
-                  b(0x36514d, 0, 0.37, 0, 0.85, 0.74, 0.74);
-                  for (const x of [-0.26, 0.26]) b(gold, x, 0.37, 0, 0.09, 0.78, 0.78);
-                  b(gold, 0, 1.22, 0, 0.09, 0.43, 0.09);
-                  b(gold, 0, 1.22, 0, 0.43, 0.09, 0.09);
-                });
+          mesh = shape('crate', (b) => {
+            b(0x36514d, 0, 0.37, 0, 0.85, 0.74, 0.74);
+            for (const x of [-0.26, 0.26]) b(gold, x, 0.37, 0, 0.09, 0.78, 0.78);
+            b(gold, 0, 1.22, 0, 0.09, 0.43, 0.09);
+            b(gold, 0, 1.22, 0, 0.43, 0.09, 0.09);
+          });
           effects.set(id, mesh);
           scene.add(mesh);
         }
@@ -676,7 +676,15 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
       renderer.clear();
       renderer.render(scene, camera);
       if (me.status !== 'alive') return;
-      showWeapon(catalog[me.role], me.weapon);
+      const throwRemaining = (me.throwUntil || 0) - state.time;
+      if (throwRemaining > 0 && !guns.ready.has('hegrenade')) guns.preload('hegrenade');
+      // The stock throw lowers the arm out of frame at ~0.31 s. Begin
+      // drawing the next gun there, leaving the server's fire lock unchanged.
+      const held =
+        throwRemaining > infectionRules.throwRecovery - 0.31 && guns.ready.has('hegrenade')
+          ? 'hegrenade'
+          : me.weapon;
+      showWeapon(catalog[me.role], held);
       viewCam.aspect = camera.aspect;
       if (!native) viewCam.fov = Math.max(57, (2 * Math.atan(0.9 / viewCam.aspect) * 180) / Math.PI);
       viewCam.updateProjectionMatrix();
@@ -686,7 +694,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
       const swinging = attack.get(me.id) > t;
       if (native) {
         const dual = catalog[me.role].base === 'guardian';
-        const weaponId = dual ? 'knife' : me.weapon;
+        const weaponId = dual ? 'knife' : held;
         const duration = getWeapon(weaponId).reloadTime;
         guns.update(
           dt,
@@ -695,6 +703,8 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
             weapon: weaponId,
             skinId: dual ? 'dual' : weaponId,
             vx: me.moving ? 5 : 0,
+            throwUntil: me.throwUntil,
+            throwRemaining,
             reloadRemaining: reload,
             reloadDuration: duration,
             reloadElapsed: Math.max(0, duration - reload),

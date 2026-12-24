@@ -5,7 +5,9 @@ export function weaponMotion(bytes, id) {
     bytes,
     (name) =>
       name.startsWith(id + '/') &&
-      /^\w+\/(draw|idle|shoot|shoot2|heavy|reload|reloadEmpty|inspect)$/.test(name)
+      /^\w+\/(draw|idle|shoot|shoot2|heavy|reload|reloadEmpty|inspect|throw|throwUnderhand|pullpin|holdHigh|holdMid|holdLow)$/.test(
+        name
+      )
   );
 }
 

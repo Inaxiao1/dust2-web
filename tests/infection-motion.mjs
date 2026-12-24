@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { registerDefaultSkin } from '../client/skin-assets.js';
+import { DEFAULT_SKINS } from '../shared/skins.js';
 import { ViewWeapon } from '../client/viewmodel.js';
 import { InfectionWeapons } from '../client/infection/guns.js';
 import { Effects } from '../client/shot-effects.js';
@@ -15,13 +17,20 @@ test('per-weapon infection motion retains timing, bone paths and quantized rotat
   const parse = async (b) =>
     (await loader.parseAsync(b.buffer.slice(b.byteOffset, b.byteOffset + b.length), '')).animations;
   const full = await parse(bytes);
-  for (const id of ['ak47', 'm4a4', 'bizon', 'awp', 'nova', 'deagle', 'knife']) {
+  for (const id of ['ak47', 'm4a4', 'bizon', 'awp', 'nova', 'deagle', 'knife', 'hegrenade']) {
     const include = (name) =>
-      name.startsWith(id + '/') && /\/(draw|shoot|shoot2|heavy|idle|reload|reloadEmpty|inspect)$/.test(name);
+      name.startsWith(id + '/') &&
+      /\/(draw|shoot|shoot2|heavy|idle|reload|reloadEmpty|inspect|throw|throwUnderhand|pullpin|holdLow|holdMid|holdHigh)$/.test(
+        name
+      );
     const sliced = weaponMotion(bytes, id);
     assert.ok(sliced.length < bytes.length * 0.25, id);
     const clips = await parse(sliced);
-    for (const action of ['idle', 'draw', 'inspect', 'shoot', id === 'knife' ? 'heavy' : 'reload'])
+    const attacks =
+      id === 'hegrenade'
+        ? ['pullpin', 'throw', 'throwUnderhand']
+        : ['shoot', id === 'knife' ? 'heavy' : 'reload'];
+    for (const action of ['idle', 'draw', 'inspect', ...attacks])
       assert.ok(
         clips.some((c) => c.name === id + '/' + action),
         id + '/' + action
@@ -54,13 +63,13 @@ test('infection and team play share the same first-person actions, attachment, f
   const fixtures = new Map();
   rig.set = (id) => rig.equip(id, id, 'ct-sas', 'default');
   rig.build = (id) => rig.buildItem({ id, skinId: id, ...fixtures.get(id) });
-  for (const id of ['ak47', 'deagle']) {
+  for (const id of ['ak47', 'deagle', 'hegrenade']) {
     const arms = new T.Group(),
       wpn = new T.Group();
     wpn.name = 'wpn';
     arms.add(wpn);
     const source = { scene: new T.Mesh(new T.BoxGeometry(0.1, 0.1, 0.3)) };
-    const animations = ['idle', 'draw', 'shoot', 'reload', 'reloadEmpty', 'inspect'].map(
+    const animations = ['idle', 'draw', 'shoot', 'reload', 'reloadEmpty', 'inspect', 'throw'].map(
       (name) => new T.AnimationClip(id + '/' + name, 0.5, [])
     );
     fixtures.set(id, { source, animations, armSource: { scene: arms } });
@@ -95,6 +104,56 @@ test('infection and team play share the same first-person actions, attachment, f
   frame('deagle', { reloadRemaining: 1, reloadDuration: 2, reloadElapsed: 1, reloadEmpty: true });
   assert.equal(rig.active.actionName, 'reloadEmpty');
   assert.ok(rig.active.current.time > 0.24);
+  frame('hegrenade', { throwUntil: 12, throwRemaining: 0.7 });
+  assert.equal(rig.active.actionName, 'throw');
+  const elapsed = rig.active.current.time;
+  assert.ok(elapsed > 0 && !rig.active.flash.visible);
+  frame('hegrenade', { throwUntil: 12, throwRemaining: 0.6 });
+  assert.ok(rig.active.current.time > elapsed, 'next frame continues the same throw');
+  frame('ak47');
+  assert.equal(rig.active.actionName, 'draw');
   rig.dispose();
   assert.equal(camera.children.length, 0);
+});
+
+test('leaving during weapon motion cancels the fetch and discards a late decoder result', async (t) => {
+  const location = globalThis.location;
+  globalThis.location = new URL('http://127.0.0.1/perf/play/de_pyramid/');
+  t.after(() => {
+    if (location === undefined) delete globalThis.location;
+    else globalThis.location = location;
+  });
+  registerDefaultSkin('ak47', { scene: new T.Group(), animations: [] });
+  for (const stage of ['fetch', 'parse']) {
+    const rig = new InfectionWeapons(new T.PerspectiveCamera());
+    rig.equipment = { skins: { ak47: DEFAULT_SKINS.ak47 } };
+    rig.loadAppearance = async () => ({ agentId: 'ct-sas' });
+    const gate = Promise.withResolvers();
+    let signal,
+      parsing = false;
+    const fetcher = t.mock.method(globalThis, 'fetch', async (url, opts) => {
+      signal = opts.signal;
+      assert.equal(url.pathname, '/perf/play/de_pyramid/gear/ak47-motion');
+      if (stage === 'fetch') await gate.promise;
+      return new Response(new Uint8Array([1, 2]));
+    });
+    rig.loader.parseAsync = async () => {
+      parsing = true;
+      await gate.promise;
+      return { animations: [{ name: 'ak47/idle' }] };
+    };
+    const task = rig.preload('ak47');
+    assert.equal(rig.preload('ak47'), task);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(parsing, stage === 'parse');
+    assert.equal(fetcher.mock.callCount(), 1);
+    rig.dispose();
+    rig.dispose();
+    if (stage === 'fetch') assert.ok(signal.aborted);
+    gate.resolve();
+    await task;
+    assert.equal(rig.preload('ak47'), undefined);
+    assert.equal(rig.motion.size + rig.ready.size + rig.retryAt.size + rig.loading.size, 0);
+    fetcher.mock.restore();
+  }
 });

@@ -232,9 +232,9 @@ export class PlayerModel{
     action.setEffectiveTimeScale(clip.duration/duration);
     return true;
   }
-  throwGrenade(mode='full'){
-    if(!UTILITY_IDS.includes(this.weaponId))return;
-    const name=this.crouched?(mode==='drop'?'crouchThrowUnderhand':'crouchThrow'):(mode==='drop'?'throwUnderhand':'throw');this.grenadePose(name,true,true);this.throwRemaining=this.upperActions[name]?.getClip().duration||.5;
+  throwGrenade(mode='full',{weapon=this.weaponId,crouch=this.crouched}={}){
+    if(!UTILITY_IDS.includes(weapon))return;
+    const name=crouch?(mode==='drop'?'crouchThrowUnderhand':'crouchThrow'):(mode==='drop'?'throwUnderhand':'throw');this.grenadePose(name,true,true);this.throwRemaining=this.upperActions[name]?.getClip().duration||.5;
   }
   updateGrenadePose(p,dt){
     this.crouched=!!p.crouch;

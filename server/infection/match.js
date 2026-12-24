@@ -3,7 +3,7 @@ import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
 import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
-import { shotPose, loadout, selectWeapon, combat, Drops, fly, push } from './combat.js';
+import { shotPose, loadout, selectWeapon, combat, Drops, infectionUtility, push } from './combat.js';
 import { spawnFor } from './maps.js';
 import { defenses, think } from './bots.js';
 
@@ -37,7 +37,8 @@ export class InfectionMatch {
     this.round = round;
     this.events = [];
     this.serial = 0;
-    this.grenades = [];
+    this.utility = infectionUtility(() => Math.round(tickTime(this.frames, tickRate)), this.signal);
+    this.grenades = this.utility.simulation.projectiles;
     this.links = [];
     this.drops = new Drops(rules.warmup, map.spawns, seed);
     this.state = this.game.snapshot();
@@ -63,6 +64,7 @@ export class InfectionMatch {
       input: {},
       edges: {},
       held: null,
+      throwUntil: 0,
       kit: a.spec.gun ? loadout(a.weapon) : null,
       now: this.state.time,
       lastCombat: this.state.time,
@@ -275,12 +277,12 @@ export class InfectionMatch {
     for (const a of alive) {
       if (a.state.disconnectedAt !== null) continue;
       this.drops.pickup(a, this.signal);
-      combat(a, foes(a), queue, this.signal, this.grenades, this.poseHistory);
+      combat(a, foes(a), queue, this.signal, this.utility.simulation, this.poseHistory);
       if (a.spec.claw && a.state.hp < a.state.maxHp && now - a.lastCombat > 4 && this.frames % 6 === 0)
         queue(a, null, 'heal', { amount: Math.hypot(a.body.vx, a.body.vz) > 0.3 ? 10 : 30 });
     }
     release();
-    fly(this.grenades, this.actors, dt, now, queue, this.signal);
+    this.utility.step(dt, this.actors, queue);
     if (commands.length) this.resolve(now, commands);
   }
   snapshot() {
@@ -294,7 +296,8 @@ export class InfectionMatch {
       morale,
       events: this.events.slice(),
       drops: this.drops.boxes,
-      grenades: this.grenades.map((g) => g.pos.toArray().map(fixed)),
+      // Older clients only unpack the leading three position fields.
+      grenades: this.grenades.map((g) => [fixed(g.x),fixed(g.y),fixed(g.z),g.id,fixed(g.vx),fixed(g.vy),fixed(g.vz)]),
       players: Array.from(this.actors.values(), (a) => {
         const { id, state: s, body: b } = a;
         return {
@@ -321,6 +324,7 @@ export class InfectionMatch {
           moving: Math.hypot(b.vx, b.vz) > 0.35,
           quiet: !!a.input.walk || b.height < 1.6,
           weapon: a.kit?.slots[a.kit.slot].id ?? null,
+          ...(a.throwUntil > time ? { throwUntil: fixed(a.throwUntil) } : {}),
           // Publish one end time, never magazine contents or reserve counts.
           ...(a.kit?.reload > time ? {reloadUntil:fixed(a.kit.reload)} : {}),
         };

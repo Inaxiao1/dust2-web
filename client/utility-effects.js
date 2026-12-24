@@ -1,15 +1,10 @@
 import * as THREE from 'three';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { loadedSkin, requestSkin, retainSkin, releaseSkin } from './skin-assets.js';
-import { disposeInstanceSkeletons } from './resource-lifecycle.js';
-import { EQUIPMENT,UTILITY_IDS } from '../shared/equipment.js';
+import { ProjectileEffects } from './projectile-effects.js';
 
 /** Bounded, shared geometry for server-owned utility effects. */
 export class UtilityEffects {
   constructor(scene){
-    this.scene=scene;this.projectiles=new Map();this.smokes=[];this.fires=[];this.bursts=[];this.clock=0;
-    this.grenadeGeometry=new THREE.CapsuleGeometry(.045,.08,3,6);
-    this.materials=Object.fromEntries([...UTILITY_IDS,'defusekit'].map(id=>[id,new THREE.MeshStandardMaterial({color:EQUIPMENT[id].color||'#66849c',metalness:.4,roughness:.6})]));
+    this.flight=new ProjectileEffects(scene);this.smokes=[];this.fires=[];this.clock=0;
     const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const ctx=canvas.getContext('2d');
     const gradient=ctx.createRadialGradient(32,32,2,32,32,32);gradient.addColorStop(0,'rgba(183,188,178,1)');gradient.addColorStop(.45,'rgba(167,174,162,.96)');gradient.addColorStop(.8,'rgba(157,167,151,.6)');gradient.addColorStop(1,'rgba(145,155,143,0)');ctx.fillStyle=gradient;ctx.fillRect(0,0,64,64);
     this.smokeTexture=new THREE.CanvasTexture(canvas);this.smokeTexture.colorSpace=THREE.SRGBColorSpace;
@@ -25,7 +20,7 @@ export class UtilityEffects {
     this.fireTexture=new THREE.CanvasTexture(flame);this.fireTexture.colorSpace=THREE.SRGBColorSpace;
     this.fireMaterial=new THREE.MeshBasicMaterial({map:this.fireTexture,transparent:true,depthWrite:false,side:THREE.DoubleSide,opacity:.85,blending:THREE.NormalBlending});
     this.fireMesh=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),this.fireMaterial,12*60*2);this.fireMesh.count=0;this.fireMesh.frustumCulled=false;scene.add(this.fireMesh);
-    this.transform=new THREE.Object3D();this.direction=new THREE.Vector3();
+    this.transform=new THREE.Object3D();
     this.flash=document.createElement('div');this.flash.className='utility-screen';this.flash.id='flash-effect';document.body.append(this.flash);
     this.fog=document.createElement('div');this.fog.className='utility-screen smoke-screen';this.fog.id='smoke-effect';document.body.append(this.fog);
     this.flashRemaining=0;this.flashDuration=0;this.flashExposure=0;
@@ -33,30 +28,19 @@ export class UtilityEffects {
   sync(snapshot){
     this.fires=(snapshot.fires||[]).slice(-12).map(f=>({...f}));
     this.smokes=(snapshot.smokes||[]).slice(-40).map(s=>({...s}));
-    const visible=new Set();for(const p of [...(snapshot.grenades||[]).slice(-40),...(snapshot.decoys||[]).slice(-20),...(snapshot.defuseKits||[]).slice(-20).map(k=>({...k,weapon:'defusekit'}))]){
-      visible.add(p.id);let entry=this.projectiles.get(p.id);if(!entry){const mesh=new THREE.Mesh(this.grenadeGeometry,this.materials[p.weapon]);this.scene.add(mesh);entry={mesh};this.projectiles.set(p.id,entry);}entry.state=p;entry.age=0;requestSkin(p.weapon);if(!entry.original&&loadedSkin(p.weapon)){entry.mesh.removeFromParent();entry.mesh=clone(loadedSkin(p.weapon).scene);entry.original=p.weapon;retainSkin(p.weapon);this.scene.add(entry.mesh);}if(!entry.positioned){entry.mesh.position.set(p.x,p.y,p.z);entry.positioned=true;}
-    }
-    for(const [id,entry] of this.projectiles)if(!visible.has(id)){entry.mesh.removeFromParent();if(entry.original){disposeInstanceSkeletons(entry.mesh);releaseSkin(entry.original);}this.projectiles.delete(id);}
+    this.flight.sync(snapshot);
   }
   event(event,myId){
     if(event.type==='flash'){
       const hit=event.affected?.find(p=>p.playerId===myId);if(hit&&hit.duration>0){this.flashDuration=Math.max(this.flashRemaining,hit.duration);this.flashRemaining=this.flashDuration;this.flashExposure=Math.max(this.flashExposure,hit.exposure);}
     }
-    if(event.type==='explosion'&&event.origin){
-      while(this.bursts.length>=12){const old=this.bursts.shift();old.mesh.removeFromParent();old.mesh.geometry.dispose();old.mesh.material.dispose();}
-      const mesh=new THREE.Mesh(new THREE.IcosahedronGeometry(1,1),new THREE.MeshBasicMaterial({color:0xffb75d,transparent:true,opacity:.65,depthWrite:false}));mesh.position.set(event.origin.x,event.origin.y,event.origin.z);this.scene.add(mesh);this.bursts.push({mesh,remaining:.35});
-    }
+    this.flight.event(event);
   }
   update(dt,camera,visible=true){
     this.flashRemaining=Math.max(0,this.flashRemaining-dt);if(!this.flashRemaining)this.flashExposure=0;
     this.flash.style.opacity=visible?String(Math.min(1,this.flashExposure*Math.min(1,this.flashRemaining/Math.max(.1,this.flashDuration*.5)))):'0';
     this.clock+=dt;
-    for(const entry of this.projectiles.values()){
-      entry.age=Math.min(.1,entry.age+dt);const p=entry.state,moving=Math.hypot(p.vx||0,p.vy||0,p.vz||0)>.1;
-      if(moving){entry.mesh.rotation.x+=dt*6;entry.mesh.rotation.z+=dt*3;}
-      this.direction.set(p.x+(p.vx||0)*entry.age,p.y+(p.vy||0)*entry.age-(moving?EQUIPMENT[p.weapon].gravity*entry.age*entry.age*.5:0)+(p.weapon==='defusekit'?.06:0),p.z+(p.vz||0)*entry.age);
-      entry.mesh.position.lerp(this.direction,1-Math.exp(-35*dt));
-    }
+    this.flight.update(dt);
     let flames=0;for(const fire of this.fires){fire.remaining=Math.max(0,fire.remaining-dt);if(!fire.remaining)continue;
       for(const [i,cell] of fire.cells.slice(0,60).entries())for(let side=0;side<2;side++){
         const fade=Math.min(1,fire.remaining/.5),height=(.55+Math.sin(this.clock*13+i*2.1)*.17)*fade;
@@ -74,9 +58,11 @@ export class UtilityEffects {
       }
     }
     this.smokeMesh.count=count;this.smokeMesh.instanceMatrix.needsUpdate=true;this.fog.style.opacity=visible?String(inside):'0';
-    for(let i=this.bursts.length-1;i>=0;i--){const b=this.bursts[i];b.remaining-=dt;if(b.remaining<=0){b.mesh.removeFromParent();b.mesh.geometry.dispose();b.mesh.material.dispose();this.bursts.splice(i,1);}else{b.mesh.scale.setScalar(.3+(1-b.remaining/.35)*1.7);b.mesh.material.opacity=b.remaining/.35*.65;}}
   }
   resetFlash(){this.flashRemaining=0;this.flashExposure=0;this.flash.style.opacity='0';}
-  clear(){for(const p of this.projectiles.values()){p.mesh.removeFromParent();if(p.original){disposeInstanceSkeletons(p.mesh);releaseSkin(p.original);}}this.projectiles.clear();this.smokes=[];this.fires=[];this.fireMesh.count=0;this.smokeMesh.count=0;this.flashRemaining=0;this.flashExposure=0;this.flash.style.opacity=this.fog.style.opacity='0';for(const b of this.bursts){b.mesh.removeFromParent();b.mesh.geometry.dispose();b.mesh.material.dispose();}this.bursts=[];}
-  dispose(){this.clear();this.fireMesh.removeFromParent();this.fireMesh.dispose();this.fireMesh.geometry.dispose();this.fireMaterial.dispose();this.fireTexture.dispose();this.smokeMesh.removeFromParent();this.smokeMesh.dispose();this.smokeMesh.geometry.dispose();this.smokeMaterial.dispose();this.smokeTexture.dispose();this.grenadeGeometry.dispose();Object.values(this.materials).forEach(m=>m.dispose());this.flash.remove();this.fog.remove();}
+  clear(){
+    this.flight.clear();this.smokes=[];this.fires=[];this.fireMesh.count=0;this.smokeMesh.count=0;
+    this.flashRemaining=0;this.flashExposure=0;this.flash.style.opacity=this.fog.style.opacity='0';
+  }
+  dispose(){this.clear();this.fireMesh.removeFromParent();this.fireMesh.dispose();this.fireMesh.geometry.dispose();this.fireMaterial.dispose();this.fireTexture.dispose();this.smokeMesh.removeFromParent();this.smokeMesh.dispose();this.smokeMesh.geometry.dispose();this.smokeMaterial.dispose();this.smokeTexture.dispose();this.flight.dispose();this.flash.remove();this.fog.remove();}
 }

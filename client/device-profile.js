@@ -90,3 +90,7 @@ export const assetManifestName = () => {
   if (mobileDevice()) return rt?.assetManifestMobileName || 'asset-manifest-mobile.json';
   return rt?.assetManifestName || 'asset-manifest.json';
 };
+
+export function allowOptionalPrefetch(connection = globalThis.navigator?.connection) {
+  return !connection?.saveData && !['slow-2g', '2g', '3g'].includes(connection?.effectiveType);
+}
