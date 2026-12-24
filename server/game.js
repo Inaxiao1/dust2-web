@@ -1,3 +1,4 @@
+import {RoomLifetime} from './room-lifecycle.js';
 import {resolveGunfire} from './gunfire.js';
 export {rayHitPlayer} from './player-hit.js';
 import {isBombSpotted} from './bomb-radar.js';
@@ -146,8 +147,7 @@ export class GameRoom {
     this.poseHistory=new PlayerTimeline(16);
     this.mapBreakables=privateMap?.createBreakables?.()||null;
     this.privateBots=privateMap?.createBots(this)||null;
-    this.disconnectedSessions=new Map();
-    this.emptyExpiresAt=0;
+    this.lifetime=new RoomLifetime({clock});
     this.matchEndedWallAt=0;
   }
 
@@ -225,23 +225,20 @@ export class GameRoom {
     this.desiredBots=this.botCount;syncChallengeRoster(this);this.maybeStart();this.emit('bots_changed',{botCount:this.botCount,desiredBots:this.desiredBots});return {ok:true,botCount:this.botCount};
   }
 
-  pruneDisconnectedSessions(now = this.clock()) {
-    for (const [token, session] of this.disconnectedSessions) {
-      if (now > session.expiresAt) this.disconnectedSessions.delete(token);
-    }
+  reconnectSession(token, playerUid = null) {
+    const saved = this.lifetime.get(token);
+    if (saved && (!saved.playerUid || !playerUid || saved.playerUid === playerUid)) return saved;
   }
 
-  hasValidResumeToken(resumeToken, playerUid = null) {
-    this.pruneDisconnectedSessions();
-    const saved = typeof resumeToken === 'string' && resumeToken ? this.disconnectedSessions.get(resumeToken) : null;
-    return Boolean(saved && (!saved.playerUid || !playerUid || saved.playerUid === playerUid));
+  hasValidResumeToken(token, playerUid = null) {
+    return Boolean(this.reconnectSession(token,playerUid));
   }
 
-  saveReconnectSession(id, graceMs = 30000) {
+  saveReconnectSession(id, graceMs = 30000, options) {
     const player = this.players.get(id);
     if (!player || player.bot || !player.resumeToken || graceMs <= 0) return null;
     const now = this.clock();
-    this.pruneDisconnectedSessions(now);
+    this.lifetime.prune(now);
     const inventory = {};
     for (const [wid, state] of Object.entries(player.inventory || {})) {
       if (wid === 'c4') continue;
@@ -272,19 +269,16 @@ export class GameRoom {
       weaponLoadout: player.weaponLoadout ? normalizeWeaponLoadout(player.weaponLoadout) : null,
       musicKit: player.musicKit,
       wasHost: this.hostId === id,
-      expiresAt: now + graceMs,
     };
-    this.disconnectedSessions.set(player.resumeToken, entry);
+    this.lifetime.reserve(player.resumeToken,entry,graceMs,options);
     return entry;
   }
 
   addHuman(socket, { musicKit, name, team = 'auto', primary = 'auto', skins, agents, weaponLoadout, movementProtocol, shotProtocol, resumeToken = null, playerUid = null }) {
     this.privateMap?.activate?.(this);
-    this.pruneDisconnectedSessions();
     if (this.humanCount >= this.humanCapacity) throw new Error(`房间已满，最多 ${this.humanCapacity} 名玩家。`);
-    const saved = typeof resumeToken === 'string' && resumeToken ? this.disconnectedSessions.get(resumeToken) : null;
-    const canResume = !!saved && (!saved.playerUid || !playerUid || saved.playerUid === playerUid);
-    if (canResume) this.disconnectedSessions.delete(resumeToken);
+    const saved = this.reconnectSession(resumeToken,playerUid);
+    const canResume = !!saved;
     let assigned = canResume ? saved.team : team;
     if(this.botDifficulty==='vitality'&&this.challengeTeamId){
       const friendly=this.teamSides[this.challengeTeamId==='A'?'B':'A'];
@@ -332,7 +326,7 @@ export class GameRoom {
       if (saved.wasHost) this.hostId = id;
     }
     this.players.set(id, player); this.clients.set(id, socket);
-    this.emptyExpiresAt = 0;
+    this.lifetime.joined(saved?.token);
     if(!this.hostId)this.hostId=id;
     if(this.botDifficulty==='vitality'&&!this.challengeTeamId){this.challengeTeamId=player.teamId==='A'?'B':'A';this.desiredBots=Math.max(5,this.desiredBots);}
     if (this.match.status==='ended'||(this.mode === 'defuse' && ['live', 'ended'].includes(this.round.phase))) { player.alive = false; player.health = 0; player.respawnAt = 0; }

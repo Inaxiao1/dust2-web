@@ -618,6 +618,7 @@ function connect() {
         room,
         existing: !!room,
         resumeToken: resume,
+        resumeOnly: Boolean(id && session.recovering),
         weapon,
         password,
       })
@@ -735,7 +736,7 @@ function connect() {
     prediction.reset();
     input.reset({ keepPointer: true });
     const failed = () => stop(e.reason || '连接中断，请重新进入');
-    const retry = e.code !== 4000 && session.retry({ connect, expired: failed, allowInitial: true });
+    const retry = e.code !== 4000 && session.retry({ connect, expired: failed, allowInitial: !id });
     if (!retry) return failed();
     banner('正在恢复连接…');
   };

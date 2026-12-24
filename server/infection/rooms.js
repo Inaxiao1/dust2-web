@@ -1,3 +1,4 @@
+import { RoomLifetime } from '../room-lifecycle.js';
 import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
 import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
@@ -13,6 +14,11 @@ export class Room {
     this.peers = new Map();
     this.round = 0;
     this.frame = 0;
+    this.lifetime = new RoomLifetime({
+      clock: () => Math.round((this.frame * 1000) / tickRate),
+      paddingMs: 2000,
+      onExpire: (peer) => this.release(peer),
+    });
     this.wins = { survivors: 0, infected: 0, draw: 0 };
     this.restart = null;
     this.start();
@@ -63,7 +69,10 @@ export class Room {
   connect(socket, join) {
     if (join.version !== protocol) throw Error('客户端版本不匹配');
     const weapon = Object.hasOwn(arsenals, join.weapon) && join.weapon !== 'deagle' ? join.weapon : 'ak47';
+    this.lifetime.prune();
     let peer = this.peers.get(join.resumeToken);
+    const resumed = Boolean(peer);
+    if (!resumed && join.resumeOnly === true) throw Error('席位已释放，请重新加入房间。');
     if (peer?.socket) throw Error('该席位仍在线');
     if (!peer) {
       const occupied = new Set([...this.peers.values()].map((p) => p.id));
@@ -77,7 +86,7 @@ export class Room {
     peer.views = new Map();
     peer.stream = join.snapshotDelta === 1 && join.ackDelta === 1 ? new SnapshotSender() : null;
     this.resetStream(peer);
-    peer.expires = null;
+    this.lifetime.joined(peer.secret);
     if (!peer.waiting) this.match.link(peer.id, true, peer.weapon);
     socket.send(
       JSON.stringify({
@@ -86,33 +95,31 @@ export class Room {
         ackDelta: peer.stream ? 1 : 0,
         id: peer.id,
         resumeToken: peer.secret,
+        reconnectGraceMs: infectionRules.grace * 1000,
+        resumed,
         room: this.key,
         version: protocol,
       })
     );
     return peer;
   }
+  release(peer) {
+    if (peer.socket || this.peers.get(peer.secret) !== peer) return;
+    this.peers.delete(peer.secret);
+    if (!peer.waiting && this.match.state.phase === 'warmup') {
+      this.match.link(peer.id, true);
+      this.match.actors.get(peer.id).bot = true;
+    }
+  }
   disconnect(peer, socket, left = false) {
-    if (peer.socket !== socket) return;
+    if (peer.socket !== socket || this.peers.get(peer.secret) !== peer) return;
     peer.socket = null;
     peer.stream = null;
     peer.views.clear();
-    // Intentional exits do not reserve a seat. A live round still admits
-    // replacements only as spectators. During warmup the bot can resume.
-    if (left) {
-      this.peers.delete(peer.secret);
-      if (!peer.waiting) {
-        const warm = this.match.state.phase === 'warmup';
-        this.match.link(peer.id, warm);
-        if (warm) this.match.actors.get(peer.id).bot = true;
-      }
-      return;
-    }
-    if (peer.waiting) this.peers.delete(peer.secret);
-    else {
-      this.match.link(peer.id, false);
-      peer.expires = this.frame + 1 + infectionRules.grace * tickRate;
-    }
+    if (!peer.waiting) this.match.link(peer.id, false);
+    if (left) this.release(peer);
+    else this.lifetime.reserve(peer.secret, peer, infectionRules.grace * 1000);
+    if (![...this.peers.values()].some((p) => p.socket)) this.lifetime.vacant();
   }
   input(peer, msg) {
     if (peer.waiting || !peer.socket || this.peers.get(peer.secret) !== peer) return false;
@@ -130,12 +137,9 @@ export class Room {
   advance() {
     this.frame++;
     if (this.restart !== null && this.frame >= this.restart) this.start();
+    // Return an expired warmup seat to its bot before advancing the round.
+    this.lifetime.prune();
     this.match.step();
-    for (const [secret, peer] of this.peers) {
-      if (peer.socket || this.frame < peer.expires) continue;
-      // A departed player cannot be replaced mid-round. Free the reservation for next round.
-      if (peer.waiting || this.match.state.phase !== 'warmup') this.peers.delete(secret);
-    }
     if (this.match.state.winner && this.restart === null) {
       this.wins[this.match.state.winner]++;
       this.restart = this.frame + tickRate * 6;

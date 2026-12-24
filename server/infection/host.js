@@ -1,3 +1,4 @@
+import { leftMatch, retireVacantRoom } from '../room-lifecycle.js';
 import { createRoomLoop } from '../room-loop.js';
 import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
 import { releaseNotices } from '../../scripts/release-notices.mjs';
@@ -294,9 +295,8 @@ async function createHost({
     socket.on('close', (code, reason) => {
       clearTimeout(timeout);
       if (!peer) return;
-      const left = code === 1000 && reason.toString() === 'leave';
-      room.disconnect(peer, socket, left);
-      if (left && !room.peers.size && rooms.get(room.key) === room) rooms.delete(room.key);
+      room.disconnect(peer, socket, leftMatch(code, reason));
+      retireVacantRoom(rooms, room.key, room);
     });
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(4000, '仅接受 JSON');
@@ -321,6 +321,15 @@ async function createHost({
                   type: 'error',
                   code: 'ROOM_GONE',
                   message: '房间已经关闭，请返回大厅重新选择',
+                })
+              );
+            }
+            if (msg.resumeOnly === true && !room.peers.has(msg.resumeToken)) {
+              return socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'RESUME_EXPIRED',
+                  message: '席位已释放，请重新加入房间。',
                 })
               );
             }
@@ -378,16 +387,8 @@ async function createHost({
         }
       }
     },
-    active(room, key, wall, now) {
-      if (![...room.peers.values()].some((p) => p.socket)) {
-        room.emptySince ??= now;
-        if (now - room.emptySince > 14000) {
-          rooms.delete(key);
-          return false;
-        }
-      } else room.emptySince = null;
-      return true;
-    },
+    // Actors still advance during the grace period, even when the room is empty.
+    active: (room, key, wall) => !retireVacantRoom(rooms, key, room, wall),
     advance: (room) => room.advance(),
     publish: (room, wall) => room.publish(wall),
     onError(err, room, key) {

@@ -372,3 +372,81 @@ test('Federated /perf gateway + Go Control Plane + Battle Worker full quick-join
   assert.equal(w2.room, qj1.roomCode);
   assert.equal(worker.rooms.get(qj1.roomCode).humanCount, 2);
 });
+
+test('Last voluntary exit keeps another player’s unexpired reconnect state and releases its own', async (t) => {
+  const app = await startGameServer({ port: 0, host: '127.0.0.1', reconnectGraceMs: 5000 });
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await app.close();
+  });
+  const join = async (name, resumeToken) => {
+    const client = await openClient('ws://127.0.0.1:' + app.port + '/ws');
+    sockets.push(client.ws);
+    client.send({
+      type: 'join',
+      name,
+      room: 'LEAVE5',
+      mode: 'deathmatch',
+      bots: 0,
+      playerUid: name,
+      reconnect: true,
+      existing: name === 'Guest' || !!resumeToken,
+      resumeToken,
+      resumeOnly: !!resumeToken,
+      rulesVersion: RULES_VERSION,
+      assetVersion: ASSET_VERSION,
+    });
+    const { parsed } = await client.waitFor((m) => m.type === 'welcome' || m.type === 'error');
+    assert.equal(parsed.type, 'welcome');
+    return parsed;
+  };
+  const one = await join('Host');
+  const two = await join('Guest');
+  const room = app.rooms.get('LEAVE5');
+  const player = room.players.get(one.id);
+  player.kills = 7;
+  player.money = 2450;
+  room.giveWeapon(player, 'awp');
+  const dropped = once(room.clients.get(one.id), 'close');
+  sockets[0].terminate();
+  await dropped;
+  assert.equal(room.humanCount, 1);
+  assert.ok(room.hasValidResumeToken(one.resumeToken, 'Host'));
+  const left = once(room.clients.get(two.id), 'close');
+  sockets[1].close(1000, 'leave');
+  await left;
+  assert.ok(!room.hasValidResumeToken(two.resumeToken, 'Guest'));
+  assert.ok(room.lifetime.empty);
+  assert.equal(app.rooms.get('LEAVE5'), room);
+  const stale = await openClient('ws://127.0.0.1:' + app.port + '/ws');
+  t.after(() => stale.ws.terminate());
+  stale.send({
+    type: 'join',
+    name: 'Guest',
+    playerUid: 'Guest',
+    room: 'LEAVE5',
+    mode: 'deathmatch',
+    reconnect: true,
+    existing: true,
+    resumeOnly: true,
+    resumeToken: two.resumeToken,
+    rulesVersion: RULES_VERSION,
+    assetVersion: ASSET_VERSION,
+  });
+  assert.equal((await stale.waitFor((m) => m.type === 'error')).parsed.code, 'RESUME_EXPIRED');
+  stale.ws.terminate();
+  assert.equal(room.humanCount, 0);
+  const back = await join('Host', one.resumeToken);
+  assert.ok(back.resumed);
+  const restored = room.players.get(back.id);
+  assert.equal(restored.kills, 7);
+  assert.equal(restored.money, 2450);
+  assert.ok(restored.inventory.awp);
+  assert.equal(room.lifetime.empty, false);
+  assert.ok(!room.hasValidResumeToken(one.resumeToken, 'Host'));
+  const final = once(room.clients.get(back.id), 'close');
+  sockets[2].close(1000, 'leave');
+  await final;
+  assert.equal(app.rooms.has('LEAVE5'), false);
+});

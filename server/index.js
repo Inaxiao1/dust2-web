@@ -16,6 +16,7 @@ import {BOT_DIFFICULTIES,normalizeBotDifficulty} from '../shared/bot-difficulty.
 import { botCount, isAllowedWinTarget, QUICK_JOIN_WIN_TARGETS } from '../shared/match-rules.js';
 import { initPhysics } from '../shared/physics.js';
 import {MAP} from '../shared/map-data.js';
+import { leftMatch, retireVacantRoom } from './room-lifecycle.js';
 import { createRoomLoop } from './room-loop.js';
 import { GameRoom, TICK_RATE, SNAPSHOT_RATE } from './game.js';
 import {CLIENT_BUILD,RULES_VERSION,ASSET_VERSION,compatibilityError} from '../shared/online-build.js';
@@ -712,6 +713,16 @@ export async function startGameServer({
         if (!settings.room) settings.room = newRoomCode(rooms);
         let room = rooms.get(settings.room), created = false;
         if(effectiveMsg.existing===true&&!room){error(socket,'ROOM_GONE','房间已经关闭，请在大厅选择有玩家的房间。');return;}
+        // Automatic recovery cannot silently turn a temporary disconnection
+        // into a second player or a fresh scoreboard entry.
+        if (effectiveMsg.resumeOnly === true && !room?.hasValidResumeToken(settings.resumeToken,settings.playerUid)) {
+          if (settings.resumeToken && room && [...room.clients.values()].some(s=>s.resumeToken===settings.resumeToken)) {
+            socket.close(4010,'原连接正在释放');
+          } else {
+            error(socket,'RESUME_EXPIRED','席位已释放，请重新加入房间。');
+          }
+          return;
+        }
         if (room && effectiveMsg.existing === true && !room.joinable) {
           error(socket,'ROOM_UNAVAILABLE','房间已满或对局已结束，请在大厅重新选择。'); return;
         }
@@ -791,6 +802,7 @@ export async function startGameServer({
             mode: room.mode,
             touchMode: msg.touchMode === 1,
             onKick: ({ message }) => {
+              socket.matchKicked = true;
               error(socket, 'ANTICHEAT_KICK', message || '检测到异常作弊行为，当前连接已断开。');
               setTimeout(() => { try { socket.close(1008, 'Anti-cheat'); } catch {} }, 40);
             },
@@ -888,24 +900,23 @@ export async function startGameServer({
         if (!result.ok) error(socket, 'BUY_REJECTED', result.message); else send(socket, { type: 'purchase', ...result });
       } else error(socket, 'UNKNOWN_MESSAGE', '不支持的消息类型。');
     });
-    socket.on('close', (code) => {
+    socket.on('close', (code,reason) => {
       if (socket.playerId) {
         telemetry.finishSession(socket.playerId, socket.afkKicked ? 'afk_kick' : (code === 1000 ? 'normal' : `code_${code}`));
         antiCheat.endSession(socket.playerId);
       }
-      const room = rooms.get(socket.roomCode); if (!room) return;
+      const room = rooms.get(socket.roomCode);
+      if (!room || room.clients.get(socket.playerId)!==socket) return;
       const matchEnded = room.match?.status === 'ended' || room.round?.phase === 'matchEnded';
-      const abnormalDrop = !socket.afkKicked && !matchEnded && socket.reconnectOptIn && code !== 1000 && reconnectGraceMs > 0;
-      if (!socket.afkKicked && !matchEnded && reconnectGraceMs > 0 && (room.humanCount > 1 || abnormalDrop)) {
-        room.saveReconnectSession(socket.playerId, reconnectGraceMs);
+      const eligible = !socket.afkKicked && !socket.matchKicked && !matchEnded && reconnectGraceMs > 0 && !leftMatch(code,reason);
+      const keepRoom = socket.reconnectOptIn && code !== 1000;
+      if (eligible && (room.humanCount > 1 || keepRoom)) {
+        room.saveReconnectSession(socket.playerId, reconnectGraceMs, {keepRoom});
       }
       room.removePlayer(socket.playerId);
       if (!room.humanCount) {
-        if (abnormalDrop) {
-          room.emptyExpiresAt = Date.now() + reconnectGraceMs;
-        } else {
-          rooms.delete(room.code);
-        }
+        room.lifetime.vacant();
+        retireVacantRoom(rooms,room.code,room);
       } else {
         room.ensureBots();
         room.maybeStart();
@@ -916,14 +927,9 @@ export async function startGameServer({
   const tickTimer = createRoomLoop({
     rooms, tickRate:TICK_RATE, snapshotRate:SNAPSHOT_RATE,
     active(room,code,nowWall){
-      if (!room.humanCount && room.emptyExpiresAt) {
-        if (nowWall >= room.emptyExpiresAt) {
-          rooms.delete(code);
-          reporter?.reportNow();
-        }
-        return false;
-      }
-      return true;
+      if (!room.lifetime.empty) return true;
+      if (retireVacantRoom(rooms,code,room,nowWall)) reporter?.reportNow();
+      return false;
     },
     advance(room,dt,tickNumber,nowWall){
       room.tick(dt);
@@ -1059,7 +1065,7 @@ export async function startGameServer({
       if (nowSec > exp) usedJTIs.delete(jti);
     }
     for (const [code, room] of rooms) {
-      room.pruneDisconnectedSessions(nowMs);
+      room.lifetime.prune(nowMs);
       if (matchEndCleanupMs > 0 && room.match?.status === 'ended' && room.matchEndedWallAt > 0 && nowMs - room.matchEndedWallAt >= matchEndCleanupMs) {
         rooms.delete(code);
         for (const sock of room.clients.values()) {
@@ -1067,10 +1073,6 @@ export async function startGameServer({
         }
         reporter?.reportNow();
         continue;
-      }
-      if (!room.humanCount && room.emptyExpiresAt && nowMs >= room.emptyExpiresAt) {
-        rooms.delete(code);
-        reporter?.reportNow();
       }
     }
     for (const socket of wss.clients) {
