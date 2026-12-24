@@ -1,14 +1,17 @@
+import { stepRole } from '../../shared/infection-physics.js';
+import { packMovementState } from '../../shared/movement-commands.js';
 import { tickTime } from '../../shared/snapshot-view.js';
 import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
 import { canTeamUseWeapon, normalizeWeapon, WEAPONS } from '../../shared/weapons.js';
-import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
+import { createPlayerState, isHullClear } from '../../shared/physics.js';
 import { shotPose, loadout, selectWeapon, combat, Drops, infectionUtility, push } from './combat.js';
 import { spawnFor } from './maps.js';
 import { defenses, think } from './bots.js';
 
 const dt = 1 / tickRate;
+const speedScale = (a, now) => a.spec.speed * (now < a.slowUntil ? a.slow : 1) * (1 + 0.025 * (a.state.level - 1));
 const live = (a) => a.state.status === 'alive';
 const fixed = (n) => Math.round(n * 100) / 100;
 const clamp = (n, limit) => (Number.isFinite(n) ? Math.max(-limit, Math.min(limit, n)) : 0);
@@ -275,10 +278,8 @@ export class InfectionMatch {
         a.edges = {};
       }
       const { body: b, input: i, spec } = a;
-      const jumping = b.grounded;
-      const scale = spec.speed * (now < a.slowUntil ? a.slow : 1) * (1 + 0.025 * (a.state.level - 1));
-      stepPlayer(b, { ...i, speedScale: scale }, dt);
-      if (jumping && !b.grounded && b.vy > JUMP_SPEED - 1) b.vy += JUMP_SPEED * (Math.sqrt(spec.jump) - 1);
+      const scale = speedScale(a, now);
+      stepRole(b, { ...i, speedScale: scale }, spec.jump);
       if (b.outOfWorld || b.y < -8) this.relocate(a);
       if (i.skill && spec.skill && fighting) queue(a, null, spec.skill);
     }
@@ -390,6 +391,8 @@ export class InfectionMatch {
       cooldown: Math.max(0, Math.ceil(a.state.readyAt - this.state.time)),
       pickup: a.picking?.at,
       seq: a.lastSeq,
+      move: packMovementState(a.body),
+      speedScale: speedScale(a, this.state.time),
     };
   }
 }

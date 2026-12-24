@@ -1,6 +1,6 @@
 import { getStaticRuntime } from '../../shared/static-runtime.js';
 import { fetchAssetDownload } from '../download-origin.js';
-import { MeshBVH } from 'three-mesh-bvh';
+import { arenaPositions, initArenaPhysics } from '../../shared/infection-physics.js';
 import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
 import { InfectionWeapons } from './guns.js';
@@ -72,6 +72,7 @@ export async function arena(scene, renderer, map, touch, signal) {
     scene.add(ladder);
   }
   if (map.boxes) {
+    initArenaPhysics(map);
     for (const [x, y, z, w, h, d] of map.boxes) {
       const b = new T.Mesh(
         new T.BoxGeometry(w, h, d),
@@ -89,6 +90,7 @@ export async function arena(scene, renderer, map, touch, signal) {
   const world = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), new URL('.', url).href))
     .scene;
   if (signal?.aborted) return;
+  initArenaPhysics(map, arenaPositions(world, map.exclude, map.walls));
   const ao = map.ao ? atob(map.ao) : '';
   const groups = new Map();
   let offset = 0;
@@ -156,41 +158,6 @@ export async function arena(scene, renderer, map, touch, signal) {
   scene.traverse((o) => {
     if (o.isMesh && !map.exclude.includes(o.name)) o.receiveShadow = o.castShadow = true;
   });
-}
-
-// Capture the static map before adding characters. Indirect indexing keeps
-// the baked geometry and material groups intact. Desktop never builds the trees.
-export function mapSight(scene, exclude = []) {
-  scene.updateMatrixWorld(true);
-  const meshes = [];
-  scene.traverse((o) => {
-    if (o.isMesh && o.visible && !exclude.includes(o.name) && o.geometry?.attributes.position)
-      meshes.push({
-        geometry: o.geometry,
-        inverse: o.matrixWorld.clone().invert(),
-        matrix: o.matrixWorld.clone(),
-      });
-  });
-  const trees = new Map(),
-    worldRay = new T.Ray(),
-    local = new T.Ray();
-  return (origin, direction, limit) => {
-    worldRay.origin.copy(origin);
-    worldRay.direction.copy(direction);
-    for (const { geometry, inverse, matrix } of meshes) {
-      local.copy(worldRay).applyMatrix4(inverse);
-      if (!geometry.boundingBox) geometry.computeBoundingBox();
-      if (!local.intersectsBox(geometry.boundingBox)) continue;
-      if (!trees.has(geometry))
-        trees.set(geometry, new MeshBVH(geometry, { indirect: true, targetLeafSize: 16 }));
-      const hit = trees.get(geometry).raycastFirst(local, T.DoubleSide);
-      if (hit) {
-        const distance = hit.point.applyMatrix4(matrix).distanceTo(worldRay.origin);
-        if (distance < limit - 0.03) return distance;
-      }
-    }
-    return null;
-  };
 }
 
 // Merge rigid parts once, share one geometry per silhouette, never clone textures per player.

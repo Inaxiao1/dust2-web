@@ -1,12 +1,12 @@
 import {movementState,simulateMove,MOVEMENT_DT,MAX_MOVE_BATCH} from '../shared/movement-commands.js';
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 export class MovementPrediction{
- constructor(){this.reset();}
+ constructor(simulate=simulateMove){this.simulate=simulate;this.reset();}
  reset(p){this.history=[];this.unsent=[];this.nextId=0;this.ack=0;this.previous=p?movementState(p):null;this.offset={x:0,y:0,z:0};this.corrections=0;this.maxCorrection=0;}
  step(p,input,canMove=true){
   this.previous=movementState(p);
   const move={id:++this.nextId,lifeId:p.lifeId,forward:input.forward,right:input.right,yaw:input.yaw,pitch:input.pitch,speedScale:input.speedScale||1,jump:input.jump,jumpId:input.jumpId,crouch:input.crouch,walk:input.walk};
-  simulateMove(p,move,{canMove});this.history.push({move,canMove});this.unsent.push(move);
+  this.simulate(p,move,{canMove});this.history.push({move,canMove});this.unsent.push(move);
   if(this.history.length>64)this.history.shift();if(this.unsent.length>16)this.unsent.shift();
  }
  packet(){return this.unsent.splice(0,MAX_MOVE_BATCH);}
@@ -18,7 +18,7 @@ export class MovementPrediction{
   const old={x:p.x,y:p.y,z:p.z},oldPrevious=this.previous;
   Object.assign(p,authoritative.movementState);
   let previous=movementState(p);
-  for(const h of this.history){previous=movementState(p);simulateMove(p,h.move,{canMove:h.canMove});}
+  for(const h of this.history){previous=movementState(p);this.simulate(p,h.move,{canMove:h.canMove});}
   this.previous=previous;
   const error=distance(old,p);this.maxCorrection=Math.max(this.maxCorrection,error);
   if(error>.002)this.corrections++;

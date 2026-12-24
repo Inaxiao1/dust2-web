@@ -1,3 +1,7 @@
+import { unpackMovementState } from '../../shared/movement-commands.js';
+import { MovementPrediction } from '../movement-prediction.js';
+import { stepRole } from '../../shared/infection-physics.js';
+import { raycastWorld } from '../../shared/physics.js';
 import { replaceRoomUrl } from '../room-history.js';
 import WeaponWorker from '../remote-weapon-worker.js?worker&inline';
 import { RemoteWeaponGeometry } from '../remote-weapon-geometry.js';
@@ -23,8 +27,8 @@ import { Crosshair } from '../crosshair.js';
 import { WeaponShop } from '../shop.js';
 import { readLocalEquipment } from '../toy-cloud-progress.js';
 import * as T from 'three';
-import { infectionRules, supplies, infectionShopWeapons } from '../../shared/infection.js';
-import { actors, arena, prepareAssets, mapSight } from './visuals.js';
+import { tickRate, infectionRules, supplies, infectionShopWeapons } from '../../shared/infection.js';
+import { actors, arena, prepareAssets } from './visuals.js';
 import { controls } from './input.js';
 import './interface.css';
 
@@ -205,7 +209,12 @@ export function createInfectionRound({
       !(meData?.kit?.reload > state.time)
     );
   }
-  function send() {
+  // Only the fixed 30 Hz send advances physics. Button edges also send immediately.
+  let predictedBody, movedAt = 0;
+  const movement = new MovementPrediction((body, move) =>
+    stepRole(body, { ...move, speedScale: meData.speedScale }, config.catalog[me.role].jump)
+  );
+  function send(fixedStep = false) {
     if (!connected || !me || waiting || me.status !== 'alive' || !canSend()) return;
     const packet = snapshots.attach(input.packet());
     packet.pitch = aimPitch(packet.pitch, recoil);
@@ -218,6 +227,12 @@ export function createInfectionRound({
       ...renderedView,
       ...packet,
     });
+    if (fixedStep === true && predictedBody && time() - lastFrame < 0.3 && movement.history.length < 9) {
+      movement.nextId = seq - 1;
+      movement.step(predictedBody, packet);
+      movement.packet();
+      movedAt = time();
+    }
     // Predict the trigger edge immediately. Held shots follow the server's
     // authoritative cadence, including interrupted reloads and switch lockout.
     const held = packet.fire;
@@ -657,6 +672,15 @@ export function createInfectionRound({
       input.shop(false);
     }
     const key = [state.round, id, me.life, waiting].join('/');
+    const movementState = unpackMovementState(meData?.move);
+    if (waiting || me.status !== 'alive' || !movementState) predictedBody = null;
+    else if (!predictedBody || key !== life) {
+      predictedBody = { ...movementState, lifeId: me.life };
+      movement.reset(predictedBody);
+      movedAt = 0;
+    } else {
+      movement.reconcile(predictedBody, { movementAck: meData.seq, movementState });
+    }
     if (key !== life) {
       renderedView = null;
       remotePlayers.clear();
@@ -681,6 +705,7 @@ export function createInfectionRound({
     return true;
   }
   function disconnected() {
+    predictedBody = null;
     renderedView = null;
     remotePlayers.clear();
     connected = false;
@@ -703,10 +728,12 @@ export function createInfectionRound({
     }
     const observer = waiting || me.status !== 'alive';
     // Render, aim assistance and the server's hit query use the same pose.
-    // Keep the local camera and live status on the latest authoritative frame.
+    // Predict only the local body. Remote players and spectators retain server poses.
     const players = remotePlayers.samplePoses(performance.now(), roster.players);
     const target = observedPlayer(players);
-    const eye = eyePosition({ ...target, crouch: target.height < 1.6 });
+    const local = !observer && connected && predictedBody && t - lastFrame < 0.3;
+    const pose = local ? { ...predictedBody, ...movement.render(predictedBody, (t - movedAt) * tickRate, dt) } : target;
+    const eye = eyePosition({ ...pose, crouch: pose.height < 1.6 });
     const dest = new T.Vector3(eye.x, eye.y, eye.z);
     recoil = decayKick(recoil, dt);
     input.motion(dt, !observer && connected, {
@@ -716,7 +743,7 @@ export function createInfectionRound({
       snapshotAge: Math.max(0, (t - lastFrame) * 1000),
       recoil,
     });
-    if (dest.distanceToSquared(camera.position) > 5) camera.position.copy(dest);
+    if (local || dest.distanceToSquared(camera.position) > 5) camera.position.copy(dest);
     else camera.position.lerp(dest, 1 - Math.exp(-dt * 23));
     camera.rotation.set(
       observer ? target.pitch : aimPitch(input.angles.pitch, recoil),
@@ -803,7 +830,7 @@ export function createInfectionRound({
       prepareAssets(config.models, entry),
     ]);
     if (entry.aborted) return;
-    sight = mapSight(world, config.map.exclude);
+    sight = raycastWorld;
     const weaponGeometry = new RemoteWeaponGeometry(() => new WeaponWorker());
     models = actors(world, camera, config.catalog, sources, touch, weaponGeometry, gunScene, gunCamera);
 

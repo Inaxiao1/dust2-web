@@ -873,3 +873,32 @@ test('lethal head hit carries its own weapon and head flag through the down even
   assert.equal(down.head, true);
   assert.equal(down.weapon, 'awp');
 });
+
+test('private movement acknowledgments replay delayed role inputs without changing jump height', async () => {
+  const { MovementPrediction } = await import('../client/movement-prediction.js');
+  const { stepRole } = await import('../shared/infection-physics.js');
+  const { unpackMovementState } = await import('../shared/movement-commands.js');
+  const map = await loadMap('depot', root);
+  const m = new InfectionMatch({ map });
+  for (const a of m.actors.values()) m.link(a.id, true);
+  step(m, 450);
+  for (const role of ['scout', 'carrier', 'alpha']) {
+    const a = [...m.actors.values()].find(a => a.spec.base === role);
+    const pred = new MovementPrediction((body, input) => stepRole(body, input, a.spec.jump));
+    const local = { ...unpackMovementState(m.personal(a.id).move), lifeId: a.state.life };
+    pred.reset(local);
+    const delayed = [];
+    for (let id = 1; id <= 12; id++) {
+      const move = { yaw: 0, pitch: 0, jump: id === 2, forward: 1, right: 0, speedScale: a.spec.speed };
+      pred.step(local, move);
+      assert.ok(m.input(a.id, { ...move, seq: id, life: a.state.life, round: m.round }));
+      m.step();
+      const own = m.personal(a.id);
+      delayed.push({ movementState: unpackMovementState(JSON.parse(JSON.stringify(own.move))), movementAck: own.seq });
+      if (delayed.length > 4) pred.reconcile(local, delayed.shift());
+      for (const k of ['x','y','z']) assert.ok(Math.abs(local[k] - a.body[k]) < 1e-5, role + ' ' + k);
+    }
+    assert.equal(pred.history.length, 4);
+    assert.ok(!m.snapshot().players.some(p => p.move));
+  }
+});

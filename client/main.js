@@ -20,7 +20,7 @@ import {normalizeVideo,viewportSize} from '../shared/video-settings.js';
 import {TouchControls,mountTouchSettings} from './touch-controls.js';
 import {shouldTryUnadjustedPointerLock,shouldTryPointerRawUpdate} from '../shared/touch-input.js';
 import {PointerLockLookFilter} from '../shared/pointer-lock-filter.js';
-import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,requestElementPointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
+import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,acquirePointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
 import {mountLobby} from './lobby.js';
 import {preferences} from './persistence.js';
 import {MatchAudio,mountMusicSettings} from './match-audio.js';
@@ -31,7 +31,7 @@ import './controls.css';
 import './interface.css';
 import './mw-design-system.css';
 import './cs2-hud.css';
-import { GameControls, formatBinding } from './controls.js';
+import { GameControls, movementInput, formatBinding } from './controls.js';
 import { DesktopShortcutGuard } from './shortcut-guard.js';
 import { createClientIntegrity } from './integrity.js';
 import { hexToKeyBytes } from '../shared/input-envelope.js';
@@ -314,7 +314,7 @@ function infectionMatch(){
         return round.stop('未能读取房间密码，请返回大厅重新创建');
       await round.prepare();
       if(entry.aborted)return;
-      inputTimer=setInterval(round.send,1000/tickRate);
+      inputTimer=setInterval(()=>round.send(true),1000/tickRate);
       watchdog=setInterval(()=>{
         if(socket&&!$('match-password-prompt')&&(!matchSession.remainingMs||performance.now()-lastFrame>5000))socket.close();
       },1000);
@@ -868,7 +868,7 @@ function currentInput(){
   // until simulation consumes it, just as jump/reload IDs survive between ticks.
   const utility=slot===4;
   if(!enabled||utility)pendingFirePress=false;else if(firePressed)pendingFirePress=true;
-  return {seq:++seq,forward:moving?THREE.MathUtils.clamp(Number(controls.down('forward'))-Number(controls.down('back'))+(touchControls?.axes.forward||0),-1,1):0,right:moving?THREE.MathUtils.clamp(Number(controls.down('right'))-Number(controls.down('left'))+(touchControls?.axes.right||0),-1,1):0,yaw:lookYaw,pitch:aimPitch(lookPitch,recoil),jump:moving&&controls.down('jump'),jumpId,crouch:moving&&controls.down('crouch'),walk:moving&&controls.down('walk'),fire:enabled&&(utility?controls.down('fire'):(mouseFire||pendingFirePress)),fire2:enabled&&(utility||self?.weapon==='knife'||self?.weapon==='revolver')&&(controls.down('altFire')||pendingAltFirePress),cancelGrenade:utility&&!enabled,reload:enabled&&controls.down('reload'),reloadId,slot,utilityId,zoomLevel,speedScale:weaponSpeedScale(self?.weapon,zoomLevel),interact:equipmentControlsEnabled()&&controls.down('interact'),viewTime:remotePlayers.viewTime||null};
+  return {seq:++seq,...movementInput(controls,touchControls,moving),yaw:lookYaw,pitch:aimPitch(lookPitch,recoil),jumpId,fire:enabled&&(utility?controls.down('fire'):(mouseFire||pendingFirePress)),fire2:enabled&&(utility||self?.weapon==='knife'||self?.weapon==='revolver')&&(controls.down('altFire')||pendingAltFirePress),cancelGrenade:utility&&!enabled,reload:enabled&&controls.down('reload'),reloadId,slot,utilityId,zoomLevel,speedScale:weaponSpeedScale(self?.weapon,zoomLevel),interact:equipmentControlsEnabled()&&controls.down('interact'),viewTime:remotePlayers.viewTime||null};
 }
 function resetScope(){zoomLevel=0;scoped=false;resumeZoom=0;zoomResumeAt=0;}
 function zoomFov(){return getWeapon(self?.weapon).zoomFovs?.[zoomLevel]||CS2_BASE_FOV;}
@@ -1693,47 +1693,6 @@ function closeBattleOverlays(){
   progressionUI.close();
   caseMenu.close();
 }
-function trySinglePointerLock(options,timeoutMs=1800){
-  return new Promise(resolve=>{
-    if(getPointerLockElement()===canvas){resolve({ok:true});return;}
-    if(!supportsElementPointerLock(canvas)){resolve({ok:false,reason:'unsupported',errorName:'Unsupported'});return;}
-    let settled=false;
-    const changeEvents=['pointerlockchange','webkitpointerlockchange','mozpointerlockchange'];
-    const errorEvents=['pointerlockerror','webkitpointerlockerror','mozpointerlockerror'];
-    const finish=result=>{
-      if(settled)return;
-      settled=true;
-      clearTimeout(timer);
-      for(const ev of changeEvents)document.removeEventListener(ev,onChange);
-      for(const ev of errorEvents)document.removeEventListener(ev,onError);
-      resolve(result);
-    };
-    const onChange=()=>{if(getPointerLockElement()===canvas)finish({ok:true});};
-    const onError=()=>{finish({ok:false,reason:'pointerlockerror',errorName:'PointerLockError'});};
-    for(const ev of changeEvents)document.addEventListener(ev,onChange);
-    for(const ev of errorEvents)document.addEventListener(ev,onError);
-    const timer=setTimeout(()=>{
-      finish(getPointerLockElement()===canvas?{ok:true}:{ok:false,reason:'timeout',errorName:'TimeoutError'});
-    },timeoutMs);
-    let pending;
-    try{
-      pending=requestElementPointerLock(canvas,options);
-    }catch(err){
-      finish({ok:false,reason:'throw',errorName:err?.name||'Error',message:err?.message||''});
-      return;
-    }
-    if(pending&&typeof pending.then==='function'){
-      pending.then(()=>{
-        queueMicrotask(()=>{
-          if(getPointerLockElement()===canvas){finish({ok:true});return;}
-          setTimeout(()=>{if(getPointerLockElement()===canvas)finish({ok:true});},60);
-        });
-      },err=>{
-        finish({ok:false,reason:'reject',errorName:err?.name||'Error',message:err?.message||''});
-      });
-    }
-  });
-}
 function clearEscCooldownHint(){
   if(escCooldownTimer){clearInterval(escCooldownTimer);escCooldownTimer=0;}
 }
@@ -1757,41 +1716,12 @@ function startEscCooldownHint(){
   tick();
   escCooldownTimer=setInterval(tick,120);
 }
-async function requestCanvasPointerLock(attempt,{fastTimeout=false}={}){
-  const plainTimeout=fastTimeout?300:1200;
-  if(rawInputEnabled&&unadjustedLockSupported){
-    attempt.mode='raw';
-    const rawRes=await trySinglePointerLock({unadjustedMovement:true},300);
-    if(rawRes.ok||pendingLock!==attempt)return rawRes;
-    // Chrome rejects pointer lock with SecurityError ("exited the lock") during its ~1.3s Esc cooldown.
-    // Never permanently downgrade raw input on a transient Esc cooldown.
-    if(/exited the lock/i.test(rawRes.message||'')){
-      return rawRes;
-    }
-    const explicitUnsupported=rawRes.errorName==='NotSupportedError'||rawRes.errorName==='TypeError';
-    const rawSecurityErr=rawRes.errorName==='SecurityError';
-    attempt.mode='standard';
-    const plainRes=await trySinglePointerLock(null,plainTimeout);
-    if(pendingLock!==attempt)return plainRes;
-    if(plainRes.ok){
-      unadjustedLockSupported=false;
-      settingsUI.syncMouse();
-      return plainRes;
-    }
-    if(/exited the lock/i.test(plainRes.message||'')){
-      return plainRes;
-    }
-    // Only permanently downgrade if unadjustedMovement explicitly errored as unsupported
-    // or failed with a non-SecurityError when it has never succeeded (never downgrade on
-    // SecurityError from missing user gesture, e.g. Escape closing a menu).
-    if(explicitUnsupported||(!unadjustedLockVerified&&!rawSecurityErr&&plainRes.errorName!=='SecurityError')){
-      unadjustedLockSupported=false;
-      settingsUI.syncMouse();
-      return {...plainRes,unadjustedFallbackRetry:true};
-    }
-    return plainRes;
-  }
-  return trySinglePointerLock(null,plainTimeout);
+function requestCanvasPointerLock(attempt,{fastTimeout=false}={}){
+  return acquirePointerLock(canvas,attempt,{
+    fastTimeout, raw:rawInputEnabled&&unadjustedLockSupported, verified:unadjustedLockVerified,
+    current:()=>pendingLock===attempt,
+    downgrade(){unadjustedLockSupported=false;settingsUI.syncMouse();}
+  });
 }
 document.addEventListener('fullscreenchange',()=>{
   // Permission UI can delay the actual transition beyond the original click.

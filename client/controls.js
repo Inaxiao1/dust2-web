@@ -309,3 +309,14 @@ export class GameControls {
     this.visibilityTarget?.removeEventListener('visibilitychange', this.visibilityHandler); this.listeners.clear();
   }
 }
+
+// Mix keyboard and stick once, before prediction and network serialization.
+export function movementInput(keys, touch, enabled) {
+  const axis = (name, positive, negative) => enabled
+    ? Math.max(-1, Math.min(1, Number(keys.down(positive)) - Number(keys.down(negative)) + (touch?.axes[name] || 0)))
+    : 0;
+  return {
+    forward: axis('forward', 'forward', 'back'), right: axis('right', 'right', 'left'),
+    jump: enabled && keys.down('jump'), crouch: enabled && keys.down('crouch'), walk: enabled && keys.down('walk'),
+  };
+}

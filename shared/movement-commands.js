@@ -3,6 +3,10 @@ export const MOVEMENT_HZ=60, MOVEMENT_DT=1/MOVEMENT_HZ, MAX_MOVE_BATCH=8, MAX_MO
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fields=['x','y','z','vx','vy','vz','yaw','pitch','grounded','objectiveLocked','crouch','height','lastJump','lastJumpId','jumpBufferRemaining','stepDistance','outOfWorld','ladderId','ladderCooldown','ladderExit'];
 export const movementState=p=>Object.fromEntries(fields.map(key=>[key,p[key]]));
+// Positional fields are private, ordered exactly like the prediction history.
+export const packMovementState=p=>fields.map(key=>p[key]);
+export const unpackMovementState=values=>Array.isArray(values)&&values.length===fields.length
+  ? Object.fromEntries(fields.map((key,i)=>[key,values[i]])) : null;
 export function sanitizeMoves(raw){
  if(!Array.isArray(raw)||raw.length>MAX_MOVE_BATCH)return [];
  return raw.filter(m=>m&&Number.isSafeInteger(m.id)&&m.id>0&&m.id<=2147483647&&Number.isSafeInteger(m.lifeId)&&m.lifeId>0&&['forward','right','yaw','pitch','speedScale'].every(k=>typeof m[k]==='number'&&Number.isFinite(m[k]))).map(m=>({id:m.id,lifeId:m.lifeId,forward:clamp(m.forward,-1,1),right:clamp(m.right,-1,1),yaw:((m.yaw+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI,pitch:clamp(m.pitch,-1.48,1.48),speedScale:clamp(m.speedScale,.1,1.2),jump:m.jump===true,crouch:m.crouch===true,walk:m.walk===true,jumpId:Number.isSafeInteger(m.jumpId)&&m.jumpId>=0?Math.min(m.jumpId,2147483647):0}));

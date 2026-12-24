@@ -144,3 +144,11 @@ test('infection HUD separates conversions, temporary downs and permanent elimina
   assert.equal(show('infect', '2', '1'), null);
   assert.equal(show('down', '1', '1'), null);
 });
+
+test('shared movement mixes keyboard and stick and suppresses menu input', async () => {
+  const { movementInput } = await import('../client/controls.js');
+  const keys = { down: k => ['forward', 'left', 'jump'].includes(k) };
+  const touch = { axes: { forward: 0.6, right: 0.5 } };
+  assert.deepEqual(movementInput(keys, touch, true), { forward: 1, right: -0.5, jump: true, crouch: false, walk: false });
+  assert.deepEqual(movementInput(keys, touch, false), { forward: 0, right: 0, jump: false, crouch: false, walk: false });
+});

@@ -1,11 +1,11 @@
+import { Vector3 } from 'three';
 import { pyramidDefense } from './pyramid-defense.js';
 import { pyramidWalls } from './pyramid-walls.js';
-import { wallPositions } from '../../shared/infection-walls.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { BoxGeometry, Vector3 } from 'three';
+import { arenaPositions, initArenaPhysics } from '../../shared/infection-physics.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { initPhysics, isHullClear, floorHeight, raycastWorld } from '../../shared/physics.js';
+import { isHullClear, floorHeight, raycastWorld } from '../../shared/physics.js';
 
 // One worker owns one physics world. Rooms on that worker share the immutable map.
 export const maps = {
@@ -52,7 +52,7 @@ export const maps = {
   },
 };
 
-async function loadGeometry(buffer, exclude) {
+async function loadGeometry(buffer, exclude, walls) {
   const view = new DataView(buffer);
   const len = view.getUint32(12, true);
   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, len)));
@@ -67,19 +67,7 @@ async function loadGeometry(buffer, exclude) {
   bytes.fill(32, 20, 20 + len);
   bytes.set(new TextEncoder().encode(JSON.stringify(doc)), 20);
   const { scene } = await new GLTFLoader().parseAsync(buffer, '');
-  scene.updateMatrixWorld(true);
-  const positions = [],
-    v = new Vector3();
-  scene.traverseVisible((o) => {
-    if (!o.isMesh || exclude.includes(o.name)) return;
-    const g = o.geometry,
-      pos = g.attributes.position;
-    for (let i = 0; i < (g.index?.count ?? pos.count); i++) {
-      v.fromBufferAttribute(pos, g.index ? g.index.getX(i) : i).applyMatrix4(o.matrixWorld);
-      positions.push(v.x, v.y, v.z);
-    }
-  });
-  return positions;
+  return arenaPositions(scene, exclude, walls);
 }
 
 export async function loadMap(key, root, registry = maps) {
@@ -105,20 +93,10 @@ export async function loadMap(key, root, registry = maps) {
   )
     throw Error('Invalid map definition ' + key);
   const asset = file && (await readFile(resolve(root, file)));
-  const triangles = asset
-    ? await loadGeometry(asset.buffer.slice(asset.byteOffset, asset.byteOffset + asset.byteLength), exclude)
-    : boxes.flatMap(([x, y, z, w, h, d]) =>
-        Array.from(new BoxGeometry(w, h, d).translate(x, y, z).toNonIndexed().attributes.position.array)
-      );
-  for (const wall of walls) triangles.push(...wallPositions(wall));
-  if (!triangles.length || triangles.length % 9 || !triangles.every(Number.isFinite))
-    throw Error('Invalid map geometry');
-  initPhysics(triangles, null, {
-    mapPatches: false,
-    customLadders: ladders,
-    airMovement: 'source',
-    map: { id: 'infection_' + key, sourceSha256: 'local' },
-  });
+  const triangles = asset && await loadGeometry(
+    asset.buffer.slice(asset.byteOffset, asset.byteOffset + asset.byteLength), exclude, walls
+  );
+  const triangleCount = initArenaPhysics({ key, ladders, boxes, walls }, triangles);
   const raw = typeof points === 'string' ? JSON.parse(await readFile(resolve(root, points), 'utf8')) : points;
   const spawns = [];
   for (const [x, h, z] of raw) {
@@ -155,7 +133,7 @@ export async function loadMap(key, root, registry = maps) {
     spawns,
     asset,
     shading,
-    triangles: triangles.length / 9,
+    triangles: triangleCount,
   };
 }
 export function clearLine(a, b) {

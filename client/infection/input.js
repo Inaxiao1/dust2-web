@@ -8,13 +8,13 @@ import {
   holdScope,
   cycleScope,
   getPointerLockElement,
-  requestElementPointerLock,
+  acquirePointerLock,
   exitDocumentPointerLock,
 } from '../desktop-mouse.js';
 import { PointerLockLookFilter } from '../../shared/pointer-lock-filter.js';
 import { shouldTryUnadjustedPointerLock, shouldTryPointerRawUpdate } from '../../shared/touch-input.js';
 import { getWeapon } from '../../shared/weapons.js';
-import { GameControls, formatBinding } from '../controls.js';
+import { GameControls, movementInput, formatBinding } from '../controls.js';
 import { TouchControls, mountTouchSettings } from '../touch-controls.js';
 import { MobileAim, mountMobileAimSettings } from '../mobile-aim.js';
 import { mountMusicSettings } from '../match-audio.js';
@@ -71,6 +71,7 @@ export function controls({
     scope = 0,
     raw = false,
     downgraded = false,
+    verified = false,
     lowLatencyUntil = 0,
     lockRequest = 0;
   const scopeLevel = () => (live() && zoomed() ? scope : 0);
@@ -191,7 +192,7 @@ export function controls({
     getMouseTelemetry: () => ({
       platformRawSupported: rawAllowed,
       rawActive: locked() && raw,
-      rawVerified: raw,
+      rawVerified: verified,
       rawDowngraded: downgraded,
       platformLowLatencySupported: fastAllowed,
       lowLatencyActive: performance.now() < lowLatencyUntil,
@@ -263,17 +264,16 @@ export function controls({
     }
     const request = ++lockRequest;
     raw = settings.rawInput && rawAllowed && !downgraded;
-    try {
-      await requestElementPointerLock(canvas, raw ? { unadjustedMovement: true } : undefined);
-    } catch (err) {
-      if (request !== lockRequest || !live()) return;
-      if (raw && (err.name === 'NotSupportedError' || err.name === 'TypeError')) {
-        downgraded = true;
-        return lock();
-      }
-      fallback = true;
-      raw = false;
-    }
+    const attempt = { mode: 'standard' };
+    const current = () => request === lockRequest && live() && !touch.enabled;
+    const result = await acquirePointerLock(canvas, attempt, {
+      raw, verified, current,
+      downgrade() { downgraded = true; ui.syncMouse?.(); },
+    });
+    if (!current()) return;
+    raw = result.ok && attempt.mode === 'raw';
+    if (raw) verified = true;
+    fallback = !result.ok;
     if (request === lockRequest) refreshMouse();
   }
   function reset({ keepPointer = false } = {}) {
@@ -439,18 +439,13 @@ export function controls({
   function packet() {
     const down = (a) => live() && keys.down(a);
     angles.yaw = Math.atan2(Math.sin(angles.yaw), Math.cos(angles.yaw));
-    const stick = live() ? touch.axes : { forward: 0, right: 0 };
     return {
       ...angles,
-      forward: stick.forward + down('forward') - down('back'),
-      right: stick.right + down('right') - down('left'),
+      ...movementInput(keys, touch, live()),
       fire: down('fire'),
       ...(scopeLevel() > 1 ? { zoomLevel: 2 } : {}),
       alt: gun?.zoomFovs?.length > 1 ? scopeLevel() > 0 : down('altFire'),
       skill: !!skill && down('inspect'),
-      crouch: down('crouch'),
-      walk: down('walk'),
-      jump: down('jump'),
       throw: down('utility') || down('drop'),
       use: down('interact'),
       reload: down('reload'),

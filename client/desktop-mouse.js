@@ -132,3 +132,79 @@ export function holdScope(holdToZoom,source) {
 export function cycleScope(weapon,level) {
   return weapon?.zoomFovs?.length > 1 ? (level+1)%weapon.zoomFovs.length : 0;
 }
+
+function trySinglePointerLock(canvas,options,timeoutMs=1800){
+  return new Promise(resolve=>{
+    if(getPointerLockElement()===canvas){resolve({ok:true});return;}
+    if(!supportsElementPointerLock(canvas)){resolve({ok:false,reason:'unsupported',errorName:'Unsupported'});return;}
+    let settled=false;
+    const changeEvents=['pointerlockchange','webkitpointerlockchange','mozpointerlockchange'];
+    const errorEvents=['pointerlockerror','webkitpointerlockerror','mozpointerlockerror'];
+    const finish=result=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);
+      for(const ev of changeEvents)document.removeEventListener(ev,onChange);
+      for(const ev of errorEvents)document.removeEventListener(ev,onError);
+      resolve(result);
+    };
+    const onChange=()=>{if(getPointerLockElement()===canvas)finish({ok:true});};
+    const onError=()=>{finish({ok:false,reason:'pointerlockerror',errorName:'PointerLockError'});};
+    for(const ev of changeEvents)document.addEventListener(ev,onChange);
+    for(const ev of errorEvents)document.addEventListener(ev,onError);
+    const timer=setTimeout(()=>{
+      finish(getPointerLockElement()===canvas?{ok:true}:{ok:false,reason:'timeout',errorName:'TimeoutError'});
+    },timeoutMs);
+    let pending;
+    try{
+      pending=requestElementPointerLock(canvas,options);
+    }catch(err){
+      finish({ok:false,reason:'throw',errorName:err?.name||'Error',message:err?.message||''});
+      return;
+    }
+    if(pending&&typeof pending.then==='function'){
+      pending.then(()=>{
+        queueMicrotask(()=>{
+          if(getPointerLockElement()===canvas){finish({ok:true});return;}
+          setTimeout(()=>{if(getPointerLockElement()===canvas)finish({ok:true});},60);
+        });
+      },err=>{
+        finish({ok:false,reason:'reject',errorName:err?.name||'Error',message:err?.message||''});
+      });
+    }
+  });
+}
+export async function acquirePointerLock(canvas,attempt,{fastTimeout=false,raw,verified,current,downgrade}){
+  const plainTimeout=fastTimeout?300:1200;
+  if(raw){
+    attempt.mode='raw';
+    const rawRes=await trySinglePointerLock(canvas,{unadjustedMovement:true},300);
+    if(rawRes.ok||!current())return rawRes;
+    // Chrome rejects pointer lock with SecurityError ("exited the lock") during its ~1.3s Esc cooldown.
+    // Never permanently downgrade raw input on a transient Esc cooldown.
+    if(/exited the lock/i.test(rawRes.message||'')){
+      return rawRes;
+    }
+    const explicitUnsupported=rawRes.errorName==='NotSupportedError'||rawRes.errorName==='TypeError';
+    const rawSecurityErr=rawRes.errorName==='SecurityError';
+    attempt.mode='standard';
+    const plainRes=await trySinglePointerLock(canvas,null,plainTimeout);
+    if(!current())return plainRes;
+    if(plainRes.ok){
+      downgrade();
+      return plainRes;
+    }
+    if(/exited the lock/i.test(plainRes.message||'')){
+      return plainRes;
+    }
+    // Only permanently downgrade if unadjustedMovement explicitly errored as unsupported
+    // or failed with a non-SecurityError when it has never succeeded (never downgrade on
+    // SecurityError from missing user gesture, e.g. Escape closing a menu).
+    if(explicitUnsupported||(!verified&&!rawSecurityErr&&plainRes.errorName!=='SecurityError')){
+      downgrade();
+      return {...plainRes,unadjustedFallbackRetry:true};
+    }
+    return plainRes;
+  }
+  return trySinglePointerLock(canvas,null,plainTimeout);
+}
