@@ -166,6 +166,7 @@ JS
 node --test tests/infection-*.mjs
 node scripts/infection-bench.mjs pyramid
 node scripts/infection-load.mjs
+node scripts/infection-load.mjs --volley
 node scripts/qa-infection-lobby.mjs
 node scripts/qa-infection.mjs
 INFECTION_QA_DELAY=1 node scripts/qa-infection.mjs
@@ -177,6 +178,7 @@ npm test
 
 - 回合、地图、联机和角色测试走本地数据。缺少同级地图资产时会跳过金字塔实图用例。加速模拟使用固定种子，分别运行十局 10 人和十局 16 人对局，耗时包含构造状态与模拟每席 JSON 序列化，带宽只计消息体。
 - 连接测试独立启动随机本机端口，四房共 64 个 WebSocket 客户端，发送约 31 秒输入，检查增量确认、事件重复和状态还原。报告 p50、p95、p99 的单位为毫秒，表示相邻快照到达的间隔。不能据此推算公网 RTT、移动 GPU 帧率或生产容量。
+- 加上 `--volley` 后，每位玩家在准备期结束两秒后发一次快投，再恢复射击。脚本逐席核对投掷资格、库存扣减、飞行编号与爆炸事件，确认同房间看到的结果一致。`confirmedThrows` 按房间列出通过核对的投掷数。
 - 浏览器测试需要本机 Playwright 和 Chromium。未安装到项目时可用环境变量 INFECTION_PLAYWRIGHT 和 CHROME_BIN 分别指向可导入的 Playwright 模块和 Chrome 可执行文件。脚本只在测试进程内固定回合种子、暂停机器人和安排感染，开火、切枪、重连、重击和变身走真实客户端输入。截图写入已忽略的 artifacts/infection-local 目录。
 - 设置 `INFECTION_QA_DELAY=1` 运行 `qa-infection.mjs` 时，测试代理会给电脑端注入一次找不到基准的差量，检查原连接请求全量、恢复确认及弹药一致，再单独测试断线重连。
 - 连续换局脚本 `qa-infection-rounds.mjs` 要求金字塔模型可用。用一个模拟触屏客户端和 15 个机器人连续结算 10 局，确认客户端看到每局准备、开战和结算，进入第 11 局后退出并等待房间回收。检查连接未替换、积分重置、胜场只计一次、扣除播放中的音频结束回调后监听器数量稳定、音频回调有界和 WebGL 上下文未丢失。服务端在检查点之间加速，客户端只渲染收到的快照。每次采样先回收垃圾，再记录 JS 堆和 DOM 数量。WebGL 计数为创建减显式删除，不代表显存字节数。菜单继续渲染地图并保留可复用资产。

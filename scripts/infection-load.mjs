@@ -5,8 +5,11 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 import { launch } from '../server/infection/host.js';
-import { protocol, tickRate, snapshotTicks } from '../shared/infection.js';
+import { protocol, tickRate, snapshotTicks, infectionRules } from '../shared/infection.js';
 import { SnapshotReceiver } from '../shared/snapshot-delta.js';
+// Optional synchronized burst. Keep the original sustained-fire workload by default.
+const volley = process.argv.includes('--volley');
+const volleyAt = infectionRules.warmup + 2;
 const h = await launch({ port: 0 });
 const all = [],
   intervals = [];
@@ -22,6 +25,7 @@ let errors = 0,
 async function join(room, idx) {
   const ws = new WebSocket('ws://127.0.0.1:' + h.port + '/ws');
   ws.on('error', () => errors++);
+  if (volley) ws.utility = { owners: [], explosions: [], flights: new Set(), sent: false };
   const stream = (ws.stream = new SnapshotReceiver((ackSid) =>
     ws.send(JSON.stringify({ type: 'snapAck', ackSid }))
   ));
@@ -49,6 +53,14 @@ async function join(room, idx) {
     for (const event of state.events) {
       if (event.seq <= ws.eventSeq) errors++;
       ws.eventSeq = event.seq;
+      if (volley && event.kind === 'throw') ws.utility.owners.push(event.id);
+      if (volley && event.kind === 'blast') ws.utility.explosions.push(event.id);
+    }
+    if (volley) {
+      for (const g of state.grenades) ws.utility.flights.add(g[3]);
+      const inventory = d.me?.kit?.grenades;
+      if (!ws.utility.sent) ws.utility.eligible = inventory > 0;
+      else if (inventory === 0) ws.utility.consumed = true;
     }
     // Mix single-frame and interpolated clients in each room. Never mix lives.
     const previous = ws.snap;
@@ -98,6 +110,8 @@ try {
       if (!s || ws.readyState !== 1) continue;
       const me = s.players.find((p) => p.id === ws.seat);
       if (ws.canBlend) blended++;
+      const throwNow = volley && !ws.utility.sent && s.phase === 'active' && s.time >= volleyAt;
+      if (throwNow) ws.utility.sent = true;
       ws.send(
         JSON.stringify({
           type: 'input',
@@ -110,7 +124,8 @@ try {
           forward: 1,
           right: 0.3 * Math.sin(seq / 75),
           yaw: ws.index + seq / 100 - Math.round((ws.index + seq / 100) / 6.28) * 6.28,
-          fire: true,
+          fire: !volley || s.time >= volleyAt + infectionRules.throwRecovery,
+          ...(throwNow ? { throw: true } : {}),
           jump: seq % 38 === 1,
           skill: seq % 179 === 0,
         })
@@ -122,6 +137,27 @@ try {
   intervals.sort((a, b) => a - b);
   const at = (q) => +intervals[Math.floor(intervals.length * q)].toFixed(2);
   assert.ok(intervals.length > 0);
+  // Compare each receiver independently. Averaging the 16 peers can hide one
+  // missing explosion when a different peer receives a duplicate.
+  const volleys = new Map();
+  if (volley) {
+    for (const ws of all) {
+      const { owners, explosions, flights } = ws.utility;
+      const room = ws.snap.room;
+      const expected = new Set(owners);
+      assert.ok(ws.utility.sent && expected.size > 0, 'no throws in ' + room);
+      assert.equal(expected.has(ws.seat), ws.utility.eligible, 'unexpected thrower in ' + room);
+      assert.equal(!!ws.utility.consumed, ws.utility.eligible, 'inventory discrepancy in ' + room);
+      assert.equal(expected.size, owners.length, 'duplicate throw in ' + room);
+      assert.equal(flights.size, owners.length, 'missing projectile in ' + room);
+      assert.equal(explosions.length, owners.length, 'explosion count in ' + room);
+      assert.deepEqual(new Set(explosions), expected, 'explosion owners in ' + room);
+      const seen = { owners: expected, flights };
+      if (!volleys.has(room)) volleys.set(room, seen);
+      else assert.deepEqual(seen, volleys.get(room), 'inconsistent events in ' + room);
+    }
+    assert.equal(volleys.size, 4);
+  }
   const report = {
     map: h.map.key,
     rooms: h.rooms.size,
@@ -131,6 +167,7 @@ try {
     blended,
     active,
     errors,
+    ...(volley ? { confirmedThrows: [...volleys.values()].map((v) => v.owners.size) } : {}),
     shots: shots / 16,
     infections: changed / 16,
     averagePayloadMbps: ((bytes * 8) / (performance.now() - start)) * 0.001,
