@@ -131,6 +131,9 @@ export function clearStagedRoomPassword() {
     sessionStorage.removeItem(ROOM_PASSWORD_STORAGE_KEY);
   } catch {}
 }
+export function isPasswordChallenge({ code }) {
+  return code === 'PASSWORD_REQUIRED' || code === 'WRONG_PASSWORD';
+}
 export function promptRoomPassword({ roomCode = '', message = '', isWrong = false, signal } = {}) {
   if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {

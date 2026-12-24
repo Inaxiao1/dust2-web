@@ -8,7 +8,10 @@ import {startingPistolForTeam} from '../shared/weapon-loadout.js';
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 const source=await readFile(new URL('../client/main.js',import.meta.url),'utf8');
 const preparationStart=source.indexOf('async function prepareSceneAssets(');
-const preparation=source.slice(preparationStart,source.indexOf('\nfunction canAutoSwitchJoin(',preparationStart));
+const loadStart=source.indexOf('async function loadGame(',preparationStart);
+const preparationEnd=source.indexOf('\n}',loadStart);
+assert.ok(preparationStart>=0&&loadStart>preparationStart&&preparationEnd>loadStart);
+const preparation=source.slice(preparationStart,preparationEnd+2);
 
 function fixture({download=async()=>{},privateMap=false,map=async()=>({positions:[]})}={}){
  const events=[],element={value:'T',textContent:''};

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SameMapSearch } from '../client/room-access.js';
+import { SameMapSearch, isPasswordChallenge, promptRoomPassword, consumeStagedRoomPassword, clearStagedRoomPassword } from '../client/room-access.js';
 import { createModeRegistry, modeDefinitions } from '../shared/match-modes.js';
 
 const standard = { id: 'de_dust2' };
@@ -114,4 +114,29 @@ test('retry budget counts attempts even when the same failed room code repeats',
   assert.equal(search.available, false);
   assert.equal(search.attempts, 5);
   assert.equal(calls, 5);
+});
+
+test('password challenges only accept credentials for the intended room and cancel on exit', async (t) => {
+  const initial = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  const items = new Map();
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: (k) => items.get(k), removeItem: (k) => items.delete(k) },
+  });
+  t.after(() => {
+    if (initial) Object.defineProperty(globalThis, 'sessionStorage', initial);
+    else delete globalThis.sessionStorage;
+  });
+  for (const code of ['PASSWORD_REQUIRED', 'WRONG_PASSWORD']) assert.ok(isPasswordChallenge({ code }));
+  for (const code of ['ROOM_GONE', 'RESUME_EXPIRED', undefined]) assert.ok(!isPasswordChallenge({ code }));
+  for (const map of [arena, standard]) {
+    items.set('cs.room.password.v1', JSON.stringify({ mapId: map.id, mode: 'join', room: 'FIRST', password: 'example' }));
+    assert.equal(consumeStagedRoomPassword(map.id, 'FIRST', true), 'example');
+    assert.equal(consumeStagedRoomPassword(map.id, 'OTHER', true), '');
+    assert.equal(consumeStagedRoomPassword(map.id, '', false), '');
+    assert.equal(consumeStagedRoomPassword('other', 'FIRST', true), '');
+    clearStagedRoomPassword();
+    assert.equal(consumeStagedRoomPassword(map.id, 'FIRST', true), '');
+  }
+  assert.equal(await promptRoomPassword({ signal: AbortSignal.abort() }), null);
 });

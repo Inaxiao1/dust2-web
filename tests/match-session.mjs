@@ -158,3 +158,20 @@ test('blocked browser storage leaves in-memory recovery intact and old rooms can
   assert.equal(session.ticket('other'), null);
   session.end();
 });
+
+test('all modes stop on normal shutdown or join rejection and retry frame stalls and seat handoffs', (t) => {
+  const { session, retry, fire, calls, pending } = fixture(t);
+  session.begin();
+  for (const code of [1000, 4000]) assert.equal(retry({ code, allowInitial: true }), null);
+  session.welcome(welcome);
+  for (const code of [1000, 4000]) assert.equal(retry({ code }), null);
+  assert.equal(pending.size, 0);
+  assert.equal(session.recovering, false);
+  for (const code of [4001, 4010, 1006]) {
+    assert.equal(retry({ code }).attempt, 1);
+    fire();
+    session.synchronized();
+  }
+  assert.deepEqual(calls, Array(3).fill(welcome.room));
+  session.end();
+});

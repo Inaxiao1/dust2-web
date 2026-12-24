@@ -6,7 +6,7 @@ import { replaceRoomUrl } from '../room-history.js';
 import WeaponWorker from '../remote-weapon-worker.js?worker&inline';
 import { RemoteWeaponGeometry } from '../remote-weapon-geometry.js';
 import { parseMatchRoute, lobbyHref, getStaticRuntime } from '../../shared/static-runtime.js';
-import { clearStagedRoomPassword, copyRoomInvite } from '../room-access.js';
+import { copyRoomInvite } from '../room-access.js';
 import {
   handleInfectionNotice,
   infectionFrame,
@@ -625,7 +625,6 @@ export function createInfectionRound({
       ping = null;
       nextPing = 0;
       room = msg.room;
-      clearStagedRoomPassword();
       const invite = new URL(location.pathname, location.href);
       invite.search = new URLSearchParams({ room, join: '1', matchMode: 'infection' });
       if (route?.isStaticPlay) invite.searchParams.set('map', mapId);

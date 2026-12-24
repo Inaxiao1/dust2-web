@@ -1,5 +1,5 @@
 import { disposePhysics } from '../shared/physics.js';
-import { SameMapSearch, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
+import { isPasswordChallenge, SameMapSearch, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
 import '../shared/compat-polyfill.js';
 import {replaceRoomUrl} from './room-history.js';
 import {MatchSession,bindMatchPage} from './match-session.js';
@@ -130,6 +130,7 @@ const matchSession=new MatchSession({mapId:privateMap?.mapId||'de_dust2',...(inf
 } : {})});
 let intentionalLeave=false;
 
+const isPortalMatchRoute=Boolean(parseMatchRoute(location.href));
 const isOfflineLocal=Boolean(globalThis.__DUST2_OFFLINE_MODE__);
 const baseConnection = privateMap?{socketURL:privateMap.socketURL,inviteBase:null,offline:isOfflineLocal}:connectionTarget(location.href, globalThis.__DUST2_PORTABLE__);
 const connection = stagedJoinTicket?{...baseConnection,socketURL:stagedJoinTicket.workerWsUrl}:baseConnection;
@@ -246,7 +247,6 @@ function bindJoin(activeSocket,entry,join){
     join(token);
   }
   activeSocket.addEventListener('open',requestJoin);
-  return requestJoin;
 }
 function joinFields(touch,identityToken){
   return {type:'join',clientBuild:CLIENT_BUILD,rulesVersion:RULES_VERSION,assetVersion:ASSET_VERSION,
@@ -315,25 +315,102 @@ function recordPlayers(snap, room, connectionId, mode, force=false){
   });
 }
 
+function setLoadStage(stage,label){
+  $('load-label').textContent=label;
+  const order=['download','scene','connect'];
+  document.querySelectorAll('[data-load-step]').forEach(el=>{el.classList.toggle('active',el.dataset.loadStep===stage);el.classList.toggle('done',order.indexOf(el.dataset.loadStep)<order.indexOf(stage));});
+  $('cancel-load').disabled=stage==='scene'&&!privateMap;
+  if(stage!=='download'){$('load-percent').textContent=stage==='scene'?'准备中':'连接中';$('load-rate').textContent='';}
+}
+function roomSearch(mode){
+  return new SameMapSearch({
+    map:{id:matchSession.mapId,...(infection?{modes:['infection']}:{})},
+    mode:mode||'any',
+    lookup:isPortalMatchRoute?undefined:null,
+    createOnMiss:!infection,
+  });
+}
+function canAutoSwitchJoin(code=getRoomCode()){
+  if(!autoSwitchSession?.available || isOfflineLocal || pendingRoomPassword || stagedJoinTicket)return false;
+  return !matchSession.ticket(code) && !consumeStagedRoomPassword(matchSession.mapId,code,true);
+}
+async function findSameMapRoom(failedCode,reasonMessage=''){
+  if(!canAutoSwitchJoin(failedCode))return null;
+  const current=autoSwitchSession,entry=matchSession.signal;
+  const cleanFailed=(failedCode||'').trim().toUpperCase();
+  setLoadStage('connect','房间已满，正在自动切换空闲房间…');
+  $('loading-error').hidden=true;
+  $('loading-spinner').hidden=false;
+  $('load-bytes').textContent=cleanFailed?'房间 '+cleanFailed+' 已满或已结束，无需重新加载地图':(reasonMessage||'当前房间不可用，正在切换');
+  $('load-files').textContent='自动换房 '+(current.attempts+1)+'/'+current.maxAttempts+' · 保留当前地图缓存';
+  $('load-rate').textContent='';
+  const rec=await current.next(cleanFailed,entry);
+  if(!rec || entry?.aborted || entry!==matchSession.signal || current!==autoSwitchSession)return null;
+  if(rec.action==='full')return rec;
+  const joining=rec.action==='join',target=joining?rec.room:rec;
+  const nextCode=joining?target.code:'';
+  setRoomCode(nextCode);
+  const origins=Array.isArray(target.wsOrigins)&&target.wsOrigins.length?target.wsOrigins:
+    (target.wsOrigin?[target.wsOrigin]:getStaticRuntime()?.gameServerOrigins);
+  applyRouteWsOrigins(origins);
+  const q=new URL(location.href);
+  if(joining)q.searchParams.set('room',nextCode);
+  else q.searchParams.delete('room');
+  if(target.nodeId)q.searchParams.set('node',target.nodeId);
+  else q.searchParams.delete('node');
+  if(infection)q.searchParams.set('matchMode','infection');
+  replaceRoomUrl(q);
+  return rec;
+}
+
+// Detach before closing. A delayed close event must not tear down the next
+// connection or schedule a retry while the password dialog is open.
+function closeMatchSocket(reason){
+  const old=socket;
+  socket=null;
+  if(reason)old?.close(1000,reason);
+  else old?.close();
+}
+function leaveSession(reason='leave'){
+  intentionalLeave=true;
+  matchSession.end();
+  closeMatchSocket(reason);
+}
+function acceptRoom(data){
+  if(!isOfflineLocal)matchSession.welcome(data);
+  clearStagedRoomPassword();
+  autoSwitchSession=null;
+}
+async function challengeRoomPassword(entry,roomCode,data){
+  closeMatchSocket('password-prompt');
+  clearStagedRoomPassword();
+  const value=await promptRoomPassword({roomCode,message:data.message,isWrong:data.code==='WRONG_PASSWORD',signal:entry});
+  if(entry.aborted||!value)return false;
+  pendingRoomPassword=value;
+  $('loading-screen').hidden=false;$('loading-error').hidden=true;$('loading-spinner').hidden=false;
+  $('load-bytes').textContent='正在验证房间密码…';$('load-files').textContent='连接加密房间';
+  return true;
+}
+function recoverConnection(event,options){
+  const retry=matchSession.retry({...options,code:event.code});
+  if(!retry)return options.expired();
+  hud.toast('网络波动，'+Math.ceil(retry.delayMs/1000)+'秒后自动重连 ('+retry.attempt+'/'+retry.limit+')…');
+  diagnostics.event('reconnecting',{attempt:retry.attempt,code:event.code});
+}
+
 function infectionMatch(){
   applyRouteWsOrigins(getStaticRuntime()?.gameServerOrigins||[]);
   let round,entry,room,weapon=infectionWeapon,seat,watchdog,inputTimer,lastFrame;
-  function close(intentional){
-    const old=socket;
-    socket=null;
-    if(intentional)old?.close(1000,'leave');
-    else old?.close();
-  }
   function disconnect(){
     clearInterval(inputTimer);
     clearInterval(watchdog);
-    close(intentionalLeave);
+    closeMatchSocket();
     snapshots.reset();
     round?.dispose();
   }
   function finish(intentional=false){
-    intentionalLeave=intentional;
-    matchSession.end();
+    if(intentional)leaveSession();
+    else matchSession.end();
     disposePage();
   }
   async function start({code='',quickJoin=false}={}){
@@ -341,7 +418,7 @@ function infectionMatch(){
     entry=matchSession.begin();
     room=code;
     pendingRoomPassword=quickJoin?'':consumeStagedRoomPassword(privateMap.mapId,room,!!room);
-    if(quickJoin)autoSwitchSession=new SameMapSearch({mode:'infection',map:{id:privateMap.mapId,modes:['infection']}});
+    if(quickJoin)autoSwitchSession=roomSearch('infection');
     try{
       const {createInfectionRound}=await import('./infection/round.js');
       if(entry.aborted)return;
@@ -355,7 +432,7 @@ function infectionMatch(){
       if(entry.aborted)return;
       inputTimer=setInterval(()=>round.send(true),1000/tickRate);
       watchdog=setInterval(()=>{
-        if(socket&&!$('match-password-prompt')&&(!matchSession.remainingMs||performance.now()-lastFrame>5000))socket.close();
+        if(socket&&(!matchSession.remainingMs||performance.now()-lastFrame>5000))socket.close(4001,'frame-timeout');
       },1000);
       connect();
     }catch(error){
@@ -370,34 +447,33 @@ function infectionMatch(){
     const resume=matchSession.ticket(room);
     const ws=socket=openTransport(activeSocketURL,activeWsFallbackUrls,!useRtc());
     lastFrame=performance.now();
-    const join=bindJoin(ws,entry,token=>{
+    bindJoin(ws,entry,token=>{
       send({...joinFields(round.touch,token),mode:'infection',version:infectionProtocol,
         room,existing:!!room,resumeToken:resume,resumeOnly:Boolean(seat&&matchSession.recovering),weapon,password:pendingRoomPassword});
     });
     receivePackets(ws,async msg=>{
       if(msg.type==='error'){
         if(round.message(msg))return;
-        if(!resume&&room&&!pendingRoomPassword&&!seat&&autoSwitchSession?.available&&isAutoSwitchableJoinError(msg.code,msg.message)){
-          close(false);
-          const rec=await autoSwitchSession.next(room,entry);
+        if(!seat&&room&&isAutoSwitchableJoinError(msg.code,msg.message)&&canAutoSwitchJoin(room)){
+          closeMatchSocket('room-auto-switch');
+          const rec=await findSameMapRoom(room,msg.message);
           if(entry.aborted)return;
           if(!rec||rec.action==='full')return round.stop(rec?.message||msg.message);
           room=rec.action==='join'?rec.room.code:'';
           return connect();
         }
-        if(!['PASSWORD_REQUIRED','WRONG_PASSWORD'].includes(msg.code))return round.stop(msg.message);
-        clearStagedRoomPassword();
-        const value=await promptRoomPassword({roomCode:room,message:msg.message,isWrong:msg.code==='WRONG_PASSWORD',signal:entry});
-        if(entry.aborted||ws!==socket)return;
-        if(!value){finish(true);location.replace(lobbyHref());return;}
-        pendingRoomPassword=value;
-        return join();
+        if(msg.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();
+        if(seat||!isPasswordChallenge(msg))return round.stop(msg.message);
+        const confirmed=await challengeRoomPassword(entry,room,msg);
+        if(entry.aborted)return;
+        if(!confirmed){finish(true);location.replace(lobbyHref());return;}
+        return connect();
       }
       if(msg.type==='welcome'){
         const incompatible=compatibilityError(msg);
         if(incompatible)return round.stop(incompatible);
-        room=msg.room;seat=msg.id;pendingRoomPassword='';
-        matchSession.welcome(msg);
+        room=msg.room;seat=msg.id;
+        acceptRoom(msg);
       }
       if(round.message(msg)&&msg.type==='frame'){
         lastFrame=performance.now();
@@ -409,8 +485,7 @@ function infectionMatch(){
       socket=null;
       round.disconnected();
       const expired=()=>round.stop(e.reason||'连接中断，请重新进入');
-      if(e.code===4000||!matchSession.retry({connect,expired,allowInitial:!seat}))return expired();
-      hud.toast('正在恢复连接…');
+      recoverConnection(e,{connect,expired,allowInitial:!seat});
     });
   }
   return {joinDirectoryRoom:start,quickStartRoom:()=>start(),onDispose:disconnect,
@@ -792,13 +867,6 @@ upgradeAllSelects(settingsUI.element,{
 });
 const initialQuery=new URLSearchParams(location.search);if(initialQuery.has('room')){setRoomCode(initialQuery.get('room').replace(/[^A-Za-z0-9]/g,'').slice(0,12));$('menu-status').textContent=joinButton?'好友邀请已就绪，输入呼号后点击加入房间。':'正在加入邀请房间…';}
 
-function setLoadStage(stage,label){
-  $('load-label').textContent=label;
-  const order=['download','scene','connect'];
-  document.querySelectorAll('[data-load-step]').forEach(el=>{el.classList.toggle('active',el.dataset.loadStep===stage);el.classList.toggle('done',order.indexOf(el.dataset.loadStep)<order.indexOf(stage));});
-  $('cancel-load').disabled=stage==='scene'&&!privateMap;
-  if(stage!=='download'){$('load-percent').textContent=stage==='scene'?'准备中':'连接中';$('load-rate').textContent='';}
-}
 function downloadProgress(p){
   const percent=p.total?Math.min(100,p.bytes/p.total*100):0;
   $('load-percent').textContent=`${percent.toFixed(0)}%`;$('load-fill').style.width=`${percent}%`;
@@ -1046,47 +1114,18 @@ async function loadGame(audioUnlocked, directoryNavigation=false){
   loaded=true;downloadAbort=null;
 }
 
-function roomSearch(mode){
-  return new SameMapSearch({
-    map:{id:matchSession.mapId},
-    mode:mode||'any',
-    lookup:isPortalMatchRoute?undefined:null,
-    createOnMiss:true,
-  });
-}
-function canAutoSwitchJoin(){
-  if(!autoSwitchSession?.available || isOfflineLocal || pendingRoomPassword || stagedJoinTicket)return false;
-  const code=getRoomCode();
-  return !matchSession.ticket(code) && !consumeStagedRoomPassword(matchSession.mapId,code,true);
-}
 async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
-  if(!canAutoSwitchJoin())return null;
   const current=autoSwitchSession,entry=matchSession.signal;
-  const cleanFailed=(failedCode||'').trim().toUpperCase();
-  setLoadStage('connect','房间已满，正在自动切换空闲房间…');
-  $('loading-error').hidden=true;
-  $('loading-spinner').hidden=false;
-  $('load-bytes').textContent=cleanFailed?'房间 '+cleanFailed+' 已满或已结束，无需重新加载地图':(reasonMessage||'当前房间不可用，正在切换');
-  $('load-files').textContent='自动换房 '+(current.attempts+1)+'/'+current.maxAttempts+' · 保留当前地图缓存';
-  $('load-rate').textContent='';
-  const rec=await current.next(cleanFailed,entry);
-  if(!rec || entry?.aborted || entry!==matchSession.signal || current!==autoSwitchSession)return null;
-  if(rec.action==='full')return rec;
+  const rec=await findSameMapRoom(failedCode,reasonMessage);
+  if(current!==autoSwitchSession||entry!==matchSession.signal||entry?.aborted)return null;
+  if(!rec||rec.action==='full')return rec;
   const joining=rec.action==='join',target=joining?rec.room:rec;
   const nextCode=joining?target.code:'';
-  setRoomCode(nextCode);
   $('mode').value=target.mode;
   selectedWinTarget=joining?null:
     (Number.isInteger(rec.winTarget)&&isAllowedWinTarget(target.mode,rec.winTarget)?rec.winTarget:QUICK_JOIN_WIN_TARGETS[target.mode]);
   updateModeLabels();
-  applyRouteWsOrigins(Array.isArray(target.wsOrigins)&&target.wsOrigins.length?target.wsOrigins:(target.wsOrigin?[target.wsOrigin]:[]));
-  const q=new URL(location.href);
-  if(joining)q.searchParams.set('room',nextCode);
-  else q.searchParams.delete('room');
-  if(target.nodeId)q.searchParams.set('node',target.nodeId);
-  else q.searchParams.delete('node');
-  replaceRoomUrl(q);
-  lastAutoSwitchNotice={action:rec.action,from:current.originalRoom||cleanFailed,
+  lastAutoSwitchNotice={action:rec.action,from:current.originalRoom||failedCode,
     ...(joining?{to:nextCode,humans:target.humans,capacity:target.capacity}:{})};
   return rec;
 }
@@ -1095,6 +1134,7 @@ async function start(joinExisting=false, directoryNavigation=false){
   if(touchControls?.enabled&&!directoryNavigation)mobileShell?.enter();
   if(loading||pageDisposed)return;
   const entry=matchSession.begin();
+  pendingRoomPassword='';
   loading=true;pendingJoin=joinExisting;matchAudio.stop();
   setEntryDisabled(true);$('loading-screen').hidden=false;
   $('loading-error').hidden=true;$('loading-spinner').hidden=false;
@@ -1247,7 +1287,7 @@ async function start(joinExisting=false, directoryNavigation=false){
 async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null){
   if(!matchSession.active)return null;
   const entry=matchSession.signal;
-  if(socket){intentionalLeave=true;socket.close(1000,'reconnect');}
+  closeMatchSocket('reconnect');
   intentionalLeave=false;
   const ticket=resumeOpts?null:stagedJoinTicket;
   if(ticket)stagedJoinTicket=null;
@@ -1330,23 +1370,21 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
           $('load-files').textContent='正在重新连接对战房间';
         }
         handingOff=true;
-        socket=null;intentionalLeave=true;
-        activeSocket.close(1000,'udp-welcome-timeout');
+        closeMatchSocket('udp-welcome-timeout');
         connect(joinExisting,revision,resumeOpts,{forceWs:true}).then(settle);
       },3000);
     }
   });
   receivePackets(activeSocket,data=>{
     if(data.type==='roomCosmeticsChanged' && revision && data.room===getRoomCode()){
-      gotServerReply=true;clearConnectTimers();socket=null;intentionalLeave=true;settle(readRoomAppearance(data));activeSocket.close(1000,'cosmetics');return;
+      gotServerReply=true;clearConnectTimers();closeMatchSocket('cosmetics');settle(readRoomAppearance(data));return;
     }
     if(data.type==='welcome'){
       resetMatchTiming();
       gotServerReply=true;
       const incompatible=compatibilityError(data)||privateCompatibilityError(data,privateMap);if(incompatible){rejected=true;clearConnectTimers();loadError(new Error(incompatible));settle(null);activeSocket.close();return;}
       if(!isOfflineLocal)preferences.setItem('dust2.last-session',JSON.stringify({room:data.room,mode:data.mode,mapId:privateMap?.mapId||'de_dust2',at:Date.now()}));
-      if(!isOfflineLocal)matchSession.welcome(data);
-      clearStagedRoomPassword();
+      acceptRoom(data);
       sessionInputKey=!isOfflineLocal&&typeof data.inputKey==='string'?hexToKeyBytes(data.inputKey):null;
       movementSupported=data.movementProtocol===1;movementPrediction.reset();fixed=0;networkAcc=0;
       clearConnectTimers();displayedHostBots=null;matchPresentation.reset();connectionId=myId=data.id;room=data.room;mode=data.mode;connected=true;seq=0;shotId=0;lastShotEvidence=null;shotPrediction.reset();remotePlayers.clear();jumpId=0;reloadId=0;lastReliableReloadId=0;lastReliableInteract=false;lastSentSlot4Fire=false;resetScope();clearGameInput();lastSentInputSeq=-1;shotPrediction.pending=[];self=null;lastSnapshotAlive=false;previousHealth=100;handledEvents.clear();previousWeapon=null;previousReload=0;hud.reset();chat.reset();chat.element.hidden=false;matchView.reset();spectating=null;diagnostics.event(isOfflineLocal?'local-connected':(data.resumed?'reconnected':'connected'));
@@ -1378,7 +1416,6 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         lastAutoSwitchNotice=null;
         lastAutoSwitchSummary=null;
       }
-      autoSwitchSession=null;
       shortcutGuard.resetMatchHints();
       syncShortcutGuardUI();
       hud.toast(welcomeToast);
@@ -1409,25 +1446,20 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
     else if(data.type==='weaponDropped'){if(data.ok)hud.toast('已丢弃 '+getWeapon(data.weaponId).name);}
     else if(data.type==='teamGear'){shop.message('已确认，请留意队伍聊天和地上的枪械。');}
     else if(data.type==='error'){gotServerReply=true;
-      if(!connected&&(data.code==='PASSWORD_REQUIRED'||data.code==='WRONG_PASSWORD')){
+      if(!connected&&isPasswordChallenge(data)){
         clearConnectTimers();
-        clearStagedRoomPassword();
         handingOff=true;
-        socket=null;intentionalLeave=true;
-        activeSocket.close(1000,'password-prompt');
-        const targetCode=resumeOpts?.room||getRoomCode();
-        promptRoomPassword({roomCode:targetCode,message:data.message,isWrong:data.code==='WRONG_PASSWORD',signal:entry}).then(nextPw=>{
+        const targetCode=resumeOpts?.room||ticket?.roomCode||getRoomCode();
+        challengeRoomPassword(entry,targetCode,data).then(confirmed=>{
           if(entry.aborted){settle(null);return;}
-          if(nextPw===null){
+          if(!confirmed){
+            leaveSession('cancel');
             loading=false;setEntryDisabled(false);
             if(isPortalMatchRoute){location.assign(lobbyHref('#onlineRooms'));}
             else{$('loading-screen').hidden=true;showMenu();$('menu-status').textContent='已取消加入加密房间。';}
             settle(null);
             return;
           }
-          pendingRoomPassword=nextPw;
-          $('loading-screen').hidden=false;$('loading-error').hidden=true;$('loading-spinner').hidden=false;
-          $('load-bytes').textContent='正在验证房间密码…';$('load-files').textContent='连接加密房间';
           connect(joinExisting,null,null,transportOpts).then(settle);
         });
         return;
@@ -1435,8 +1467,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       if(!connected&&!isResuming&&!ticket&&isAutoSwitchableJoinError(data.code,data.message)&&canAutoSwitchJoin()){
         clearConnectTimers();
         handingOff=true;
-        socket=null;intentionalLeave=true;
-        activeSocket.close(1000,'room-auto-switch');
+        closeMatchSocket('room-auto-switch');
         settle({switchRoom:true,code:data.code,message:data.message});
         return;
       }
@@ -1456,13 +1487,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         if(isPortalMatchRoute){$('menu').hidden=true;loadError(new Error(disconnectMessage(event.code,event.reason)));return;}
         $('menu-status').textContent=disconnectMessage(event.code,event.reason);
       };
-      const retry=event.code!==1000 && matchSession.retry({
-        connect:seat=>connect(true,null,seat).catch(disconnected),
-        expired:disconnected,
-      });
-      if(!retry){disconnected();return;}
-      hud.toast('网络波动，'+Math.round(retry.delayMs/1000)+'秒后自动重连 ('+retry.attempt+'/'+retry.limit+')…');
-      diagnostics.event('reconnecting',{attempt:retry.attempt,code:event.code});
+      recoverConnection(event,{connect:seat=>connect(true,null,seat).catch(disconnected),expired:disconnected});
     }else if(!$('loading-screen').hidden)loadError(new Error('连接失败，请确认服务器地址和网络后重试'));
   });
   socket.addEventListener('error',()=>{if(socket!==activeSocket)return;if(!connected)$('menu-status').textContent='无法连接游戏服务器，请稍后重试。';});
@@ -2042,8 +2067,7 @@ function updateModeLabels(){const defuse=$('mode').value==='defuse';const wt=sel
 $('mode').addEventListener('change',updateModeLabels);updateModeLabels();
 $('host-bots-apply')?.addEventListener('click',()=>{send({type:'setBots',bots:Number($('host-bots').value)});});
 $('menu-play-tab')?.addEventListener('click',()=>$('start-button').focus());
-const isPortalMatchRoute=Boolean(parseMatchRoute(location.href));
-$('cancel-load').addEventListener('click',()=>{matchSession.end();if(downloadAbort)downloadAbort.abort();if(socket&&!connected){intentionalLeave=true;socket.close(1000,'cancel');socket=null;}if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;setEntryDisabled(false);$('loading-screen').hidden=true;});
+$('cancel-load').addEventListener('click',()=>{matchSession.end();if(downloadAbort)downloadAbort.abort();if(socket&&!connected)closeMatchSocket('cancel');if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;setEntryDisabled(false);$('loading-screen').hidden=true;});
 $('back-load').addEventListener('click',()=>{if(isPortalMatchRoute){location.assign(lobbyHref());return;}$('loading-screen').hidden=true;});
 $('retry-load').addEventListener('click',()=>start(pendingJoin));
 $('auto-switch-load')?.addEventListener('click',()=>{
@@ -2072,8 +2096,8 @@ fallbackResumeButton.addEventListener('click',()=>enterDragFallback({autoFullscr
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
 function leaveRoom(lobbySection=''){
   if(snapshot)syncRecentMatchPlayers(snapshot,true);
-  intentionalLeave=true;matchSession.end();
-  connected=false;socket?.close(1000,'leave');socket=null;
+  leaveSession();
+  connected=false;
   if(isPortalMatchRoute){releaseMatchResources();location.assign(lobbyHref(lobbySection));return;}
   showMenu();const q=new URL(location.href);q.searchParams.delete('room');replaceRoomUrl(q);
   $('menu-status').textContent='已退出房间，可以开始新的对局。';

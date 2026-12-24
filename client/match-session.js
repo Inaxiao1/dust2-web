@@ -67,7 +67,10 @@ export class MatchSession {
     this.attempt = 0;
     this.deadline = null;
   }
-  retry({ connect, expired, allowInitial = false }) {
+  retry({ connect, expired, allowInitial = false, code }) {
+    // A normal shutdown or protocol rejection is terminal. Keep 4001
+    // (local watchdog) and 4010 (old socket still releasing) recoverable.
+    if (code === 1000 || code === 4000) return null;
     if (!this.active || this.timer !== null || (!this.seat && !allowInitial)) return null;
     if (this.deadline === null) {
       this.deadline = this.clock() + (this.seat?.graceMs ?? this.defaultGrace);
