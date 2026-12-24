@@ -75,8 +75,9 @@ export class TouchControls {
   for(const name of ['pointercancel','lostpointercapture'])this.element.addEventListener(name,e=>{this.input.end(e.pointerId,true);this.drawHeld();this.drawStick();});
   this.element.querySelector('[data-touch-command=fullscreen]').addEventListener('click',()=>{if(!this.previewOnly&&this.active&&this.enabled)onFullscreen();});
   this.element.addEventListener('contextmenu',e=>e.preventDefault());
-  this.media.addEventListener?.('change',()=>this.refreshMode());
-  this.fineMedia.addEventListener?.('change',()=>this.refreshMode());
+  this.mediaChanged=()=>this.refreshMode();
+  this.media.addEventListener?.('change',this.mediaChanged);
+  this.fineMedia.addEventListener?.('change',this.mediaChanged);
   this._unsubDevice=subscribeDeviceType(deviceType=>{
    const nextMode=deviceTypeToTouchMode(deviceType);
    if(this.settings.mode===nextMode&&!this.touchObserved&&!this.mouseObserved)return;
@@ -86,6 +87,14 @@ export class TouchControls {
    this.refreshMode();
   });
   this.refreshMode();this.drawThrow();
+ }
+ dispose(){
+  this.setActive(false);
+  this.media.removeEventListener?.('change',this.mediaChanged);
+  this.fineMedia.removeEventListener?.('change',this.mediaChanged);
+  this._unsubDevice?.();
+  this._disposeLayout?.();
+  this.element.remove();
  }
  enableForTouchInteraction(){
   if(this.previewOnly||this.settings.mode==='off')return false;

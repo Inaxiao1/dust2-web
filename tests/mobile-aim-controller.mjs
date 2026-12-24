@@ -230,4 +230,13 @@ test('browser permission, touch/gyro coexistence, focus and mouse arbitration',a
    aim.clear();
   }
  });
+ await t.test('disposal detaches device and preference listeners',()=>{
+  aim.lastInput='none';
+  aim.dispose();
+  pointer('touch');
+  storage.setItem(MOTION_KEY,JSON.stringify({mode:'off'}));
+  assert.equal(aim.lastInput,'none');
+  assert.equal(aim.settings.mode,'always');
+  assert.equal(aim.active,false);
+ });
 });

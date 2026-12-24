@@ -32,16 +32,31 @@ export class MobileAim{
    this.observeGravity({x:-Math.cos(beta)*Math.sin(gamma),y:Math.sin(beta),z:Math.cos(beta)*Math.cos(gamma)});
    this.sample({quaternion:browserQuaternion(e.alpha,e.beta,e.gamma),time:e.timeStamp,rotation:this.screenAngle()});
   };
-  nativeHost.listeners.add(m=>{if(m.type==='motion'&&this.native&&this.active)this.sample(m);});
-  document.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'){this.lastInput='mouse';this.assist.reset();}else if(e.pointerType==='touch')this.lastInput='touch';},true);
-  window.addEventListener('blur',()=>this.setActive(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)this.setActive(false);});
+  const nativeSample=m=>{if(m.type==='motion'&&this.native&&this.active)this.sample(m);};
+  const pointer=e=>{if(e.pointerType==='mouse'){this.lastInput='mouse';this.assist.reset();}else if(e.pointerType==='touch')this.lastInput='touch';};
+  const blur=()=>this.setActive(false);
+  const visibility=()=>{if(document.hidden)blur();};
   const resetOrientation=()=>{
    this.landscapeSide=null;
    if(!this.native)this.calibrate();
   };
+  nativeHost.listeners.add(nativeSample);
+  document.addEventListener('pointerdown',pointer,{capture:true});
+  window.addEventListener('blur',blur);
+  document.addEventListener('visibilitychange',visibility);
   screen.orientation?.addEventListener?.('change',resetOrientation);
   window.addEventListener('orientationchange',resetOrientation);
-  storage.subscribe?.(key=>{if(key===MOTION_KEY)this.applySettings(normalizeMotion(storage.readJSON(MOTION_KEY)));});
+  const unsubscribe=storage.subscribe?.(key=>{if(key===MOTION_KEY)this.applySettings(normalizeMotion(storage.readJSON(MOTION_KEY)));});
+  this.dispose=()=>{
+   this.clear();
+   nativeHost.listeners.delete(nativeSample);
+   document.removeEventListener('pointerdown',pointer,{capture:true});
+   window.removeEventListener('blur',blur);
+   document.removeEventListener('visibilitychange',visibility);
+   screen.orientation?.removeEventListener?.('change',resetOrientation);
+   window.removeEventListener('orientationchange',resetOrientation);
+   unsubscribe?.();
+  };
   if(nativeHost.installed)nativeHost.request('motionCapabilities').then(m=>{this.native=!!m.available;this.engine=m.engine;this.reportStatus(m.available?'原生陀螺仪就绪':'设备没有可用陀螺仪');}).catch(()=>this.reportStatus('使用浏览器传感器'));
  }
  observeGravity(gravity){

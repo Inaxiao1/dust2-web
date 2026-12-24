@@ -6,6 +6,8 @@ import {
   UnlockedMouseLook,
   applyLockedDelta,
   bindResumeInput,
+  bindMatchInput,
+  selectResumeDevice,
   mountMouseRecovery,
   moveLook,
   holdScope,
@@ -263,7 +265,10 @@ export function controls({
       $('volume').oninput();
     },
   });
-  bindResumeInput($('resume-button'), () => pause(false));
+  const unbindResume = bindResumeInput($('resume-button'), type => {
+    selectResumeDevice(canvas, touch, type);
+    pause(false);
+  });
   $('leave-button').onclick = leave;
   mountPauseDevices($('resume-button'), { toast });
   const tabs = mountPauseTabs({ pauseMenu: $('pause-menu'), settingsUI: ui, quickOnly: true });
@@ -332,16 +337,13 @@ export function controls({
       if (locked()) exitDocumentPointerLock();
     } else lock();
   }
-  window.addEventListener(
-    'wheel',
-    (e) => {
-      if (!$('scoreboard').hidden) {
-        $('scoreboard').querySelector('.score-table-wrap').scrollTop += e.deltaY;
-        e.preventDefault();
-      }
-    },
-    { passive: false }
-  );
+  function scrollBoard(e) {
+    if (!$('scoreboard').hidden) {
+      $('scoreboard').querySelector('.score-table-wrap').scrollTop += e.deltaY;
+      e.preventDefault();
+    }
+  }
+  window.addEventListener('wheel', scrollBoard, { passive: false });
   function loseFocus() {
     if (!active) return;
     reset();
@@ -362,23 +364,7 @@ export function controls({
     filter.onLockChange(locked(), performance.now());
     refreshMouse();
   }
-  for (const event of ['pointerlockchange', 'webkitpointerlockchange', 'mozpointerlockchange'])
-    document.addEventListener(event, changeLock);
-  document.addEventListener('pointerlockerror', () => {
-    if (live() && !touch.enabled && !locked()) {
-      fallback = true;
-      raw = false;
-      refreshMouse();
-    }
-  });
-  window.addEventListener('blur', loseFocus);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && active && !paused) pause(true);
-  });
-  window.addEventListener('resize', () => unlocked.reset());
-  window.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.isTrusted === false) return onUntrusted();
+  function onMouseDown(e) {
     if (!live() || touch.enabled || locked()) return;
     if (!fallback) {
       if (e.button === 0) lock();
@@ -386,7 +372,7 @@ export function controls({
     }
     unlocked.move(e.clientX, e.clientY, innerWidth, innerHeight);
     refreshMouse();
-  });
+  }
   function apply(dx, dy, scale = 1) {
     moveLook(
       angles,
@@ -400,46 +386,18 @@ export function controls({
       settings.invertY
     );
   }
-  function lockedMove(event, now) {
-    const { movementX: dx, movementY: dy } = event;
+  function lockedMove(dx, dy, now) {
     applyLockedDelta(filter, opts, out, apply, dx, dy, now, settings.spikeFilter,
       settings.sensitivity, settings.zoomSensitivity, fov(), innerWidth, innerHeight);
   }
-  if (fastAllowed)
-    document.addEventListener('pointerrawupdate', (e) => {
-      if (e.isTrusted === false) return onUntrusted();
-      if (
-        !live() ||
-        !locked() ||
-        !raw ||
-        !settings.lowLatencyMouse ||
-        e.pointerType !== 'mouse' ||
-        (!e.movementX && !e.movementY)
-      )
-        return;
-      const now = performance.now();
-      lowLatencyUntil = now + 250;
-      lockedMove(e, now);
-    });
   function outside() {
-    if (!fallback || locked()) return;
+    if (!fallback || locked() || unlocked.outside) return;
     unlocked.reset(true);
-    keys.clear();
+    keys.cancelMouseButtons();
     send();
     refreshMouse();
   }
-  document.addEventListener('mouseleave', outside);
-  document.addEventListener('mousemove', (e) => {
-    if (e.isTrusted === false) return onUntrusted();
-    if (!live() || touch.enabled) return;
-    const now = performance.now();
-    if (Number.isInteger(e.buttons)) keys.reconcileMouseButtons(e.buttons, e);
-    if (locked()) {
-      if (now > lowLatencyUntil) lockedMove(e, now);
-      return;
-    }
-    if (!fallback) return;
-    if (e.clientX < 0 || e.clientX >= innerWidth || e.clientY < 0 || e.clientY >= innerHeight) return outside();
+  function onDrag(e, now) {
     if (e.target?.closest?.('button,input,a,select')) {
       unlocked.reset();
       return;
@@ -452,9 +410,26 @@ export function controls({
       window !== window.top ? now : Infinity,
       e.buttons
     );
-    if (unlocked.outside) return outside();
     recovery.outside.hidden = true;
     apply(unlocked.dx, unlocked.dy, 1.35);
+  }
+  const unbindMatchInput = bindMatchInput({
+    canvas, controls: keys, look: unlocked, onLockChange: changeLock, onUntrusted,
+    onBlur: loseFocus,
+    onHidden() { if (active && !paused) pause(true); },
+    onVisible() { if (active) void audio.ensureRunning(); },
+    onResize() {
+      unlocked.reset(unlocked.outside);
+      touch._refreshLayout?.();
+      if (touch.enabled && active) loseFocus();
+    },
+    onMouseDown, onLeave: outside, onDrag,
+    dragging: () => fallback && live() && !touch.enabled,
+    canLook: () => live() && !touch.enabled,
+    onLockedDelta: lockedMove,
+    rawEnabled: fastAllowed && (() => raw && settings.lowLatencyMouse),
+    onRaw(until) { lowLatencyUntil = until; },
+    rawUntil: () => lowLatencyUntil,
   });
   function packet() {
     const down = (a) => live() && keys.down(a);
@@ -572,10 +547,14 @@ export function controls({
     },
     stop() {
       active = false;
+      unbindMatchInput();
+      unbindResume();
+      window.removeEventListener('wheel', scrollBoard);
       keys.destroy();
       paused = false;
       reset();
-      touch.setActive(false);
+      touch.dispose();
+      motion.dispose();
       $('pause-menu').hidden = true;
       recovery.button.hidden = true;
       ui.close();

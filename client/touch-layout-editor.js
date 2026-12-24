@@ -468,7 +468,15 @@ export function mountTouchLayout(panel, modal, touch) {
     if (!editor.hidden) draw();
   };
   window.addEventListener('resize', onResize);
-  window.addEventListener('orientationchange', () => setTimeout(onResize, 180));
+  let timer;
+  const onRotate = () => { clearTimeout(timer); timer = setTimeout(onResize, 180); };
+  window.addEventListener('orientationchange', onRotate);
+  touch._disposeLayout = () => {
+    clearTimeout(timer);
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('orientationchange', onRotate);
+    globalThis.visualViewport?.removeEventListener('resize', onResize);
+  };
   globalThis.visualViewport?.addEventListener('resize', onResize);
   panel.addEventListener('input', (e) => {
     if (e.target.id === 'touch-size') apply();

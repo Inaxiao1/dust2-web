@@ -21,7 +21,7 @@ import {normalizeVideo,viewportSize} from '../shared/video-settings.js';
 import {TouchControls} from './touch-controls.js';
 import {shouldTryUnadjustedPointerLock,shouldTryPointerRawUpdate} from '../shared/touch-input.js';
 import {PointerLockLookFilter} from '../shared/pointer-lock-filter.js';
-import {UnlockedMouseLook,applyLockedDelta,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,acquirePointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
+import {UnlockedMouseLook,applyLockedDelta,bindResumeInput,bindMatchInput,selectResumeDevice,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,acquirePointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
 import {mountLobby} from './lobby.js';
 import {preferences} from './persistence.js';
 import {MatchAudio} from './match-audio.js';
@@ -1824,11 +1824,7 @@ async function lockPointer({pointerType='',allowFallbackResume=false,fullscreen=
     return;
   }
   const lacksPointerLock=!supportsElementPointerLock(canvas);
-  if(pointerType==='mouse'&&!lacksPointerLock&&touchControls?.enabled&&touchControls?.settings?.mode==='auto'){
-    touchControls.disableForMouseInteraction();
-  }else if(!touchControls?.enabled&&touchControls?.settings?.mode!=='off'&&(pointerType==='touch'||pointerType==='pen')){
-    touchControls.enableForTouchInteraction();
-  }
+  selectResumeDevice(canvas,touchControls,pointerType);
   if(touchControls?.enabled){
     const audioStart=audio.start();
     cancelMouseResume();
@@ -2071,7 +2067,7 @@ for(const id of ['menu-progression','game-progression']) if($(id))$(id).onclick=
 for(const id of ['menu-cases','game-cases']) if($(id))$(id).onclick=()=>openHomePanel('cases');
 $('menu-skins').onclick=()=>armory.open();$('game-loadout').onclick=()=>armory.open();$('game-skins').onclick=()=>skins.open();$('menu-offline').onclick=()=>offlineMenu.open();
 $('game-settings').addEventListener('click',()=>settingsUI.open('video'));$('menu-settings').addEventListener('click',()=>settingsUI.open());
-bindResumeInput($('resume-button'),pointerType=>lockPointer({pointerType,autoFullscreen:true}));
+const unbindResume=bindResumeInput($('resume-button'),pointerType=>lockPointer({pointerType,autoFullscreen:true}));
 fallbackResumeButton.addEventListener('click',()=>enterDragFallback({autoFullscreen:true}));
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
 function leaveRoom(lobbySection=''){
@@ -2139,9 +2135,6 @@ function handlePointerLockChange(event){
   $('pause-menu').hidden=false;
   startEscCooldownHint();
 }
-for(const ev of ['pointerlockchange','webkitpointerlockchange','mozpointerlockchange']){
-  document.addEventListener(ev,handlePointerLockChange);
-}
 const pointerMenus=[caseMenu.element,progressionUI.element,roomMenu.element,agentsUI.element,armory.element,$('menu'),$('pause-menu'),$('buy-menu'),settingsUI.element,skins.element,offlineMenu.element,$('touch-layout-editor')].filter(Boolean);
 const pointerGuard=new MutationObserver(()=>{
   if(pointerMenus.some(menu=>!menu.hidden)){
@@ -2170,21 +2163,7 @@ function handleLockedMouseDelta(dx,dy,now){
   mouseStats.applied++;
   lastMouseAppliedAt=now;
 }
-if(pointerRawUpdateSupported){
-  document.addEventListener('pointerrawupdate',e=>{
-    if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
-    if(!lowLatencyMouse||!platformRawUpdateEligible||activeLockMode!=='raw'||getPointerLockElement()!==canvas)return;
-    if(e.pointerType&&e.pointerType!=='mouse')return;
-    const dx=e.movementX,dy=e.movementY;
-    if(!Number.isFinite(dx)||!Number.isFinite(dy)||(dx===0&&dy===0))return;
-    const now=performance.now();
-    rawUpdateActiveUntil=now+250;
-    rawUpdateEventsSeen++;
-    handleLockedMouseDelta(dx,dy,now);
-  },{passive:true});
-}
-canvas.addEventListener('mousedown',e=>{
-  if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
+function handleCanvasMouseDown(e){
   if(connected&&!touchControls?.enabled&&!dragMousePlaying&&getPointerLockElement()!==canvas&&battleSurfaceOpen()&&e.button===0){
     e.preventDefault();
     resumeMouseControl();
@@ -2194,23 +2173,8 @@ canvas.addEventListener('mousedown',e=>{
   unlockedLook.move(e.clientX,e.clientY,innerWidth,innerHeight);
   mouseRecovery.outside.hidden=true;
   if(e.button===1)e.preventDefault();
-});
-document.addEventListener('mousemove',e=>{
-  if(e?.isTrusted===false){clientIntegrity.noteUntrusted();return;}
-  if(getPointerLockElement()===canvas){
-    const now=performance.now();
-    if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
-    if(now<=rawUpdateActiveUntil)return;
-    handleLockedMouseDelta(e.movementX,e.movementY,now);
-    return;
-  }
-  if(!dragMousePlaying||!gameSurfaceActive())return;
-  if(e.clientX<0||e.clientX>=innerWidth||e.clientY<0||e.clientY>=innerHeight){
-    leaveMouseFrame();
-    return;
-  }
-  if(Number.isInteger(e.buttons))controls.reconcileMouseButtons(e.buttons,e);
-  const now=performance.now();
+}
+function handleDragMove(e,now){
   mouseStats.moves++;
   lastMouseMoveAt=now;
   if(unlockedLook.outside)mouseRecovery.outside.hidden=true;
@@ -2220,7 +2184,7 @@ document.addEventListener('mousemove',e=>{
     mouseStats.applied++;
     lastMouseAppliedAt=now;
   }
-});
+}
 function updateEdgeLook(dt,now){
   if(unlockedLook.missedExit(now)&&!shortcutGuard.isFullscreen()){
     leaveMouseFrame(true);
@@ -2243,19 +2207,6 @@ function leaveMouseFrame(timedOut=false){
     mouseRecovery.outside.hidden=false;
   }
 }
-document.addEventListener('mouseleave',()=>leaveMouseFrame());
-document.addEventListener('mouseup',e=>{
-  if(dragMousePlaying&&e.isTrusted&&!e.buttons&&e.clientX>=0&&e.clientX<innerWidth&&e.clientY>=0&&e.clientY<innerHeight){
-    unlockedLook.confirmInside();
-  }
-});
-window.addEventListener('mouseout',e=>{if(!e.relatedTarget)leaveMouseFrame();});
-window.addEventListener('pointercancel',e=>{if(e.pointerType==='mouse')leaveMouseFrame();});
-document.addEventListener('contextmenu',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
-document.addEventListener('auxclick',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
-document.addEventListener('mousedown',e=>{if((getPointerLockElement()===canvas||dragMousePlaying)&&(e.button===1||e.button===3||e.button===4))e.preventDefault();},{capture:true});
-document.addEventListener('dragstart',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
-document.addEventListener('selectstart',e=>{if(getPointerLockElement()===canvas||dragMousePlaying)e.preventDefault();});
 window.addEventListener('keydown',e=>{
   if(e.code!=='Escape'||e.repeat)return;
   if($('credits')&&!$('credits').hidden){$('credits').hidden=true;return;}
@@ -2270,7 +2221,7 @@ window.addEventListener('keydown',e=>{
   if(!roomMenu.element.hidden){roomMenu.element.querySelector('.room-close')?.click();return;}
 });
 function suspendInput(){touchPlaying=false;exitDragFallback();rawUpdateActiveUntil=-Infinity;pointerLockFilter.reset();clearGameInput();if(connected&&self)sendInput({...currentInput(),cancelGrenade:true});fixed=0;networkAcc=0;lastTime=performance.now();}
-window.addEventListener('blur',()=>{
+function handleMatchBlur(){
   if(touchControls?.enabled&&touchPlaying&&!document.hidden&&(motionPromptActive||performance.now()<touchEntryGuardUntil)){
     clearGameInput();
     return;
@@ -2286,7 +2237,7 @@ window.addEventListener('blur',()=>{
   suspendInput();mouseFire=false;resetScope();releasePointerLockSafely();document.body.classList.remove('mouse-captured');
   if(connected&&snapshot?.match?.status!=='ended')$('pause-menu').hidden=false;
   syncTouchSurface();
-});
+}
 function resizeViewport(){
  if(dragMousePlaying)unlockedLook.reset(unlockedLook.outside);
  const width=Math.max(1,Math.round(globalThis.visualViewport?.width||innerWidth)),height=Math.max(1,Math.round(globalThis.visualViewport?.height||innerHeight));
@@ -2315,18 +2266,30 @@ function resizeViewport(){
  crosshair.refreshLayout();
  for(const [key,value]of Object.entries({'--game-width':viewport.width+'px','--game-height':viewport.height+'px','--game-scale-x':viewport.displayWidth/viewport.width,'--game-scale-y':viewport.displayHeight/viewport.height}))document.body.style.setProperty(key,String(value));
 }
-let orientationResizeTimer=0;
 function onViewportResize(){
  resizeViewport();
  touchControls?._refreshLayout?.();
  if(touchControls?.enabled){clearGameInput();touchControls.clear();}
 }
-window.addEventListener('resize',onViewportResize);
-window.addEventListener('orientationchange',()=>{clearTimeout(orientationResizeTimer);onViewportResize();orientationResizeTimer=setTimeout(onViewportResize,180);});
+const unbindMatchInput=bindMatchInput({
+  canvas, controls, look:unlockedLook, onLockChange:handlePointerLockChange,
+  onUntrusted:()=>clientIntegrity.noteUntrusted(), onBlur:handleMatchBlur,
+  onHidden(){
+    measureNextFrame=measureNextSnapshot=false;
+    suspendInput();releasePointerLockSafely();touchControls?.clear();
+    if(connected)$('pause-menu').hidden=false;
+    syncTouchSurface();
+  },
+  onVisible(){measureNextFrame=measureNextSnapshot=false;void audio.ensureRunning();},
+  onResize:onViewportResize, onMouseDown:handleCanvasMouseDown, onLeave:leaveMouseFrame,
+  onDrag:handleDragMove, dragging:()=>dragMousePlaying&&gameSurfaceActive(),
+  onLockedDelta:handleLockedMouseDelta,
+  rawEnabled:pointerRawUpdateSupported&&(()=>lowLatencyMouse&&platformRawUpdateEligible&&activeLockMode==='raw'),
+  onRaw(until){rawUpdateActiveUntil=until;rawUpdateEventsSeen++;},
+  rawUntil:()=>rawUpdateActiveUntil,
+});
 globalThis.visualViewport?.addEventListener?.('resize',resizeViewport);resizeViewport();
 function syncTouchSurface(){touchControls?.setActive(touchPlaying&&gameSurfaceActive()&&snapshot?.match?.status!=='ended');}
-document.addEventListener('visibilitychange',()=>{measureNextFrame=measureNextSnapshot=false;});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){suspendInput();releasePointerLockSafely();touchControls?.clear();if(connected)$('pause-menu').hidden=false;syncTouchSurface();}else void audio.ensureRunning();});
 function joinDirectoryRoom({code,mode,autoSwitch=false}, directoryNavigation=false){
   selectedWinTarget=null;
   setRoomCode(code);
@@ -2490,7 +2453,9 @@ const pageHooks={
     if(isOfflineLocal)socket?.close(1000,'unload');
     socket=null;connected=false;
     releaseMatchResources();
-    chat.dispose();controls.destroy();
+    unbindMatchInput();unbindResume();pointerGuard.disconnect();
+    globalThis.visualViewport?.removeEventListener?.('resize',resizeViewport);
+    chat.dispose();controls.destroy();touchControls?.dispose();mobileAim.dispose();
     effects.dispose();utilityEffects.dispose();droppedWeapons.dispose();
     mapResultCache?.atelier?.dispose?.();
   }

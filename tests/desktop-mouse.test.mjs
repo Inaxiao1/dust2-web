@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { UnlockedMouseLook, bindResumeInput } from '../client/desktop-mouse.js';
+import { UnlockedMouseLook, bindResumeInput, bindMatchInput, selectResumeDevice } from '../client/desktop-mouse.js';
 
 test('resume preserves WebKit taps, real mouse clicks, pen and keyboard across successive gestures', () => {
   const button = new EventTarget(), seen = [];
-  bindResumeInput(button, type => seen.push(type));
+  const stop = bindResumeInput(button, type => seen.push(type));
   const fire = (type, pointerType) => button.dispatchEvent(Object.assign(new Event(type), { pointerType }));
   fire('pointerdown', 'touch');
   fire('touchstart');
@@ -18,6 +18,8 @@ test('resume preserves WebKit taps, real mouse clicks, pen and keyboard across s
   fire('click');
   fire('pointerdown', 'touch');
   fire('pointercancel');
+  fire('click', 'mouse');
+  stop();
   fire('click', 'mouse');
   assert.deepEqual(seen, ['touch', '', 'mouse', 'pen', 'touch', 'mouse']);
 });
@@ -120,4 +122,80 @@ test('exiting any side or losing focus stops rotation and rebases the first retu
   assert.equal(look.edgeDelta(900, 0.01), 0);
   look.move(43, 16, 900, 600);
   assert.deepEqual([look.dx, look.dy], [0, 0]);
+});
+
+test('match resume respects forced device type and detects touch or external mouse in auto', () => {
+  const touch = {
+    enabled:false, settings:{ mode:'auto' },
+    enableForTouchInteraction(){ this.enabled=true; },
+    disableForMouseInteraction(){ this.enabled=false; },
+  };
+  const canvas = { requestPointerLock(){} };
+  selectResumeDevice(canvas, touch, 'pen');
+  assert.equal(touch.enabled,true);
+  selectResumeDevice({}, touch, 'mouse');
+  assert.equal(touch.enabled,true);
+  selectResumeDevice(canvas, touch, 'mouse');
+  assert.equal(touch.enabled,false);
+  touch.settings.mode='off';
+  selectResumeDevice(canvas, touch, 'touch');
+  assert.equal(touch.enabled,false);
+  touch.settings.mode='on';
+  touch.enabled=true;
+  selectResumeDevice(canvas, touch, 'mouse');
+  assert.equal(touch.enabled,true);
+});
+
+test('match input shares raw deduplication, frame exits, focus and cancellation across modes', async t => {
+  const win = new EventTarget(), canvas = new EventTarget();
+  // A fake browser event target allows testing trusted events without overriding Event.isTrusted.
+  class Browser {
+    listeners = new Map();
+    addEventListener(name,fn){ this.listeners.set(name,fn); }
+    removeEventListener(name,fn){ if(this.listeners.get(name)===fn)this.listeners.delete(name); }
+    fire(name,event={}){ this.listeners.get(name)?.({isTrusted:true,...event}); }
+  }
+  const surface = new Browser();
+  for (const [name, value] of Object.entries({document:surface,window:win,innerWidth:800,innerHeight:450})) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis,name);
+    Object.defineProperty(globalThis,name,{configurable:true,value});
+    t.after(()=>previous?Object.defineProperty(globalThis,name,previous):delete globalThis[name]);
+  }
+  let until = -Infinity;
+  const log = [];
+  const note = key => () => log.push(key);
+  const unbind = bindMatchInput({
+    canvas, controls:{reconcileMouseButtons:note('buttons')}, look:{confirmInside:note('confirm')},
+    onLockChange:note('lock'), onUntrusted:note('untrusted'), onBlur:note('blur'),
+    onHidden:note('hidden'), onVisible:note('visible'), onResize:note('resize'),
+    onMouseDown:note('down'), onLeave:note('leave'), onDrag:note('drag'), dragging:()=>true,
+    onLockedDelta:note('delta'), rawEnabled:()=>true, onRaw:value=>{until=value;}, rawUntil:()=>until,
+  });
+  surface.pointerLockElement=canvas;
+  surface.fire('webkitpointerlockchange');
+  const sample={pointerType:'mouse',movementX:12,movementY:0,buttons:0,clientX:23,clientY:20};
+  surface.fire('pointerrawupdate',sample);
+  surface.fire('mousemove',sample);
+  assert.deepEqual(log.splice(0),['lock','delta','buttons']);
+  surface.fire('mousemove',{...sample,isTrusted:false});
+  surface.pointerLockElement=null;
+  surface.fire('mousemove',sample);
+  surface.fire('mouseup',sample);
+  surface.fire('mousemove',{...sample,clientX:800});
+  win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'touch'}));
+  win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'mouse'}));
+  assert.deepEqual(log.splice(0),['untrusted','buttons','drag','confirm','leave','leave']);
+  win.dispatchEvent(new Event('blur'));
+  surface.hidden=true;
+  surface.fire('visibilitychange');
+  surface.hidden=false;
+  surface.fire('visibilitychange');
+  win.dispatchEvent(new Event('orientationchange'));
+  unbind();
+  unbind();
+  win.dispatchEvent(new Event('blur'));
+  canvas.dispatchEvent(new Event('mousedown'));
+  await new Promise(resolve=>setTimeout(resolve,210));
+  assert.equal(surface.listeners.size,0);
+  assert.deepEqual(log,['blur','hidden','visible','resize']);
 });

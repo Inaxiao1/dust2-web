@@ -69,14 +69,24 @@ export class UnlockedMouseLook {
 // Use the gesture that started on the button, and consume it only once.
 export function bindResumeInput(button, resume) {
   let source = '';
-  button.addEventListener('pointerdown', event => { source = event.pointerType || ''; });
-  button.addEventListener('touchstart', () => { source = 'touch'; }, { passive: true });
-  button.addEventListener('pointercancel', () => { source = ''; });
-  button.addEventListener('click', event => {
+  const start = event => { source = event.pointerType || ''; };
+  const touch = () => { source = 'touch'; };
+  const cancel = () => { source = ''; };
+  const click = event => {
     const type = source || event.pointerType || '';
     source = '';
     resume(type);
-  });
+  };
+  button.addEventListener('pointerdown', start);
+  button.addEventListener('touchstart', touch, { passive: true });
+  button.addEventListener('pointercancel', cancel);
+  button.addEventListener('click', click);
+  return () => {
+    button.removeEventListener('pointerdown', start);
+    button.removeEventListener('touchstart', touch);
+    button.removeEventListener('pointercancel', cancel);
+    button.removeEventListener('click', click);
+  };
 }
 
 export function mountMouseRecovery(onResume) {
@@ -223,4 +233,79 @@ export function applyLockedDelta(filter, opts, out, apply, dx, dy, now, enabled,
   }
   apply(dx, dy, 1);
   return true;
+}
+
+// A real gesture may be the first evidence of a touchscreen or an external mouse.
+export function selectResumeDevice(canvas, touch, pointerType) {
+  if (pointerType === 'mouse' && supportsElementPointerLock(canvas) && touch?.enabled && touch.settings.mode === 'auto')
+    touch.disableForMouseInteraction();
+  else if (!touch?.enabled && touch?.settings.mode !== 'off' && (pointerType === 'touch' || pointerType === 'pen'))
+    touch?.enableForTouchInteraction();
+}
+
+// Keep the browser event stream and teardown identical across matches. Match
+// code decides when input is live and what a lock change means for its menus.
+export function bindMatchInput({
+  canvas, controls, look, onLockChange, onUntrusted, onBlur, onHidden, onVisible,
+  onResize, onMouseDown, onLeave, onDrag, dragging, onLockedDelta,
+  rawEnabled, onRaw, rawUntil, canLook = () => true,
+}) {
+  const remove = [];
+  function listen(target, type, handler, options) {
+    target.addEventListener(type, handler, options);
+    remove.push(() => target.removeEventListener(type, handler, options));
+  }
+  const locked = () => getPointerLockElement() === canvas;
+  const inside = e => e.clientX >= 0 && e.clientX < innerWidth && e.clientY >= 0 && e.clientY < innerHeight;
+  for (const name of ['pointerlockchange', 'webkitpointerlockchange', 'mozpointerlockchange'])
+    listen(document, name, onLockChange);
+  listen(canvas, 'mousedown', e => {
+    if (e.isTrusted === false) return onUntrusted();
+    onMouseDown(e);
+  });
+  if (rawEnabled) listen(document, 'pointerrawupdate', e => {
+    if (e.isTrusted === false) return onUntrusted();
+    if (!canLook() || !rawEnabled() || !locked() || (e.pointerType && e.pointerType !== 'mouse')) return;
+    const dx = e.movementX, dy = e.movementY;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
+    const now = performance.now();
+    onRaw(now + 250);
+    onLockedDelta(dx, dy, now);
+  }, { passive: true });
+  listen(document, 'mousemove', e => {
+    if (e.isTrusted === false) return onUntrusted();
+    if (!canLook()) return;
+    const captured = locked();
+    if (!captured) {
+      if (!dragging()) return;
+      if (!inside(e)) return onLeave();
+    }
+    if (Number.isInteger(e.buttons)) controls.reconcileMouseButtons(e.buttons, e);
+    const now = performance.now();
+    if (!captured) onDrag(e, now);
+    else if (now > rawUntil()) onLockedDelta(e.movementX, e.movementY, now);
+  });
+  listen(document, 'mouseleave', () => onLeave());
+  listen(document, 'mouseup', e => {
+    if (dragging() && e.isTrusted && !e.buttons && inside(e)) look.confirmInside();
+  });
+  listen(window, 'mouseout', e => { if (!e.relatedTarget) onLeave(); });
+  listen(window, 'pointercancel', e => { if (e.pointerType === 'mouse') onLeave(); });
+  const block = e => { if (locked() || dragging()) e.preventDefault(); };
+  const blockAux = e => { if ([1, 3, 4].includes(e.button)) block(e); };
+  for (const name of ['contextmenu', 'dragstart', 'selectstart']) listen(document, name, block);
+  for (const name of ['auxclick', 'mousedown']) listen(document, name, blockAux, { capture: true });
+  listen(window, 'blur', onBlur);
+  listen(document, 'visibilitychange', () => document.hidden ? onHidden() : onVisible());
+  let orientationTimer;
+  listen(window, 'resize', onResize);
+  listen(window, 'orientationchange', () => {
+    clearTimeout(orientationTimer);
+    onResize();
+    orientationTimer = setTimeout(onResize, 180);
+  });
+  return () => {
+    clearTimeout(orientationTimer);
+    for (const off of remove.splice(0)) off();
+  };
 }
