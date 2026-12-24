@@ -379,11 +379,24 @@ test('infection welcome uses the shared room contract and rejects incompatible a
   assert.equal(h.rooms.get(welcome.room).peers.get(welcome.resumeToken).touchMode, true);
 
   const gatewayWelcome = await open({}, { 'x-cs2-verified-uid': 'gateway-user' });
-  assert.equal(h.rooms.get(gatewayWelcome.room).peers.get(gatewayWelcome.resumeToken).playerUid, 'gateway-user');
+  assert.equal(h.rooms.get(gatewayWelcome.room).peers.get(gatewayWelcome.resumeToken).playerUid, null,
+    'standalone connections cannot supply verified gateway identity');
+  const missing = await open({ room: welcome.room, resumeToken: welcome.resumeToken, resumeOnly: true });
+  assert.equal(missing.code, 'RESUME_IDENTITY_MISMATCH');
 
   const mismatch = await open({ room: welcome.room, resumeToken: welcome.resumeToken, existing: true, playerUid: 'another-user' });
   assert.equal(mismatch.type, 'error');
   assert.equal(mismatch.code, 'RESUME_IDENTITY_MISMATCH');
+
+  const ws = sockets[0];
+  const pong = new Promise((resolve) => ws.on('message', (bytes) => {
+    if (JSON.parse(bytes).type === 'pong') resolve();
+  }));
+  ws.send(JSON.stringify({ type: 'ping', time: 123, rtt: 74 }));
+  await pong;
+  const stats = await fetch('http://127.0.0.1:' + h.port + '/internal-rooms.json').then((r) => r.json());
+  assert.deepEqual(stats.net.rtts, [{ tr: 'ws', ms: 74 }]);
+  assert.ok(!JSON.stringify(stats).includes('toy.test-user'));
 
   const incompatible = await open({ rulesVersion: 999 });
   assert.equal(incompatible.type, 'error');
@@ -796,4 +809,60 @@ test('shots can hit a target crossing the reticle between two sent poses, withou
     assert.equal(alpha.state.hp < before, blend);
     assert.ok(alpha.body.x > 10.98);
   }
+});
+
+test('infection replay windows do not multiply telemetry, reassign bot kills or flag current poses', async () => {
+  const records = [];
+  const emitEvent = (e) => records.push(e);
+  const telemetry = createPlayerTelemetry({ emitEvent });
+  const antiCheat = createAntiCheat({ persistBans: false, enforceMode: 'soft', emitEvent });
+  const room = new Room('STATS', { map: await loadMap('depot', root), telemetry, antiCheat });
+  const socket = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const a = room.connect(socket(), { version: protocol, playerUid: 'toy.a' });
+  const b = room.connect(socket(), { version: protocol });
+  for (let seq = 1; seq <= 8; seq++) {
+    room.tick();
+    room.tick();
+    const input = { round: 1, life: 1, seq, viewTick: room.match.frames, yaw: 0, pitch: 0 };
+    assert.equal(room.input(a, input), true);
+    assert.equal(room.input(a, input), false);
+  }
+  assert.equal(antiCheat.summary().counters.checks, 8);
+  assert.equal(records.some((e) => e.rule === 'BACKTRACK_SPOOF'), false);
+  const burst = () => {
+    room.match.signal('shot', a.id, { weapon: 'ak47' });
+    room.match.signal('hit', b.id, { by: a.id, damage: 20 });
+    room.match.signal('down', b.id, { by: a.id });
+    for (let i = 0; i < 5; i++) room.publish();
+  };
+  burst();
+  assert.equal(antiCheat.getSession(a.securityId).kills, 1);
+  room.start();
+  burst();
+  assert.equal(antiCheat.getSession(a.securityId).kills, 2);
+  room.disconnect(a, a.socket);
+  const { cmb, mov } = records.find((e) => e.k === 'sess');
+  assert.deepEqual([cmb.sh, cmb.hit, cmb.k, cmb.dmg, mov.bad], [2, 2, 2, 40, 8]);
+  assert.throws(() => room.connect(socket(), { version: protocol, resumeToken: a.secret }), /账号/);
+  assert.equal(room.connect(socket(), { version: protocol, resumeToken: a.secret, playerUid: 'toy.a' }), a);
+  room.publish();
+  assert.equal(antiCheat.getSession(a.securityId).kills, 0);
+  while (room.match.state.phase === 'warmup') room.tick();
+  const waiting = room.connect(socket(), { version: protocol });
+  assert.equal(waiting.waiting, true);
+  room.match.signal('infect', b.id, { by: waiting.id });
+  room.publish();
+  assert.equal(antiCheat.getSession(waiting.securityId).kills, 0);
+});
+
+test('lethal head hit carries its own weapon and head flag through the down event', async () => {
+  const { m, scouts: [s], carrier } = await simulation();
+  const shot = (head) => ({
+    round: m.round, life: s.state.life, id: s.id, type: 'shot', target: carrier.id,
+    targetLife: carrier.state.life, damage: 1000, head, weapon: 'awp',
+  });
+  m.resolve(m.state.time, [shot(false), shot(false), shot(true)]);
+  const down = m.events.find((e) => e.kind === 'down' && e.id === carrier.id);
+  assert.equal(down.head, true);
+  assert.equal(down.weapon, 'awp');
 });

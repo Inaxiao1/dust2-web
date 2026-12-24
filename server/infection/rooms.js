@@ -2,7 +2,7 @@ import { RoomLifetime } from '../room-lifecycle.js';
 import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
 import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
-import { sentViewTime } from '../../shared/snapshot-view.js';
+import { sentViewTime, tickTime } from '../../shared/snapshot-view.js';
 import { tickRate, snapshotTicks, protocol, arsenals, infectionRules } from '../../shared/infection.js';
 import { InfectionMatch } from './match.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../../shared/online-build.js';
@@ -55,13 +55,17 @@ export class Room {
   acknowledge(peer, ackSid) {
     if (!peer.stream || !peer.socket || this.peers.get(peer.secret) !== peer) return;
     const confirmed = peer.stream.acknowledge(ackSid);
-    if (confirmed) peer.confirmedEvent = confirmed.marker;
+    if (confirmed) {
+      peer.confirmedEvent = confirmed.marker;
+      const rtt = Date.now() - confirmed.sentAt;
+      if (rtt >= 1 && rtt <= 2000) this.telemetry?.recordServerRtt(peer.securityId, rtt);
+    }
     if (ackSid === 0) peer.eventCursor = peer.confirmedEvent;
   }
   hasValidResumeToken(token, playerUid = null) {
     const peer = this.peers.get(token);
     if (!peer) return false;
-    return !peer.playerUid || !playerUid || peer.playerUid === playerUid;
+    return !peer.playerUid || (typeof playerUid === 'string' && peer.playerUid === playerUid.trim());
   }
   securityId(peer) {
     return this.key + ':' + peer.id;
@@ -74,7 +78,6 @@ export class Room {
       id: this.securityId(peer),
       bot: Boolean(actor?.bot),
       alive: actor?.state?.status === 'alive',
-      lastShotId: Number(peer.lastShotId) || 0,
       weapon: kit?.slots?.[kit.slot]?.id || (actor?.spec?.gun ? actor.weapon : 'knife'),
       x: body?.x || 0,
       y: body?.y || 0,
@@ -200,14 +203,21 @@ export class Room {
   }
   securityEvents(events) {
     if ((!this.antiCheat && !this.telemetry) || !Array.isArray(events) || !events.length) return;
+    // Network recovery can replay up to 128 events. Observers consume each once per round.
+    if (events.at(-1).seq <= this.securityCursor) return;
     const players = new Map();
-    for (const peer of this.peers.values()) players.set(this.securityId(peer), this.securityPlayer(peer));
+    const eventId = (id) => this.match.actors.get(id)?.bot ? 'bot:' + id : this.securityId({ id });
+    for (const peer of this.peers.values()) {
+      if (!peer.waiting && peer.socket) players.set(peer.securityId, this.securityPlayer(peer));
+    }
     const mapped = [];
     for (const event of events) {
-      if (!event || typeof event !== 'object') continue;
+      if (event.seq <= this.securityCursor) continue;
+      this.securityCursor = event.seq;
       const actor = event.by ? this.match.actors.get(event.by) : this.match.actors.get(event.id);
-      const actorId = event.by ? this.securityId({ id: event.by }) : null;
-      const victimId = event.id ? this.securityId({ id: event.id }) : null;
+      const source = event.kind === 'shot' ? event.id : event.by;
+      const actorId = source ? eventId(source) : null;
+      const victimId = event.id ? eventId(event.id) : null;
       if (event.kind === 'shot' && actorId) {
         mapped.push({
           type: 'shot',
@@ -220,7 +230,7 @@ export class Room {
           shooterId: actorId,
           targetId: victimId,
           damage: event.damage,
-          weapon: actor?.kit?.slots?.[actor.kit.slot]?.id || 'knife',
+          weapon: event.weapon || actor?.kit?.slots?.[actor.kit.slot]?.id || 'knife',
           headshot: Boolean(event.head),
         });
       } else if (['down', 'eliminate', 'infect'].includes(event.kind) && actorId && victimId) {
@@ -228,7 +238,7 @@ export class Room {
           type: 'kill',
           killerId: actorId,
           victimId,
-          weapon: actor?.kit?.slots?.[actor.kit.slot]?.id || 'knife',
+          weapon: event.weapon || actor?.kit?.slots?.[actor.kit.slot]?.id || 'knife',
           headshot: Boolean(event.head),
         });
       }
@@ -257,6 +267,7 @@ export class Room {
     this.restart = null;
     this.baseline = null;
     this.published = 0;
+    this.securityCursor = 0;
     for (const peer of this.peers.values()) {
       this.resetStream(peer);
       if (!peer.socket) {
@@ -273,7 +284,7 @@ export class Room {
     this.lifetime.prune();
     let peer = this.peers.get(join.resumeToken);
     const resumed = Boolean(peer);
-    if (resumed && peer.playerUid && join.playerUid && peer.playerUid !== join.playerUid)
+    if (resumed && !this.hasValidResumeToken(join.resumeToken, join.playerUid))
       throw Error('席位与账号不匹配');
     if (!resumed && join.resumeOnly === true) throw Error('席位已释放，请重新加入房间。');
     if (peer?.socket) throw Error('该席位仍在线');
@@ -310,7 +321,6 @@ export class Room {
     peer.afkLastReloadId = null;
     peer.afkLastZoom = null;
     peer.afkLastAim = null;
-    peer.lastShotId = 0;
     peer.views = new Map();
     peer.stream = join.snapshotDelta === 1 && join.ackDelta === 1 ? new SnapshotSender() : null;
     this.resetStream(peer);
@@ -351,6 +361,7 @@ export class Room {
   }
   disconnect(peer, socket, left = false) {
     if (peer.socket !== socket || this.peers.get(peer.secret) !== peer) return;
+    this.securityEvents(this.match.events);
     this.finishSecurity(peer, left ? 'normal' : 'disconnect');
     peer.socket = null;
     peer.stream = null;
@@ -367,24 +378,33 @@ export class Room {
     const receivedAt = Date.now();
     const viewTime = sentViewTime(peer.views, msg, snapshotTicks);
     const player = this.securityPlayer(peer);
-    this.antiCheat?.onInput(player, msg, msg, receivedAt);
-    if (viewTime !== null && viewTime !== undefined)
-      this.antiCheat?.observeViewTime(peer.securityId, { viewTime, receivedAt, maxAllowedRewindMs: 200 }, receivedAt);
-    let effective = msg;
     const actor = this.match.actors.get(peer.id);
-    const fireEdge = Boolean(msg.fire && !actor?.input?.fire && actor?.spec?.gun);
-    if (fireEdge) {
-      const shotInput = {
-        ...msg,
-        shotId: Number.isSafeInteger(msg.shotId) ? msg.shotId : msg.seq,
-      };
-      const check = this.antiCheat?.evaluateShot(player, shotInput, { receivedAt }, receivedAt);
-      peer.lastShotId = Number.isSafeInteger(shotInput.shotId) ? shotInput.shotId : peer.lastShotId;
-      if (check && !check.allow) effective = { ...msg, fire: false };
+    if (!this.match.acceptsInput(actor, msg)) {
+      this.telemetry?.recordInput(peer.securityId, msg, false, player.alive, receivedAt);
+      return false;
     }
-    const accepted = this.match.input(peer.id, effective, viewTime);
-    this.telemetry?.recordInput(peer.securityId, msg, accepted, player.alive, receivedAt);
-    if (accepted && this.isActiveInput(peer, msg)) this.resetAfk(peer, receivedAt);
+    const input = this.match.normalizeInput(msg, viewTime);
+    this.antiCheat?.onInput(player, input, msg, receivedAt);
+    if (viewTime !== null) {
+      // Both values are round-relative milliseconds. The last argument is the wall clock for evidence.
+      this.antiCheat?.observeViewTime(peer.securityId, {
+        viewTime, receivedAt: tickTime(this.match.frames, tickRate), maxAllowedRewindMs: 200,
+      }, receivedAt);
+    }
+    if (input.fire && !actor.input.fire && actor.spec.gun && player.alive && this.match.state.phase !== 'warmup') {
+      const last = Array.isArray(msg.moves) ? msg.moves.at(-1) : null;
+      const shot = { ...input, seq: msg.seq, shotId: msg.seq };
+      if (Number.isFinite(last?.yaw) && Math.abs(last.yaw) <= 2 * Math.PI && Number.isFinite(last.pitch))
+        shot.moves = [last];
+      const check = this.antiCheat?.evaluateShot(player, shot, { receivedAt }, receivedAt);
+      if (check && !check.allow) {
+        input.fire = false;
+        this.telemetry?.recordShotRejected(peer.securityId, check.reason, receivedAt);
+      }
+    }
+    const accepted = this.match.applyInput(actor, input);
+    this.telemetry?.recordInput(peer.securityId, input, accepted, player.alive, receivedAt);
+    if (accepted && this.isActiveInput(peer, input)) this.resetAfk(peer, receivedAt);
     return accepted;
   }
   buy(peer, weapon) {
@@ -424,7 +444,7 @@ export class Room {
       this.restart = this.frame + tickRate * 6;
     }
   }
-  publish(now = performance.now()) {
+  publish(now = Date.now()) {
     this.published++;
     const current = { ...this.match.snapshot(), type: 'snapshot', room: this.key, tick: this.match.frames };
     const time = this.match.recordPoses();

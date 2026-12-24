@@ -14,7 +14,7 @@ import {
 } from '../room-access.js';
 import '../mobile-layout.css';
 import { HUD } from '../hud.js';
-import { infectionFrame, infectionSkill, infectionUtilityEvent } from './presentation.js';
+import { handleInfectionNotice, infectionFrame, infectionSkill, infectionUtilityEvent } from './presentation.js';
 import { matchModes } from '../../shared/match-modes.js';
 import { hydrateHomeImages } from '../image-asset-url.js';
 import '../style.css';
@@ -129,6 +129,7 @@ function release(intentional) {
   socket = null;
   if (intentional) old?.close(1000, 'leave');
   else old?.close();
+  shop.cancel();
   $('buy-menu').hidden = true;
   input.stop();
   sound.reset();
@@ -427,7 +428,7 @@ function event(e, listener) {
   if (e.kind === 'result') toyProgress.recordRoundComplete();
   if (['down', 'eliminate', 'infect'].includes(e.kind) && e.by === id) {
     toyProgress.recordKill({
-      weapon: e.kind === 'infect' || e.kind === 'eliminate' ? 'knife' : me?.weapon || 'ak47',
+      weapon: e.kind === 'infect' || e.kind === 'eliminate' ? 'knife' : e.weapon || me?.weapon || 'ak47',
       headshot: Boolean(e.head),
     });
   }
@@ -662,7 +663,7 @@ function connect() {
   lastFrame = time();
   const join = async () => {
     const token = await identityToken;
-    if (!playing || entry.aborted || ws.readyState !== 1) return;
+    if (!playing || entry.aborted || ws !== socket || ws.readyState !== 1) return;
     ws.send(
       JSON.stringify({
         type: 'join',
@@ -699,11 +700,7 @@ function connect() {
       return;
     }
     if (msg.type === 'error') {
-      if (msg.code === 'BUY_REJECTED' || msg.code === 'REFUND_REJECTED') {
-        shop.result({ ok: false, message: msg.message });
-        notice(msg.message);
-        return;
-      }
+      if (handleInfectionNotice(msg, shop, notice)) return;
       if (
         !resume &&
         room &&
@@ -770,9 +767,10 @@ function connect() {
     if (!prev) models.prewarm();
     if (lastFrame >= nextPing && ws.readyState === 1 && ws.bufferedAmount < 16384) {
       nextPing = lastFrame + 2;
-      ws.send(JSON.stringify(snapshots.attach({ type: 'ping', time: performance.now() })));
+      ws.send(JSON.stringify(snapshots.attach({ type: 'ping', time: performance.now(), rtt: ping })));
     }
     if (!prev || prev.round !== state.round) {
+      shop.cancel();
       lastEvent = 0;
       observation.reset();
       models.reset();
@@ -817,6 +815,7 @@ function connect() {
     renderedView = null;
     remotePlayers.clear();
     connected = false;
+    shop.cancel();
     prediction.reset();
     input.reset({ keepPointer: true });
     const failed = () => stop(e.reason || '连接中断，请重新进入');

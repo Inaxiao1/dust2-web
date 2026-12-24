@@ -89,3 +89,12 @@ export function infectionUtilityEvent(event) {
   const [x, y, z] = event.at;
   return { type: utilityEvents[event.kind], weapon: 'hegrenade', shooterId: event.id, origin: { x, y, z } };
 }
+
+// These are delivered in error envelopes but do not end the match.
+export function handleInfectionNotice({ code, message }, shop, notice) {
+  if (['BUY_REJECTED', 'REFUND_REJECTED', 'BUY_RATE'].includes(code)) {
+    shop.result({ ok: false, message });
+  } else if (code !== 'AFK_WARNING') return false;
+  notice(message);
+  return true;
+}

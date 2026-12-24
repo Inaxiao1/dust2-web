@@ -4,7 +4,7 @@ import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
 import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
-import { formatBanRemaining } from '../ban-store.js';
+import { clusterIpHash, formatBanRemaining } from '../ban-store.js';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -294,6 +294,7 @@ async function createHost({
             : {
                 rooms: [...rooms.keys()],
                 totalRooms: rooms.size,
+                net: telemetry.liveNetworkSnapshot(),
                 maxRooms,
                 humans: rows.reduce((n, r) => n + r.humans, 0),
                 bots: rows.reduce((n, r) => n + r.bots, 0),
@@ -360,6 +361,7 @@ async function createHost({
       peer,
       rate = 0,
       epoch = performance.now();
+    const gateway = request.headers['x-cs2-gateway'] === '1' && !!process.env.DUSTII_PRIVATE_MAP_ID;
     const timeout = setTimeout(() => socket.close(4000, '加入超时'), 30000);
     socket.alive = true;
     socket.on('pong', () => (socket.alive = true));
@@ -388,12 +390,12 @@ async function createHost({
             socket.send(JSON.stringify({ type: 'error', code: 'INCOMPATIBLE_CLIENT', message: incompatible }));
             return;
           }
-          const verifiedUid = typeof request?.headers?.['x-cs2-verified-uid'] === 'string'
+          const verifiedUid = gateway && typeof request?.headers?.['x-cs2-verified-uid'] === 'string'
             ? request.headers['x-cs2-verified-uid'].trim().slice(0, 128)
             : '';
           const join = verifiedUid ? { ...msg, playerUid: verifiedUid } : msg;
           const rawRemoteIp = request?.socket?.remoteAddress || '';
-          const banIpHeader = typeof request?.headers?.['x-cs2-ban-ip-hash'] === 'string'
+          const banIpHeader = gateway && /^[a-f0-9]{20}$/.test(request.headers['x-cs2-ban-ip-hash'])
             ? request.headers['x-cs2-ban-ip-hash'].slice(0, 24)
             : '';
           const ban = antiCheat.checkBan({
@@ -424,7 +426,7 @@ async function createHost({
             }
             const resumePeer = join.resumeToken ? room.peers.get(join.resumeToken) : null;
             const resumeIdentityMismatch = Boolean(
-              resumePeer?.playerUid && join.playerUid && resumePeer.playerUid !== join.playerUid
+              resumePeer && !room.hasValidResumeToken(join.resumeToken, join.playerUid)
             );
             if (resumeIdentityMismatch) {
               return socket.send(
@@ -463,22 +465,24 @@ async function createHost({
               JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
             );
           }
-          const clientIpHash = typeof request?.headers?.['x-cs2-client-ip-hash'] === 'string'
+          const clientIpHash = gateway && /^[a-f0-9]{12}$/.test(request.headers['x-cs2-client-ip-hash'])
             ? request.headers['x-cs2-client-ip-hash'].slice(0, 16)
             : hashIp(rawRemoteIp);
-          const banIpHash = banIpHeader;
+          const banIpHash = banIpHeader || clusterIpHash(rawRemoteIp);
           peer = room.connect(socket, join, {
             ipHash: clientIpHash,
             banIpHash,
-            transport: request?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws',
+            transport: gateway && request?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws',
           });
           rooms.set(room.key, room);
           clearTimeout(timeout);
         } else {
+          if (peer.socket !== socket) return;
           if (msg?.ackSid !== undefined) room.acknowledge(peer, msg.ackSid);
-          if (msg?.type === 'ping' && Number.isFinite(msg.time))
+          if (msg?.type === 'ping' && Number.isFinite(msg.time)) {
+            telemetry.recordClientPing(peer.securityId, { rtt: msg.rtt, fps: msg.fps });
             socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
-          else if (msg?.type === 'snapAck') {
+          } else if (msg?.type === 'snapAck') {
             // The acknowledgement was handled above. Keep the message type
             // explicit so the shared protocol does not classify it as unknown.
           }

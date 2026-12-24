@@ -85,6 +85,7 @@ function fireGun(a, targets, gun, signal, queue, history) {
   });
   for (const [target, { damage, head }] of results)
     queue(a, target, 'shot', {
+      weapon: gun.id,
       head,
       damage: Math.min(1000, Math.max(1, Math.round(damage * (a.kit.power > a.now ? 1.35 : 1)))),
       impulse: arsenals[gun.id][1] * (head ? 1.35 : 1),
@@ -252,7 +253,7 @@ export function infectionUtility(clock, signal) {
         const aim = eye(t.body),
           d = aim.distanceTo(pos);
         if (d < 7 && clearLine(pos, aim))
-          queue(a, t, 'shot', { damage: Math.ceil((7 - d) * 128), impulse: 2, from: pos });
+          queue(a, t, 'shot', { weapon: 'hegrenade', damage: Math.ceil((7 - d) * 128), impulse: 2, from: pos });
       }
     }
     blasts.length = 0;

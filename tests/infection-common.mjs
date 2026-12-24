@@ -120,3 +120,16 @@ test('Infection spectators follow living allies, late joiners may watch either s
   view.update(me, roster, 3000);
   assert.equal(view.targetId, null);
 });
+
+test('AFK warnings and shop failures leave the match running, kicks and join errors remain terminal', async () => {
+  const { handleInfectionNotice } = await import('../client/infection/presentation.js');
+  const messages = [], purchases = [];
+  const handle = (code) => handleInfectionNotice({ code, message: code },
+    { result: (r) => purchases.push(r) }, (m) => messages.push(m));
+  assert.equal(handle('AFK_WARNING'), true);
+  assert.equal(purchases.length, 0);
+  assert.equal(handle('BUY_RATE'), true);
+  assert.deepEqual(purchases, [{ ok: false, message: 'BUY_RATE' }]);
+  for (const code of ['AFK_KICK', 'ANTICHEAT_KICK', 'RESUME_EXPIRED']) assert.equal(handle(code), false);
+  assert.deepEqual(messages, ['AFK_WARNING', 'BUY_RATE']);
+});

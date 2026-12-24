@@ -121,18 +121,16 @@ export class InfectionMatch {
   }
   input(id, msg, viewTime = null) {
     const a = this.actors.get(id);
-    if (
-      !a ||
-      a.bot ||
-      msg?.round !== this.round ||
-      msg.life !== a.state.life ||
-      !Number.isSafeInteger(msg.seq) ||
-      msg.seq <= a.lastSeq
-    )
-      return false;
-    a.lastSeq = msg.seq;
-    a.lastInput = this.frames;
+    if (!this.acceptsInput(a, msg)) return false;
+    return this.applyInput(a, this.normalizeInput(msg, viewTime));
+  }
+  acceptsInput(a, msg) {
+    return a && !a.bot && msg?.round === this.round && msg.life === a.state.life &&
+      Number.isSafeInteger(msg.seq) && msg.seq > a.lastSeq;
+  }
+  normalizeInput(msg, viewTime) {
     const i = {
+      seq: msg.seq,
       viewTime,
       zoomLevel: msg.zoomLevel === 2 ? 2 : 1,
       yaw: clamp(msg.yaw, Math.PI * 2),
@@ -143,13 +141,18 @@ export class InfectionMatch {
     for (const k of ['jump', 'crouch', 'walk', 'fire', 'alt', 'use', 'skill', 'throw', 'reload'])
       i[k] = msg[k] === true;
     if (Number.isInteger(msg.slot) && msg.slot >= 0 && msg.slot < 3) i.slot = msg.slot;
+    return i;
+  }
+  applyInput(a, i) {
+    a.lastSeq = i.seq;
+    a.lastInput = this.frames;
     // Preserve a press and release that both arrive between two simulation steps.
     for (const key of ['jump', 'fire', 'alt', 'skill', 'throw', 'reload'])
       if (i[key] && !a.input[key]) a.edges[key] = true;
     // Only the first simulated tick of a press can acknowledge its local preview.
     if (i.fire && !a.input.fire && a.edges.shotId == null) {
-      a.edges.shotId = msg.seq;
-      a.edges.viewTime = viewTime;
+      a.edges.shotId = i.seq;
+      a.edges.viewTime = i.viewTime;
     }
     if (i.slot !== undefined) a.edges.slot = i.slot;
     a.input = i;
@@ -220,7 +223,7 @@ export class InfectionMatch {
         const origin = this.actors.get(e.id);
         if (origin.bot) origin.ready = now + 1.1;
       }
-      this.signal(e.kind, e.id, { by: e.by, damage: e.damage, head: e.head });
+      this.signal(e.kind, e.id, { by: e.by, damage: e.damage, head: e.head, weapon: e.weapon });
       if (e.kind === 'hit') {
         const victim = this.actors.get(e.id);
         victim.lastCombat = now;

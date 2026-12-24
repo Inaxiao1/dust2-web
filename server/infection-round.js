@@ -207,7 +207,8 @@ export function createInfectionRound({
       : Math.round(a.damage * (1 + morale * R.moraleStep) * (t.shieldUntil > time ? 0.3 : 1));
     const actual = Math.min(t.hp, damage);
     t.hp = Math.max(0, t.hp - damage);
-    emit('hit', t.id, p.id, {damage:actual,head:!melee && !!a.head});
+    const credit = { head: !melee && !!a.head, weapon: melee ? 'knife' : a.weapon };
+    emit('hit', t.id, p.id, { damage: actual, ...credit });
     if (t.hp) return;
     t.shieldUntil = 0;
     p.score += melee ? 3 : 1;
@@ -216,7 +217,7 @@ export function createInfectionRound({
       t.status = 'down';
       t.respawnAt = time + R.respawn;
     }
-    emit(melee ? 'eliminate' : 'down', t.id, p.id);
+    emit(melee ? 'eliminate' : 'down', t.id, p.id, credit);
   }
   function snapshot() {
     return {
