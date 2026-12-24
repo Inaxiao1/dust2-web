@@ -1,23 +1,23 @@
-import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { loadedSkin, requestSkin } from '../skin-assets.js';
+import { STARTER_SKINS } from '../../shared/progression.js';
+import { PlayerModel } from '../models.js';
+import { preparePlayerRig } from '../player-assets.js';
 
-// A single rig and animation library shared by the defending team.
-export async function squadAssets() {
+// Reuse the standard rig preparation with the two files served by this map.
+export async function squadAssets(signal) {
   const loader = new GLTFLoader();
-  const [{ scene }, { animations }] = await Promise.all(
-    ['squad', 'stances'].map((key) => loader.loadAsync(new URL('gear/' + key, location.href).href))
+  const [agent, motions] = await Promise.all(
+    ['squad', 'stances'].map(async (key) => {
+      const url = new URL('gear/' + key, location.href);
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw Error('HTTP ' + response.status);
+      return loader.parseAsync(await response.arrayBuffer(), new URL('.', url).href);
+    })
   );
-  const bones = new Set();
-  scene.traverse((o) => bones.add(o.name));
-  const clips = new Map();
-  for (const clip of animations) {
-    if (!/^(rifle|knife|pistol)\//.test(clip.name)) continue;
-    const tracks = clip.tracks.filter((t) => bones.has(T.PropertyBinding.parseTrackName(t.name).nodeName));
-    clips.set(clip.name, new T.AnimationClip(clip.name, clip.duration, tracks));
-  }
-  if (!clips.has('rifle/idle') || !scene.getObjectByName('wpn')) throw Error('缺少持枪姿态');
-  return { scene, clips };
+  if (!motions.animations.some((c) => c.name === 'rifle/idle') || !agent.scene.getObjectByName('wpn'))
+    throw Error('缺少持枪姿态');
+  return preparePlayerRig({ scene: agent.scene }, motions);
 }
 
 // The local weapon bone points along X with Z up. Keep an inexpensive silhouette
@@ -43,9 +43,10 @@ function heldGun(shape, id) {
   });
 }
 
-export function squadMember(source, guard, shape, blade) {
-  const node = clone(source.scene);
-  const mixer = new T.AnimationMixer(node);
+export function squadMember(source, guard, shape, blade, geometry) {
+  const actor = new PlayerModel('CT', null, 'ct-sas', { source, weaponId: null });
+  actor.ring.removeFromParent();
+  const node = actor.model;
   const pivot = node.getObjectByName('wpn');
   const left = node.getObjectByName('hand_L');
   const right = node.getObjectByName('hand_R');
@@ -72,63 +73,85 @@ export function squadMember(source, guard, shape, blade) {
       hand.add(cuff);
     }
   }
-  let action,
-    weapon,
-    gun,
-    knives = [],
-    lastSwing;
+  let weapon,
+    fallback,
+    lastSwing,
+    lastX,
+    lastZ,
+    vx = 0,
+    vz = 0;
+  if (guard) {
+    for (const side of [-1, 1]) attachBlade(side);
+  }
+  function attachBlade(side) {
+    const knife = blade(false);
+    knife.position.set(-side * 0.078, 0.025, 0.007);
+    knife.rotation.z = side * 0.52;
+    (side === 1 ? right : left).add(knife);
+    return knife;
+  }
   return {
-    node,
-    animate(p, dt, until, t) {
-      const id = guard ? 'dual' : p.weapon;
-      if (weapon !== id) {
-        gun?.removeFromParent();
-        for (const knife of knives) knife.removeFromParent();
-        knives = [];
-        if (guard || id === 'knife') {
-          for (const side of guard ? [-1, 1] : [1]) {
-            const knife = blade(false);
-            knife.position.set(-side * 0.078, 0.025, 0.007);
-            knife.rotation.z = side * 0.52;
-            (side === 1 ? right : left).add(knife);
-            knives.push(knife);
-          }
-        } else {
-          gun = heldGun(shape, id);
-          pivot.add(gun);
-        }
-        weapon = id;
-      }
-      const family = guard || id === 'knife' ? 'knife' : id === 'deagle' ? 'pistol' : 'rifle';
-      const pose = !p.ground
-        ? 'jump'
-        : p.height < 1.6
-          ? p.moving
-            ? 'crouchMove'
-            : 'crouchIdle'
-          : until > t
-            ? 'shoot'
-            : p.moving
-              ? 'run_n'
-              : 'idle';
-      const next = mixer.clipAction(
-        source.clips.get(family + '/' + pose) ||
-          source.clips.get(family + '/idle') ||
-          source.clips.get('rifle/idle')
-      );
-      if (next !== action || (pose === 'shoot' && lastSwing !== until)) {
-        if (next !== action) action?.fadeOut(0.095);
-        next.reset();
-        if (action && action !== next) next.fadeIn(0.075);
-        action = next.play();
+    node: actor.group,
+    headingOffset: 0,
+    animate(p, dt, until, t, detailed, serverTime) {
+      const id = guard ? 'knife' : p.weapon;
+      if (until > t && until !== lastSwing) {
+        actor.shoot(id);
         lastSwing = until;
       }
-      mixer.update(dt);
+      // Direction is available from successive authoritative positions.
+      // Preserve it between snapshots without adding velocity to the protocol.
+      const dx = p.x - lastX,
+        dz = p.z - lastZ;
+      const distance = Math.hypot(dx, dz);
+      if (!p.moving) vx = vz = 0;
+      else if (distance > 0 && distance < 2) {
+        vx = dx / distance;
+        vz = dz / distance;
+      } else if (!vx && !vz) {
+        vx = -Math.sin(p.yaw);
+        vz = -Math.cos(p.yaw);
+      }
+      lastX = p.x;
+      lastZ = p.z;
+      const skinId = STARTER_SKINS[id];
+      const near = !guard && detailed && !geometry.disabled;
+      if (near) requestSkin(skinId);
+      actor.updatePose(
+        {
+          alive: true,
+          weapon: id,
+          skinId,
+          inventory: [id],
+          pitch: p.pitch,
+          yaw: p.yaw,
+          vx,
+          vz,
+          vy: p.ground ? 0 : 1,
+          grounded: p.ground,
+          crouch: p.height < 1.6,
+          walk: p.quiet,
+          reloadRemaining: p.reloadUntil ? Math.max(0, p.reloadUntil - serverTime) : 0,
+        },
+        dt,
+        { showWeapon: near && !!loadedSkin(skinId) }
+      );
+      if (guard) return;
+      if (actor.gun.visible && !geometry.apply(actor.weaponSpec.visual)) actor.gun.visible = false;
+      if (id !== weapon) {
+        fallback?.removeFromParent();
+        fallback = null;
+        weapon = id;
+      }
+      if (!actor.gun.visible && !fallback) {
+        if (id === 'knife') fallback = attachBlade(1);
+        else {
+          fallback = heldGun(shape, id);
+          pivot.add(fallback);
+        }
+      }
+      if (fallback) fallback.visible = !actor.gun.visible;
     },
-    dispose() {
-      mixer.stopAllAction();
-      mixer.uncacheRoot(node);
-      node.traverse((o) => o.skeleton?.dispose());
-    },
+    dispose: () => actor.dispose(),
   };
 }

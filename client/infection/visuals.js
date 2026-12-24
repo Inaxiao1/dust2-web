@@ -328,11 +328,13 @@ function soldier(spec) {
 }
 export async function prepareAssets(models, signal) {
   const sources = {};
-  const squad = squadAssets()
+  const squad = squadAssets(signal)
     .then((v) => {
       sources.squad = v;
     })
-    .catch((e) => console.warn('备用队员模型', e.message));
+    .catch((e) => {
+      if (!signal?.aborted) console.warn('备用队员模型', e.message);
+    });
   const loads = new Map();
   function load(role, view) {
     const url = models[role]?.[view],
@@ -374,9 +376,9 @@ const flashMaterial = new T.MeshBasicMaterial({
   opacity: 0.46,
   blending: T.AdditiveBlending,
 });
-function remote(spec, sources) {
+function remote(spec, sources, weaponGeometry) {
   if (spec.team === 'human' && sources.squad) {
-    const member = squadMember(sources.squad, spec.base === 'guardian', shape, blade);
+    const member = squadMember(sources.squad, spec.base === 'guardian', shape, blade, weaponGeometry);
     return {
       ...member,
       role: spec,
@@ -432,7 +434,21 @@ function remote(spec, sources) {
     },
   };
 }
-export function actors(scene, camera, catalog, sources) {
+export function nearestWeapons(players, viewer, catalog, eye, frustum, bounds, actors, mobile) {
+  const limit = mobile ? 3 : 5;
+  const range = mobile ? 10 : 16;
+  const candidates = [];
+  for (const p of players) {
+    if (p.id === viewer || p.status !== 'alive' || !catalog[p.role].gun || !p.weapon) continue;
+    bounds.center.set(p.x, p.y + 0.95, p.z);
+    const distance = bounds.center.distanceToSquared(eye);
+    if (distance > range * range || !frustum.intersectsSphere(bounds)) continue;
+    candidates.push({ id: p.id, score: distance * (actors.get(p.id)?.detailed ? 0.84 : 1) });
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  return new Set(candidates.slice(0, limit).map((c) => c.id));
+}
+export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) {
   const traces = new Effects(scene);
   let native, lighting, viewerId;
   const frustum = new T.Frustum(),
@@ -501,6 +517,7 @@ export function actors(scene, camera, catalog, sources) {
       traces.dispose();
       lighting?.dispose();
       guns.dispose();
+      weaponGeometry.dispose();
     },
     inspect: () => native && guns.inspect(),
     fire(id) {
@@ -569,6 +586,18 @@ export function actors(scene, camera, catalog, sources) {
       frustum.setFromProjectionMatrix(
         projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
       );
+      // Limit detailed guns independently of the number of seats. Near ties
+      // favor the previous frame's selection to avoid constant swapping.
+      const detailed = nearestWeapons(
+        state.players,
+        me.id,
+        catalog,
+        camera.position,
+        frustum,
+        bounds,
+        remoteById,
+        mobile
+      );
       for (const p of state.players) {
         let r = remoteById.get(p.id);
         if (p.id === me.id || p.status !== 'alive') {
@@ -583,17 +612,20 @@ export function actors(scene, camera, catalog, sources) {
         const spec = catalog[p.role];
         if (!r || r.role !== spec) {
           r?.dispose();
-          r = remote(spec, sources);
+          r = remote(spec, sources, weaponGeometry);
           remoteById.set(p.id, r);
           scene.add(r.node);
         }
-        if (!r.node.visible) r.life = null;
+        if (!r.node.visible) {
+          r.life = null;
+          r.drawn = false;
+        }
         r.node.visible = true;
         const dest = new T.Vector3(p.x, p.y, p.z);
         if (r.life !== p.life || r.node.position.distanceToSquared(dest) > 4) r.node.position.copy(dest);
         else r.node.position.lerp(dest, 1 - Math.exp(-dt * 19));
         r.life = p.life;
-        r.node.rotation.y = p.yaw + Math.PI;
+        r.node.rotation.y = p.yaw + (r.headingOffset ?? Math.PI);
         r.elapsed = (r.elapsed || 0) + dt;
         if (
           !r.drawn ||
@@ -601,7 +633,8 @@ export function actors(scene, camera, catalog, sources) {
           r.elapsed > 1 / 15 ||
           attack.get(p.id) > t
         ) {
-          r.animate(p, r.elapsed, attack.get(p.id), t);
+          r.detailed = detailed.has(p.id);
+          r.animate(p, r.elapsed, attack.get(p.id), t, r.detailed, state.time);
           r.elapsed = 0;
           r.drawn = true;
         }

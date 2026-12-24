@@ -47,10 +47,10 @@ function updateWorldGrips(bindings){
 }
 
 export class PlayerModel{
-  constructor(team,scene,agentId,{weaponId,skinId}={}){
-    this.group=new THREE.Group();this.team=team;scene.add(this.group);this.current='';this.dead=false;this.ownedResources=new Set();this.disposed=false;
+  constructor(team,scene,agentId,{weaponId,skinId,source}={}){
+    this.group=new THREE.Group();this.team=team;scene?.add(this.group);this.current='';this.dead=false;this.ownedResources=new Set();this.disposed=false;
     this.fadingActions=new Set();
-    this.agentId=agentId||(team==='CT'?'ct-sas':'t-phoenix');const source=loadedPlayerAsset(this.agentId)||library[team==='CT'?'swat':'hoodie'];
+    this.agentId=agentId||(team==='CT'?'ct-sas':'t-phoenix');source??=loadedPlayerAsset(this.agentId)||library[team==='CT'?'swat':'hoodie'];
     if(source){this.model=clone(source.scene);this.nativeAgent=!!source.scene.userData.cs2DefaultAgent;this.model.rotation.y=Math.PI;this.group.add(this.model);this.mixer=new THREE.AnimationMixer(this.model);this.clips=playerAnimationClips(source);this.actions={};this.model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}if(/pistol/i.test(o.name))o.visible=false;});this.animate(this.nativeAgent?'rifle/idle':'Idle_Gun_Pointing');}
     else{this.model=new THREE.Group();this.group.add(this.model);const torso=box(.55,.7,.33,team==='CT'?0x3c5662:0x967746);torso.position.y=1.04;this.model.add(torso);const head=new THREE.Mesh(new THREE.SphereGeometry(.2,12,10),new THREE.MeshStandardMaterial({color:0xa78b70}));head.position.y=1.61;this.model.add(head);for(const x of [-.15,.15]){const leg=box(.2,.7,.2,0x344036);leg.position.set(x,.35,0);this.model.add(leg);}this.model.traverse(o=>{if(o.isMesh){this.ownedResources.add(o.geometry);for(const material of [].concat(o.material))this.ownedResources.add(material);}});}
     const ring=new THREE.Mesh(new THREE.RingGeometry(.32,.37,24),new THREE.MeshBasicMaterial({color:team==='CT'?0x82bac9:0xdcbf77,side:THREE.DoubleSide,transparent:true,opacity:.45,depthWrite:false}));ring.rotation.x=-Math.PI/2;ring.position.y=.025;this.group.add(ring);this.ring=ring;this.ownedResources.add(ring.geometry);this.ownedResources.add(ring.material);
@@ -62,7 +62,7 @@ export class PlayerModel{
     // The original pistol aiming pose provides a stable hand orientation. Arm IK is applied after each animation update.
     this.mixer?.update(.2);this.group.updateMatrixWorld(true);this.handReference={};
     if(this.arms.R?.Wrist){const q=this.arms.R.Wrist.getWorldQuaternion(new THREE.Quaternion());this.handReference.R=q;this.handReference.L=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),Math.PI).multiply(q);}
-    this.setWeapon(weaponId||(team==='CT'?'m4a1':'ak47'),skinId);
+    if(weaponId!==null)this.setWeapon(weaponId||(team==='CT'?'m4a1':'ak47'),skinId);
   }
   setWeapon(id,skinId,inventory){
     id=WEAPONS[id]||UTILITY_IDS.includes(id)||id==='c4'?id:'knife';
@@ -189,10 +189,48 @@ export class PlayerModel{
     action.clampWhenFinished=death;action.play();
     this.bodyAction=action;this.current=name;
   }
-  grenadePose(name,once=false,force=false){
+  playUpperPose(name,once=false,force=false){
     const clip=this.clips?.upper.get(name);if(!clip||this.upperName===name&&!force)return;const action=this.upperActions[name]??=this.mixer.clipAction(clip);
     this.transitionPose(this.upperActions[this.upperName],action,.08);
     action.setEffectiveTimeScale(1).setLoop(once?THREE.LoopOnce:THREE.LoopRepeat,once?1:Infinity);action.clampWhenFinished=once;action.play();this.upperName=name;
+  }
+  grenadePose(name,once=false,force=false){
+    this.playUpperPose(name,once,force);
+  }
+  shoot(weapon,now=performance.now()){
+    if(!this.nativeAgent||this.disposed)return;
+    this.recentShot={weapon,at:now};
+  }
+  // Keep running and crouching on the lower body. The upper body follows
+  // server reload progress or a recent shot, even after a visibility change.
+  weaponGesture(p,animation,now=performance.now()){
+    const shot=this.recentShot;
+    if(shot && (shot.weapon!==p.weapon || !p.alive || p.reloadRemaining>0))this.recentShot=null;
+    if(!p.alive || !this.clips?.body.has('lower/'+animation) || UTILITY_IDS.includes(p.weapon) || p.weapon==='c4')return false;
+    const reload=p.reloadRemaining>0;
+    if(!reload && !this.recentShot)return false;
+    const family=animation.split('/')[0],name=family+(reload?'/reload':'/shoot');
+    const clip=this.clips.upper.get(name);
+    if(!clip)return false;
+    const duration=reload?(p.reloadDuration||getWeapon(p.weapon).reloadTime):clip.duration;
+    const elapsed=reload?Math.max(0,duration-p.reloadRemaining):(now-shot.at)/1000;
+    if(elapsed>=duration){this.recentShot=null;return false;}
+    this.throwRemaining=0;
+    this.crouched=!!p.crouch;
+    this.playUpperPose(name,true);
+    const action=this.upperActions[name];
+    const progress=elapsed/duration*clip.duration;
+    // If another shot arrives during recoil, restart the clip at full weight.
+    if(!reload && this.lastGestureShot!==shot){
+      this.lastGestureShot=shot;
+      action.paused=false;
+      action.time=progress;
+    }else if(Math.abs(action.time-progress)>.11){
+      action.paused=false;
+      action.time=progress;
+    }
+    action.setEffectiveTimeScale(clip.duration/duration);
+    return true;
   }
   throwGrenade(mode='full'){
     if(!UTILITY_IDS.includes(this.weaponId))return;
@@ -216,11 +254,25 @@ export class PlayerModel{
     const stateChanged=this.dead===p.alive||this.weaponId!==p.weapon||this.crouched!==!!p.crouch;
     if(!stateChanged&&this.animationElapsed<1/animationRate)return;
     dt=this.animationElapsed;this.animationElapsed=0;
+    this.updatePose(p,dt);
+  }
+  // Mode adapters can supply interpolated transforms and opt out of the full
+  // held model at distance without duplicating rig, animation or aim logic.
+  updatePose(p,dt,{showWeapon=true}={}){
     if(this.aimRestQuaternion&&this.nativeAimBone){this.nativeAimBone.quaternion.copy(this.aimRestQuaternion);this.aimRestQuaternion=null;}
-    this.dead=!p.alive;const moving=Math.hypot(p.vx,p.vz)>.7;let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');if(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0))animation='lower/'+animation;this.animate(animation);this.updateGrenadePose(p,dt);if(this.mixer)this.advanceAnimations(dt);
+    this.dead=!p.alive;
+    const moving=Math.hypot(p.vx,p.vz)>.7;
+    let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');
+    const gesture=this.nativeAgent&&this.weaponGesture(p,animation);
+    if(gesture||(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0)))animation='lower/'+animation;
+    this.animate(animation);
+    if(!gesture)this.updateGrenadePose(p,dt);
+    if(this.mixer)this.advanceAnimations(dt);
     this.updateCorpseGroundFit(p,dt);
     if(!this.nativeAgent)this.model.scale.y=THREE.MathUtils.lerp(this.model.scale.y,p.crouch?.66:1,Math.min(1,dt*16));
-    this.ring.visible=p.alive;this.updateWeapon(p);
+    this.ring.visible=p.alive;
+    if(showWeapon)this.updateWeapon(p);
+    else this.gun.visible=false;
   }
   updateCorpseGroundFit(p,dt){
     if(!this.nativeAgent)return;

@@ -1,4 +1,6 @@
 import { replaceRoomUrl } from '../room-history.js';
+import WeaponWorker from '../remote-weapon-worker.js?worker&inline';
+import { RemoteWeaponGeometry } from '../remote-weapon-geometry.js';
 import { MatchSession, bindMatchPage } from '../match-session.js';
 import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
 import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
@@ -851,7 +853,8 @@ async function boot() {
   ]);
   if (entry.aborted) return;
   sight = mapSight(world, config.map.exclude);
-  models = actors(world, camera, config.catalog, sources);
+  const weaponGeometry = new RemoteWeaponGeometry(() => new WeaponWorker());
+  models = actors(world, camera, config.catalog, sources, touch, weaponGeometry);
   const primaryReady = models.preload(weapon);
   renderer.setAnimationLoop(frame);
   playing = true;

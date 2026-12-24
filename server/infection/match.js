@@ -310,6 +310,8 @@ export class InfectionMatch {
           moving: Math.hypot(b.vx, b.vz) > 0.35,
           quiet: !!a.input.walk || b.height < 1.6,
           weapon: a.kit?.slots[a.kit.slot].id ?? null,
+          // Publish one end time, never magazine contents or reserve counts.
+          ...(a.kit?.reload > time ? {reloadUntil:fixed(a.kit.reload)} : {}),
         };
       }),
     };

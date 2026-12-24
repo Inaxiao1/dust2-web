@@ -25,7 +25,10 @@ export function playerAnimationClips(source) {
       continue;
     }
     body.set(clip.name,clip);
-    if(native&&clip.name.startsWith('knife/')){
+    if(native&&/^(rifle|knife|pistol)\/(reload|shoot)$/.test(clip.name)){
+      const tracks=clip.tracks.filter(isUpper);
+      if(tracks.length)upper.set(clip.name,new THREE.AnimationClip('upper/'+clip.name,clip.duration,tracks,clip.blendMode));
+    }else if(native&&/^(rifle|knife|pistol)\//.test(clip.name)){
       const name='lower/'+clip.name;
       body.set(name,new THREE.AnimationClip(name,clip.duration,clip.tracks.filter(track=>!isUpper(track)),clip.blendMode));
     }

@@ -10,10 +10,10 @@ export const DEFAULT_AGENTS=Object.freeze({
 });
 
 const agents=new Map(),pending=new Map(),retry=new Map();let animationSource=null;
-function prepare(source){
- if(!animationSource||source.scene.userData.cs2DefaultAgent)return source;
+export function preparePlayerRig(source, motions=animationSource){
+ if(!motions||source.scene.userData.cs2DefaultAgent)return source;
  const names=new Set();source.scene.traverse(node=>names.add(node.name));
- source.animations=animationSource.animations.map(original=>new THREE.AnimationClip(
+ source.animations=motions.animations.map(original=>new THREE.AnimationClip(
   original.name,Math.max(.1,original.duration),
   original.tracks.filter(track=>names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName)),
   original.blendMode
@@ -29,7 +29,7 @@ export async function loadAgent(id,{onProgress,signal,timeoutMs=0}={}){
   const response=await fetchCachedAsset(url.href,{sha256:asset.sha256,bytes:asset.bytes,onProgress,signal,timeoutMs});
   if(!response.ok)throw Error('探员下载失败');
   const source=renderAsset(await gameGLTFLoader(undefined,{signal}).parseAsync(await response.arrayBuffer(),new URL('.',url).href));
-  prepare(source);agents.set(id,source);return source;
+  preparePlayerRig(source);agents.set(id,source);return source;
  })();
  pending.set(id,task);try{return await task;}finally{pending.delete(id);}
 }
@@ -39,7 +39,7 @@ export async function loadPlayerAssets(loader){
  const animResp=await fetchCachedAsset(animUrl);
  animationSource={animations:(await loader.parseAsync(await animResp.arrayBuffer(),new URL('.',animUrl).href)).animations};
  const [CT,T]=await Promise.all([loadAgent('ct-sas'),loadAgent('t-phoenix')]);
- for(const source of agents.values())prepare(source);
+ for(const source of agents.values())preparePlayerRig(source);
  return {CT,T};
 }
 
