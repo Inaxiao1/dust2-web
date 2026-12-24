@@ -1,3 +1,4 @@
+import { getStaticRuntime } from '../../shared/static-runtime.js';
 import * as T from 'three';
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { readRoomModel } from '../role-models.js';
@@ -81,7 +82,13 @@ export class InfectionWeapons extends ViewWeapon {
     const family = dual ? 'knife' : skin.animationFamily || gun;
     let animations = source.animations;
     if (dual || (!skin.animation && family === gun)) {
-      if (!this.motion.has(id)) {
+      if (getStaticRuntime()) {
+        this.commonMotion ??= readRoomModel('assets/viewmodel/animations.glb', signal)
+          .then(bytes => this.loader.parseAsync(bytes, ''))
+          .then(clip => clip.animations)
+          .catch(error => { this.commonMotion = null; throw error; });
+        this.motion.set(id, await this.commonMotion);
+      } else if (!this.motion.has(id)) {
         const bytes = await readRoomModel('gear/' + id + '-motion?v=2', signal, utility);
         if (signal.aborted) return;
         const clip = await this.loader.parseAsync(bytes, new URL('gear/', location.href).href);

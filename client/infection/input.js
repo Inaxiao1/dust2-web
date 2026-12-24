@@ -73,7 +73,7 @@ export function controls({
     lockRequest = 0;
   const scopeLevel = () => (live() && zoomed() ? scope : 0);
   const fov = () => gun?.zoomFovs?.[scopeLevel()] || 90;
-  const canvas = $('world'),
+  const canvas = $('game-canvas'),
     locked = () => getPointerLockElement() === canvas;
   const unlocked = new UnlockedMouseLook(),
     filter = new PointerLockLookFilter();

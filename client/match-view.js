@@ -1,3 +1,19 @@
+import { WebGLRenderer } from 'three';
+
+export function createMatchRenderer(canvas, antialias) {
+  return new WebGLRenderer({canvas, alpha:false, stencil:false, antialias, powerPreference:'high-performance'});
+}
+
+export function runMatchFrames(frame) {
+  let handle;
+  function tick(now) {
+    handle = requestAnimationFrame(tick);
+    frame(now);
+  }
+  handle = requestAnimationFrame(tick);
+  return () => cancelAnimationFrame(handle);
+}
+
 export function canWatchBomb(player, snapshot) {
   const bomb=snapshot?.bomb;
   return !!player && player.alive===false && snapshot?.mode==='defuse'

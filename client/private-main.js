@@ -43,6 +43,16 @@ if(!directoryRoute && getStaticRuntime()){
 async function bootstrap(){
  if(redirectedToLobby)return null;
  const rt=getStaticRuntime();
+ if(rt && parsedMatchRoute?.mapId==='de_pyramid'){
+  if(isOfflineMode || initialParams.get('matchMode')!=='infection')throw Error('金字塔仅支持生化联机');
+  document.body.classList.add('infection','portal-room');
+  document.getElementById('menu').hidden=true;
+  const pulse=document.createElement('div');
+  pulse.id='pulse';
+  document.getElementById('game-canvas').after(pulse);
+  await import('./infection/main.js');
+  return null;
+ }
  const request=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('私有地图配置暂不可用 ('+r.status+')');return r.json();};
  let originalConfig,delivery;
  if(isOfflineMode&&parsedMatchRoute){

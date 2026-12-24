@@ -550,7 +550,7 @@ function closeRoomPasswordModal() {
 }
 
 async function navigateToRoom(room) {
-  if (controlPlaneEnabled) {
+  if (controlPlaneEnabled && room.mode !== 'infection') {
     try {
       const ticket = await postApiJson('/perf/api/rooms/' + encodeURIComponent(room.code) + '/join', {
         playerName: toyIdentity.playerName,
@@ -1647,7 +1647,7 @@ $('customLaunchBtn')?.addEventListener('click', async () => {
   } else {
     stageRoomPassword(null);
   }
-  if (controlPlaneEnabled) {
+  if (controlPlaneEnabled && customMode !== 'infection') {
     if (btn) btn.disabled = true;
     try {
       const ticket = await postApiJson('/perf/api/rooms', {
@@ -1681,7 +1681,7 @@ $('quickJoinBtn')?.addEventListener('click', async () => {
   $('quickJoinTitle').textContent = '正在匹配…';
   $('quickJoinHint').textContent = '正在查询可用房间';
   try {
-    if (controlPlaneEnabled) {
+    if (controlPlaneEnabled && quickMode !== 'infection') {
       const ticket = await postApiJson('/perf/api/quick-join', {
         mode: quickMode,
         preferredMap,
@@ -1739,6 +1739,7 @@ async function load() {
     const routes = new Map((entries?.maps || []).map(route => [route.id, route]));
     images = previews.maps || {};
     maps = catalog.maps
+      .filter(map => !map.modes || routes.has(map.id))
       .filter(map => /^de_[a-z0-9_]+$/.test(map.id) && (RT || routes.get(map.id)?.performanceURL))
       .map(map => ({
         ...map,

@@ -62,6 +62,8 @@ const MODE_UI = path.join(ROOT, 'scripts', 'maps', 'mode-ui');
 const MODE_PREVIEWS = path.join(ROOT, 'scripts', 'maps', 'mode-previews');
 
 const growth = process.argv.includes('--growth');
+const infection = process.argv.includes('--infection');
+if (infection && !growth) throw Error('--infection requires --growth');
 const balanced = growth || process.argv.includes('--balanced');
 const gunModels = new Set(SKINS.filter(s => s.weapon !== 'knife').map(s => s.model));
 const maxSkins = balanced || process.argv.includes('--max-skins');
@@ -481,7 +483,22 @@ for (const e of fs.readdirSync(path.join(DIST, 'assets'), { withFileTypes: true 
 }
 
 // 1b. Hash mutable catalog JSON (offline-maps.json is emitted after Layer 6 once bundledPerf8Maps is finalized)
-const hashedCatalog = writeHashedToyBuffer('catalog.json', fs.readFileSync(path.join(MAPS_SRC, 'catalog.json')));
+let catalogBytes = fs.readFileSync(path.join(MAPS_SRC, 'catalog.json'));
+if (infection) {
+  const { packPyramid } = await import('./toy-infection.mjs');
+  const root = path.resolve(process.env.INFECTION_ROOT || path.join(ROOT, '../地图评估'));
+  const config = await packPyramid(root, (name, data) => {
+    writeToyBuffer(name + '.zst.glb', compressContainer(data));
+    bundledZstAssets.push(name);
+  });
+  writeToyBuffer('assets/infection/config.json', Buffer.from(JSON.stringify(config)));
+  copyToyFile(path.join(ROOT,'scripts/maps/local-previews/de_pyramid-thumb.jpg'),'mode-previews/de_pyramid-thumb.jpg');
+  const catalog = JSON.parse(catalogBytes);
+  const { pyramidMap } = await import('../server/local-mode-maps.js');
+  catalog.maps.push({...pyramidMap, modes:['infection']});
+  catalogBytes=Buffer.from(JSON.stringify(catalog));
+}
+const hashedCatalog = writeHashedToyBuffer('catalog.json', catalogBytes);
 hashedShellMap['catalog.json'] = hashedCatalog;
 
 // 1c. Hash mode-ui shell files in topological dependency order (eliminates all 8 Bilibili Toy asset-reuse conflict_files!)
@@ -739,9 +756,10 @@ const HOT_MAPS = [
   'de_vertigo',
   'de_anubis',
   'de_ancient',
-  'de_inferno',
+  ...(infection ? [] : ['de_inferno']),
 ];
 const OVERFLOW_MAPS = [
+  ...(infection ? ['de_inferno'] : []),
   'de_cache',
   'de_train',
 ];

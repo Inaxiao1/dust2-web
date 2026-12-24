@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { build } from 'vite';
+
 import { loadMap } from './maps.js';
 import { navigation } from './bots.js';
 import { resolveRoster } from '../infection-round.js';
@@ -49,7 +49,7 @@ export async function launch(options) {
 }
 async function createHost({
   port = 39731,
-  root = resolve(base, '../地图评估'),
+  root = resolve(process.env.INFECTION_ROOT || resolve(base, '../地图评估')),
   key = 'pyramid',
   maxRooms = 4,
   catalog = infectionRoles,
@@ -69,71 +69,75 @@ async function createHost({
     map = await loadMap('depot', root);
   }
   const nav = navigation(map);
-  const bundle = await build({
-    configFile: false,
-    define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
-    publicDir: false,
-    logLevel: 'error',
-    build: {
-      target: ['es2020', 'safari14', 'chrome87', 'ios14'],
-      write: false,
-      lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['es'], name: 'InfectionPlay' },
-    },
-  });
-  const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
-  files.set('/play.css', ['text/css', output.find((o) => o.fileName.endsWith('.css'))?.source ?? '']);
-  files.set('/play.js', ['application/javascript', output.find((o) => o.type === 'chunk').code]);
-  const [shell, entry] = await Promise.all(
-    ['index.html', 'client/infection/index.html'].map((file) => readFile(resolve(base, file), 'utf8'))
-  );
-  const shared = shell.match(/(<div id="loading-screen"[\s\S]+?)<!-- match-ui:end -->/);
-  if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
   const prefix = process.env.DUSTII_PRIVATE_MAP_ID;
-  const html = prefix
-    ? entry
-        .replace('<head>', '<head><base href="/perf/">')
-        .replace('href="play.css"', 'href="play/' + prefix + '/play.css"')
-        .replace('src="play.js"', 'src="play/' + prefix + '/play.js"')
-    : entry;
-  files.set('/', ['text/html; charset=utf-8', html.replace('<!-- match-ui -->', () => shared[1])]);
-  if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
-  const models = await registerRoleModels(files, catalog, (role, view) =>
-    readFile(
-      resolve(root, 'InfectionActors', view === 'first' ? 'Fitted' : '.', infectionModelPath(role, view))
-    )
-  );
-  files.set('/config', [
-    'application/json',
-    JSON.stringify({
-      catalog,
-      models,
-      map: {
-        key: map.key,
-        name: map.name,
-        center: map.center,
-        radar: nav.radar,
-        boxes: map.boxes,
-        ladders: map.ladders,
-        walls: map.walls,
-        exclude: map.exclude,
-        lighting: map.lighting,
-        ao: map.shading,
+  const gear = new Map();
+  if (process.env.INFECTION_LOGIC_ONLY !== '1') {
+    const { build } = await import('vite');
+    const bundle = await build({
+      configFile: false,
+      define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
+      publicDir: false,
+      logLevel: 'error',
+      build: {
+        target: ['es2020', 'safari14', 'chrome87', 'ios14'],
+        write: false,
+        lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['es'], name: 'InfectionPlay' },
       },
-    }),
-  ]);
-  const gear = new Map([
-    ['squad', 'characters-cs2/ct-sas.glb'],
-    ['stances', 'characters-cs2/animations.glb'],
-  ]);
-  // Only selected weapons download their motion. Optional weapons already
-  // have separate files. Keep the fallback when external assets are absent.
-  const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
-  for (const key of [...new Set([...Object.keys(arsenals), 'knife', 'hegrenade'])]) {
-    if (common)
-      files.set('/gear/' + (key === 'knife' ? 'dual' : key) + '-motion', [
-        'model/gltf-binary',
-        weaponMotion(common, key),
-      ]);
+    });
+    const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
+    files.set('/play.css', ['text/css', output.find((o) => o.fileName.endsWith('.css'))?.source ?? '']);
+    files.set('/play.js', ['application/javascript', output.find((o) => o.type === 'chunk').code]);
+    const [shell, entry] = await Promise.all(
+      ['index.html', 'client/infection/index.html'].map((file) => readFile(resolve(base, file), 'utf8'))
+    );
+    const shared = shell.match(/(<div id="loading-screen"[\s\S]+?)<!-- match-ui:end -->/);
+    if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
+    const html = prefix
+      ? entry
+          .replace('<head>', '<head><base href="/perf/">')
+          .replace('href="play.css"', 'href="play/' + prefix + '/play.css"')
+          .replace('src="play.js"', 'src="play/' + prefix + '/play.js"')
+      : entry;
+    files.set('/', ['text/html; charset=utf-8', html.replace('<!-- match-ui -->', () => shared[1])]);
+    if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
+    const models = await registerRoleModels(files, catalog, (role, view) =>
+      readFile(
+        resolve(root, 'InfectionActors', view === 'first' ? 'Fitted' : '.', infectionModelPath(role, view))
+      )
+    );
+    files.set('/config', [
+      'application/json',
+      JSON.stringify({
+        catalog,
+        models,
+        map: {
+          key: map.key,
+          name: map.name,
+          center: map.center,
+          radar: nav.radar,
+          boxes: map.boxes,
+          ladders: map.ladders,
+          walls: map.walls,
+          exclude: map.exclude,
+          lighting: map.lighting,
+          ao: map.shading,
+        },
+      }),
+    ]);
+    for (const [key, value] of [
+      ['squad', 'characters-cs2/ct-sas.glb'],
+      ['stances', 'characters-cs2/animations.glb'],
+    ]) gear.set(key, value);
+    // Only selected weapons download their motion. Optional weapons already
+    // have separate files. Keep the fallback when external assets are absent.
+    const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
+    for (const key of [...new Set([...Object.keys(arsenals), 'knife', 'hegrenade'])]) {
+      if (common)
+        files.set('/gear/' + (key === 'knife' ? 'dual' : key) + '-motion', [
+          'model/gltf-binary',
+          weaponMotion(common, key),
+        ]);
+    }
   }
   const mapId = map.key.startsWith('de_') ? map.key : 'de_' + map.key;
   const { telemetry, antiCheat, hashIp, syncBans, closeTelemetry } = workerTelemetry(mapId);

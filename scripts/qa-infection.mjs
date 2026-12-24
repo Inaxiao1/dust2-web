@@ -211,7 +211,7 @@ try {
     await mb.evaluate(() => JSON.parse(localStorage.getItem('dust2.cs-settings.v1')).radarRotate),
     false
   );
-  assert.equal(await mb.evaluate(() => document.querySelector('#world').style.filter), 'brightness(108%)');
+  assert.equal(await mb.evaluate(() => document.querySelector('#game-canvas').style.filter), 'brightness(108%)');
   await mb.tap('#settings-menu [data-tab=audio]');
   await mb.waitForSelector('#music-kit');
   await mb.locator('#master-volume').fill('0.35');

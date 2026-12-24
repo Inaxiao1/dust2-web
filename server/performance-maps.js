@@ -336,9 +336,9 @@ const allowedOrigins=(()=>{
 const catalogPath=path.join(root,'catalog.json');
 let cachedOfflineManifests=null;
 const maps=new Set(JSON.parse(fs.readFileSync(catalogPath)).maps.filter(m=>isPerformanceMap(m.id)).map(m=>m.id));
-// Local map assets and the mode client are available only in the development pool.
+// Public mode workers require explicit origins and the per-mode opt-in flag.
 const {catalog:modeMaps,workers:modeWorkers}=localModeMaps({
-  enabled:host==='127.0.0.1' && !logicGatewayOnly && !disableLocalAssets && !controlPlaneUrl, repo, reserved:maps
+  enabled:(host==='127.0.0.1' && !logicGatewayOnly && !disableLocalAssets && !controlPlaneUrl) || allowedOrigins instanceof Set, repo, reserved:maps
 });
 const poolMaps=[...PERFORMANCE_MAPS,...modeMaps.values()];
 for(const id of modeMaps.keys())maps.add(id);
@@ -713,6 +713,8 @@ async function spawnWorker(id){
     DUST2_PRIVATE_MAX_ROOMS:workerMaxRooms,
     DUSTII_PRIVATE_MAP_ID:id,
     ...modeWorkers.get(id)?.env,
+    ...(modeWorkers.has(id) && (logicGatewayOnly || disableLocalAssets || host!=='127.0.0.1')
+      ? {INFECTION_LOGIC_ONLY:'1'} : {}),
     DUSTII_PRIVATE_MAP_DIRECTORY:path.join(root,id),
     DUSTII_PRIVATE_LIBRARY_URL:'/perf',
     ...(server.address()?.port?{
@@ -1274,8 +1276,9 @@ const server=http.createServer(async(req,res)=>{
     res.writeHead(302,{Location:'/perf/?mode='+alias}).end();return;
   }
   const modeRoute=/^\/perf\/play\/(de_[a-z0-9_]+)\/(.*)$/.exec(p);
-  if(modeRoute && modeMaps.has(modeRoute[1])){
+  if(modeRoute && modeMaps.has(modeRoute[1]) && modeRoute[2]!=='rtc-offer'){
     const [,id,asset]=modeRoute;
+    if(logicGatewayOnly || disableLocalAssets || host!=='127.0.0.1'){res.writeHead(404).end();return;}
     if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
       res.writeHead(404).end();return;
     }
@@ -2301,7 +2304,7 @@ server.on('upgrade',async(req,socket,head)=>{
   if(runtimeLocal.hardMaxHumans>0&&shardWss.clients.size>=runtimeLocal.hardMaxHumans+24){
     socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;
   }
-  if(modeMaps.has(mapId) && req.headers.origin && req.headers.origin!=='http://'+req.headers.host){socket.destroy();return;}
+  if(modeMaps.has(mapId) && !(allowedOrigins instanceof Set) && req.headers.origin && req.headers.origin!=='http://'+req.headers.host){socket.destroy();return;}
   if(modeMaps.has(mapId)||maxShardsForMap(mapId)>1||mapWorkers(mapId).length>1||runtimeLocal.hardMaxHumans>0||clusterPeers.length>0||clusterConfigPath||toyIdentityVerifier.getMode()!=='off'){
     shardWss.handleUpgrade(req,socket,head,clientWs=>routeShardedWebSocket(mapId,query,req,clientWs));
     return;

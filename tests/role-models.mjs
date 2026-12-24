@@ -324,3 +324,11 @@ test('leaving mid-download cancels work and a late decoded view is disposed inst
     assert.deepEqual(released, stage === 'parse' ? ['a-third', 'a-first'] : ['a-third']);
   }
 });
+
+test('packaged infection arms load the matching body once even when requested first', async () => {
+  const {roles, calls} = mockRoles({catalog:{a:{third:'body',rig:'arms',rigBytes:100}}});
+  const [arms, body] = await Promise.all([roles.request('a','first'), roles.request('a','third')]);
+  assert.equal(arms.sharedMaterial, body.sharedMaterial);
+  assert.deepEqual(calls.map(([name]) => name), ['body','arms']);
+  roles.dispose();
+});

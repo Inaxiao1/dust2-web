@@ -2,7 +2,7 @@ import { replaceRoomUrl } from '../room-history.js';
 import WeaponWorker from '../remote-weapon-worker.js?worker&inline';
 import { RemoteWeaponGeometry } from '../remote-weapon-geometry.js';
 import { MatchSession, bindMatchPage } from '../match-session.js';
-import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
+import { parseMatchRoute, lobbyHref, getStaticRuntime } from '../../shared/static-runtime.js';
 import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
 import { consumeDirectoryJoin } from '../../scripts/maps/mode-ui/room-directory.js';
 import {
@@ -29,7 +29,7 @@ import { cs2FovToVertical } from '../../shared/cs2-settings.js';
 import { FramePacer } from '../../shared/frame-pacer.js';
 import { frameLimit } from '../frame-settings.js';
 import { normalizeFlatScale, renderPixelRatio } from '../../shared/render-quality.js';
-import { MatchView } from '../match-view.js';
+import { MatchView, createMatchRenderer, runMatchFrames } from '../match-view.js';
 import { RemotePlayers } from '../remote-players.js';
 import { ScopeOverlay } from '../scope-overlay.js';
 import { feedback } from './feedback.js';
@@ -118,7 +118,7 @@ function release(intentional) {
   disposed = true;
   playing = connected = false;
   unbindPage();
-  renderer?.setAnimationLoop(null);
+  stopFrames?.();
   models?.dispose();
   models = null;
   session.end();
@@ -645,9 +645,16 @@ function connect() {
   if (!playing || entry.aborted) return;
   const resume = session.ticket(room);
   const identityToken = toyIdentity.getIdentityToken({ timeoutMs: 1200 }).catch(() => null);
-  const endpoint = new URL('ws', location.href);
-  endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = (socket = createGameSocket(endpoint.href, { enableRtc: true }));
+  const runtime = getStaticRuntime();
+  const origin = runtime?.gameServerOrigin;
+  const endpoint = origin ? new URL('/perf/play/' + mapId + '/ws', origin) : new URL('ws', location.href);
+  endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsFallbackUrls = (runtime?.gameServerOrigins || []).filter(base => base !== origin).map(base => {
+    const url = new URL(endpoint.pathname, base);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.href;
+  });
+  const ws = (socket = createGameSocket(endpoint.href, { enableRtc: true, wsFallbackUrls }));
   snapshots = new SnapshotReceiver((ackSid) => {
     if (ws === socket && ws.readyState === 1 && ws.bufferedAmount < 16384)
       ws.send(JSON.stringify({ type: 'snapAck', ackSid }));
@@ -731,6 +738,7 @@ function connect() {
       clearStagedRoomPassword();
       const invite = new URL(location.pathname, location.href);
       invite.search = new URLSearchParams({ room, join: '1', matchMode: 'infection' });
+      if (route?.isStaticPlay) invite.searchParams.set('map', mapId);
       replaceRoomUrl(invite.href);
       $('invite-button').onclick = $('pause-invite').onclick = () => copyRoomInvite(invite, room, display);
       if (!$('loading-screen').hidden) {
@@ -825,6 +833,7 @@ const frameWatchdog = setInterval(() => {
 function observedPlayer(players = roster.players) {
   return observation.targetId == null ? me : players.find((p) => p.id === observation.targetId) || me;
 }
+let stopFrames;
 const framePacer = new FramePacer();
 function frame() {
   if (!framePacer.due(performance.now(), frameLimit)) return;
@@ -927,7 +936,7 @@ function frame() {
 async function boot() {
   if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');
   if ((query.has('join') || query.has('room')) && !/^[A-Z0-9]{4,12}$/.test(room)) return stop('房间码无效');
-  config = await (await fetch(new URL('config', location.href), { signal: entry })).json();
+  config = await (await fetch(new URL(getStaticRuntime() ? 'assets/infection/config.json' : 'config', location.href), { signal: entry })).json();
   if (entry.aborted) return;
   $('loading-screen').querySelector('.loading-location').textContent = config.map.name;
   $('loading-screen').querySelector('h1').textContent = config.map.key.toUpperCase();
@@ -936,7 +945,7 @@ async function boot() {
   loading(1, '正在准备场景与武器');
   world = new T.Scene();
   camera = new T.PerspectiveCamera(75, 1, 0.03, 180);
-  renderer = new T.WebGLRenderer({ canvas: $('world'), antialias: !touch, alpha: false });
+  renderer = createMatchRenderer($('game-canvas'), !touch);
   renderer.autoClear = false;
   resize();
   window.addEventListener('resize', resize);
@@ -948,7 +957,7 @@ async function boot() {
   sight = mapSight(world, config.map.exclude);
   const weaponGeometry = new RemoteWeaponGeometry(() => new WeaponWorker());
   models = actors(world, camera, config.catalog, sources, touch, weaponGeometry);
-  renderer.setAnimationLoop(frame);
+  stopFrames = runMatchFrames(frame);
   playing = true;
   crosshair.refreshLayout();
   if (!room) await models.preload(weapon);

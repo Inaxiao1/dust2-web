@@ -204,3 +204,11 @@ npm test
 ### 炼狱小镇改为按需下载的容量试验
 
 同一隔离副本将 de_inferno 从 HOT_MAPS 移到 OVERFLOW_MAPS，保留阿努比斯等六图。size-only-inferno-cdn.zip 实测 146,086,351 字节，含金字塔资源、两种感染角色和手臂、197 个不同武器配置（含原厂及 6 个刀具配置）、8 组可选探员及 34 个音乐文件。ZIP 校验通过。两份内置地图清单均无炼狱小镇，现有本地 CDN 目录中该图渲染和碰撞文件与源文件及 gzip 解压结果一致。未验证线上下载，仍为占位地址容量试包，未接通金字塔入口。
+
+## 共用 Toy 入口的本地联调
+
+打包在原成长命令增加 `--growth --infection`。使用最新 Vite 产物和独立输出工作目录。INFECTION_ROOT 指向包含 LostCities 与 InfectionActors 的资源根目录。将金字塔及角色写入 Toy 的 assets/infection，公共探员和武器动画读取原清单，炼狱小镇改从 CDN 读取。不开此参数保持旧地图分配。容量试验的 ZIP 均不可用于此步骤。
+
+逻辑网关需 PERF_INFECTION=1、明确的 PERF_ALLOWED_ORIGINS 来源列表和 INFECTION_ROOT 下的 LostCities/Pyramid2/preview/{Pyramid.glb,points.json}。正式网关不开放开发页面，逻辑进程无需现场构建前端。先确认 graphics.json 有 de_pyramid，再从大厅进入。生化使用网关房间目录与快速匹配，不走只识别团队和爆破的集中分房票据。公共入口按需加载生化对局模块，仍保留模式自己的状态更新、输入、战斗与绘制回调。
+
+本地测试 ZIP 的 API 和 CDN 均指向 127.0.0.1，禁止上传。上线前另验正式来源、节点、RTC、真机以及资源版本一致性。

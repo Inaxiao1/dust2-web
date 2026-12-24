@@ -1,3 +1,4 @@
+import { fetchAssetDownload } from './download-origin.js';
 import { allowOptionalPrefetch } from './device-profile.js';
 import { createTimedSignal } from './timed-signal.js';
 
@@ -6,7 +7,7 @@ import { createTimedSignal } from './timed-signal.js';
 export async function readRoomModel(url, signal, background = false) {
   const deadline = createTimedSignal(signal, 15000);
   try {
-    const response = await fetch(new URL(url.replace(/^\//, ''), location.href), {
+    const response = await fetchAssetDownload(new URL(url.replace(/^\//, ''), location.href), {
       signal: deadline.signal,
       priority: background ? 'low' : 'auto',
     });
@@ -37,7 +38,7 @@ export class RoleModels {
     return this.ready[view].get(role);
   }
   request(role, view, background = false) {
-    const url = this.models[role]?.[view];
+    const url = this.models[role]?.[view] || (view === 'first' && this.models[role]?.rig);
     if (this.controller.signal.aborted || !url || this.get(role, view))
       return Promise.resolve(this.get(role, view));
     const key = view + '/' + role;
@@ -72,6 +73,7 @@ export class RoleModels {
       return asset;
     };
     const { rig } = this.models[role];
+    if (rig && view === 'first' && !this.get(role, 'third')) await this.request(role, 'third');
     const material = view === 'first' && this.get(role, 'third')?.sharedMaterial;
     if (rig && material && !this.unavailableRigs.has(rig)) {
       try {
@@ -83,7 +85,10 @@ export class RoleModels {
         if (!signal.aborted) this.unavailableRigs.add(rig);
       }
     }
-    if (!signal.aborted && job.demand) return decode(url);
+    if (!signal.aborted && job.demand) {
+      if (view === 'first' && url === rig) throw Error('第一人称共享材质不可用');
+      return decode(url);
+    }
   }
   async prewarm(connection = globalThis.navigator?.connection) {
     if (this.warmed || !allowOptionalPrefetch(connection)) return;

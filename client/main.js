@@ -35,7 +35,7 @@ import { GameControls, formatBinding } from './controls.js';
 import { DesktopShortcutGuard } from './shortcut-guard.js';
 import { createClientIntegrity } from './integrity.js';
 import { hexToKeyBytes } from '../shared/input-envelope.js';
-import { MatchView } from './match-view.js';
+import { MatchView, createMatchRenderer, runMatchFrames } from './match-view.js';
 import { RuntimeDiagnostics, disconnectMessage, matchTimings } from './runtime-diagnostics.js';
 import { CS2_BASE_FOV, DEFAULT_SENSITIVITY, cs2FovToVertical, mouseRadiansPerCount, DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMousePrefs } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
@@ -193,7 +193,7 @@ let reducedBuffer = ancientOnMobile && lowMemoryMobile;
 let memoryGuardTimer = 0;
 let pageDisposed = false;
 let renderer;
-try{renderer=new THREE.WebGLRenderer({canvas,alpha:false,stencil:false,antialias:!mobileDevice()&&!startTexturedHigh&&privateMap?.flatOnly===true&&visualStyle!=='competitive',powerPreference:'high-performance'});}catch(e){$('menu-status').textContent='无法启动 3D：请启用浏览器硬件加速后重试。';throw e;}
+try{renderer=createMatchRenderer(canvas,!mobileDevice()&&!startTexturedHigh&&privateMap?.flatOnly===true&&visualStyle!=='competitive');}catch(e){$('menu-status').textContent='无法启动 3D：请启用浏览器硬件加速后重试。';throw e;}
 renderer.setPixelRatio(1);renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=false;renderer.shadowMap.type=THREE.PCFShadowMap;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.03;renderer.info.autoReset=false;
 const scene=new THREE.Scene();
 const camera=new THREE.PerspectiveCamera(cs2FovToVertical(CS2_BASE_FOV),innerWidth/innerHeight,.14,320);camera.rotation.order='YXZ';
@@ -2270,7 +2270,7 @@ export function openHomePanel(panel){
 const framePacer=new FramePacer();let lastRenderTime=performance.now(),fpsFrames=0,fpsSeconds=0;
 function frame(now){
   if(pageDisposed)return;
-  requestAnimationFrame(frame);const frameSeconds=(now-lastTime)/1000,dt=Math.min(.05,Math.max(0,frameSeconds));lastTime=now;
+  const frameSeconds=(now-lastTime)/1000,dt=Math.min(.05,Math.max(0,frameSeconds));lastTime=now;
   syncTouchSurface();
   if(!loaded||!connected||!self||contextLost||document.hidden)return;
   const cpuStart=performance.now(),renderPlayers=remotePlayers.sample(now);
@@ -2355,7 +2355,7 @@ function frame(now){
   }
   measureNextFrame=true;
 }
-requestAnimationFrame(frame);
+const stopFrames=runMatchFrames(frame);
 function monitorMobileMemory(){
  if(!mobileDevice()||contextLost||!loaded||!connected)return;
  const memory=performance.memory;
@@ -2378,7 +2378,7 @@ bindMatchPage(matchSession,{
     diagnostics.event('page-hide',{persisted:event.persisted});
   },
   onDispose(){
-    pageDisposed=true;
+    pageDisposed=true;stopFrames();
     clearInterval(memoryGuardTimer);clearInterval(diagnosticsTimer);
     downloadAbort?.abort();
     // A refresh is not an intentional logout. Leave the online close code and

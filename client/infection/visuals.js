@@ -1,3 +1,5 @@
+import { getStaticRuntime } from '../../shared/static-runtime.js';
+import { fetchAssetDownload } from '../download-origin.js';
 import { MeshBVH } from 'three-mesh-bvh';
 import { squadAssets, squadMember } from './squad.js';
 import { wallPositions } from '../../shared/infection-walls.js';
@@ -82,8 +84,8 @@ export async function arena(scene, renderer, map, touch, signal) {
     }
     return;
   }
-  const url = new URL('arena.glb', location.href);
-  const response = await fetch(url, { signal });
+  const url = new URL(getStaticRuntime() ? 'assets/infection/arena.glb' : 'arena.glb', location.href);
+  const response = await fetchAssetDownload(url, { signal });
   if (!response.ok) throw Error('HTTP ' + response.status);
   const world = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), new URL('.', url).href))
     .scene;

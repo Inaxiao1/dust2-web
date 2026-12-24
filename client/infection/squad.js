@@ -1,4 +1,5 @@
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { gameGLTFLoader } from '../gltf-loader.js';
+import { getStaticRuntime } from '../../shared/static-runtime.js';
 import { loadedSkin, requestSkin } from '../skin-assets.js';
 import { STARTER_SKINS } from '../../shared/progression.js';
 import { PlayerModel } from '../models.js';
@@ -8,10 +9,12 @@ import { preparePlayerRig } from '../player-assets.js';
 
 // Reuse the standard rig preparation with the two files served by this map.
 export async function squadAssets(signal) {
-  const loader = new GLTFLoader();
+  const loader = gameGLTFLoader();
   const [agent, motions] = await Promise.allSettled(
     ['squad', 'stances'].map(async (key) => {
-      const bytes = await readRoomModel('gear/' + key, signal);
+      const bytes = await readRoomModel(getStaticRuntime()
+        ? 'assets/characters-cs2/' + (key === 'squad' ? 'ct-sas' : 'animations') + '.glb'
+        : 'gear/' + key, signal);
       return loader.parseAsync(bytes, new URL('gear/', location.href).href);
     })
   );
