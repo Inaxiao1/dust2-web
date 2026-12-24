@@ -92,7 +92,6 @@ export class Room {
     if (!this.antiCheat && !this.telemetry) return;
     peer.securityId = this.securityId(peer);
     peer.securityFinished = false;
-    const player = this.securityPlayer(peer);
     const common = {
       playerId: peer.securityId,
       uid: peer.playerUid || null,
@@ -116,9 +115,6 @@ export class Room {
         }
       },
     });
-    // Prime the security adapter with the authoritative player shape so a
-    // newly joined seat has the same identity and movement fields as standard rooms.
-    peer.securityPlayer = player;
   }
   resetAfk(peer, now = Date.now()) {
     peer.afkMs = 0;
