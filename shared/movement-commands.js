@@ -4,7 +4,11 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fields=['x','y','z','vx','vy','vz','yaw','pitch','grounded','objectiveLocked','crouch','height','lastJump','lastJumpId','jumpBufferRemaining','stepDistance','outOfWorld','ladderId','ladderCooldown','ladderExit'];
 export const movementState=p=>Object.fromEntries(fields.map(key=>[key,p[key]]));
 // Positional fields are private, ordered exactly like the prediction history.
-export const packMovementState=p=>fields.map(key=>p[key]);
+// Bound JSON precision on the wire only. Never quantize the authoritative body.
+export const packMovementState=p=>fields.map(key=>{
+  const v=p[key];
+  return typeof v==='number' && !Number.isInteger(v) ? Math.round(v*1e6)/1e6 : v;
+});
 export const unpackMovementState=values=>Array.isArray(values)&&values.length===fields.length
   ? Object.fromEntries(fields.map((key,i)=>[key,values[i]])) : null;
 export function sanitizeMoves(raw){

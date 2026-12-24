@@ -44,6 +44,15 @@ import {reloadProfile} from '../shared/reload-profiles.js';
 import {getWeapon} from '../shared/weapons.js';
 import {UTILITY_AUDIO,utilitySound} from './utility-audio.js';
 
+export function soundPosition(source, listener, yaw, horizontalOnly = false) {
+  const x = source.x - listener.x, z = source.z - listener.z;
+  const horizontal = Math.hypot(x, z);
+  const distance = horizontalOnly ? horizontal : Math.hypot(horizontal, (source.y ?? listener.y) - listener.y);
+  const divisor = horizontalOnly ? Math.max(1, horizontal) : horizontal;
+  const pan = divisor > 0.2 ? (x * Math.cos(yaw) - z * Math.sin(yaw)) / divisor : 0;
+  return { distance, pan };
+}
+
 export class GameAudio {
   constructor({context=null, initialBanks=null}={}) {
     this.initialBanks=initialBanks;

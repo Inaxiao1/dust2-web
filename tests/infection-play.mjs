@@ -884,13 +884,13 @@ test('private movement acknowledgments replay delayed role inputs without changi
   step(m, 450);
   for (const role of ['scout', 'carrier', 'alpha']) {
     const a = [...m.actors.values()].find(a => a.spec.base === role);
-    const pred = new MovementPrediction((body, input) => stepRole(body, input, a.spec.jump));
+    const pred = new MovementPrediction((body, input) => stepRole(body, input, a.spec.jump), 1 / tickRate);
     const local = { ...unpackMovementState(m.personal(a.id).move), lifeId: a.state.life };
     pred.reset(local);
     const delayed = [];
     for (let id = 1; id <= 12; id++) {
       const move = { yaw: 0, pitch: 0, jump: id === 2, forward: 1, right: 0, speedScale: a.spec.speed };
-      pred.step(local, move);
+      pred.step(local, move, true, id);
       assert.ok(m.input(a.id, { ...move, seq: id, life: a.state.life, round: m.round }));
       m.step();
       const own = m.personal(a.id);
@@ -899,6 +899,8 @@ test('private movement acknowledgments replay delayed role inputs without changi
       for (const k of ['x','y','z']) assert.ok(Math.abs(local[k] - a.body[k]) < 1e-5, role + ' ' + k);
     }
     assert.equal(pred.history.length, 4);
+    assert.deepEqual(pred.packet(), []);
+    assert.ok(Math.abs(pred.status().stepMs - 1000 / tickRate) < 1e-8);
     assert.ok(!m.snapshot().players.some(p => p.move));
   }
 });

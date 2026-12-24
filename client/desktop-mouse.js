@@ -208,3 +208,19 @@ export async function acquirePointerLock(canvas,attempt,{fastTimeout=false,raw,v
   }
   return trySinglePointerLock(canvas,null,plainTimeout);
 }
+
+// Reuse caller-owned scratch buffers in both the raw and mousemove paths.
+export function applyLockedDelta(filter, opts, out, apply, dx, dy, now, enabled, sensitivity, zoom, fov, width, height) {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return false;
+  if (enabled) {
+    opts.viewportWidth = width;
+    opts.viewportHeight = height;
+    opts.degPerCount = mouseRadiansPerCount(sensitivity, 'yaw', fov, zoom) * (180 / Math.PI);
+    const result = filter.filter(dx, dy, now, opts, out);
+    if (result.dropped) return false;
+    dx = result.dx;
+    dy = result.dy;
+  }
+  apply(dx, dy, 1);
+  return true;
+}

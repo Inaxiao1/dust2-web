@@ -21,7 +21,7 @@ import {normalizeVideo,viewportSize} from '../shared/video-settings.js';
 import {TouchControls} from './touch-controls.js';
 import {shouldTryUnadjustedPointerLock,shouldTryPointerRawUpdate} from '../shared/touch-input.js';
 import {PointerLockLookFilter} from '../shared/pointer-lock-filter.js';
-import {UnlockedMouseLook,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,acquirePointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
+import {UnlockedMouseLook,applyLockedDelta,bindResumeInput,mountMouseRecovery,moveLook,holdScope,cycleScope,getPointerLockElement,supportsElementPointerLock,acquirePointerLock,exitDocumentPointerLock} from './desktop-mouse.js';
 import {mountLobby} from './lobby.js';
 import {preferences} from './persistence.js';
 import {MatchAudio} from './match-audio.js';
@@ -38,7 +38,7 @@ import { createClientIntegrity } from './integrity.js';
 import { hexToKeyBytes } from '../shared/input-envelope.js';
 import { MatchView, createMatchRenderer, runMatchFrames } from './match-view.js';
 import { RuntimeDiagnostics, disconnectMessage, matchTimings } from './runtime-diagnostics.js';
-import { CS2_BASE_FOV, DEFAULT_SENSITIVITY, cs2FovToVertical, mouseRadiansPerCount, DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMousePrefs } from '../shared/cs2-settings.js';
+import { CS2_BASE_FOV, DEFAULT_SENSITIVITY, cs2FovToVertical, DEFAULT_CROSSHAIR, normalizeCrosshair, normalizeMousePrefs } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';
 import {mountBotSettings} from './bot-settings.js';
 import {BOT_DIFFICULTIES,normalizeBotDifficulty,botDifficultyName} from '../shared/bot-difficulty.js';
@@ -79,7 +79,7 @@ import { MAP } from '../shared/map-data.js';
 import { getWeapon, canTeamUseWeapon, defaultPrimaryForTeam, weaponSpeedScale } from '../shared/weapons.js';
 import { UTILITY_IDS, EQUIPMENT } from '../shared/equipment.js';
 import { UtilityEffects } from './utility-effects.js';
-import { GameAudio } from './audio.js';
+import { GameAudio, soundPosition } from './audio.js';
 import { loadModels, PlayerModel, ViewWeapon } from './models.js';
 import { Effects } from './shot-effects.js';
 import { DroppedWeapons } from './dropped-weapons.js';
@@ -348,7 +348,7 @@ function infectionMatch(){
       round=createInfectionRound({world:scene,camera,gunScene,gunCamera,renderer,display:hud,remotePlayers,observation:matchView,
         prediction:shotPrediction,scope:scopeOverlay,audio,music:matchAudio,toyProgress,weapon,entry,snapshots,
         sendPacket:send,canSend:()=>socket?.readyState===1&&socket.bufferedAmount<=16384,
-        recordPlayers,roomCode:room,leaveMatch:()=>finish(true),failMatch:finish});
+        onUntrusted:()=>clientIntegrity.noteUntrusted(),recordPlayers,roomCode:room,leaveMatch:()=>finish(true),failMatch:finish});
       if(!room&&new URLSearchParams(location.search).has('locked')&&!pendingRoomPassword)
         return round.stop('未能读取房间密码，请返回大厅重新创建');
       await round.prepare();
@@ -1592,15 +1592,13 @@ function handleEvent(e){
       if(self?.alive&&self.weapon===e.weapon)applyShotKick(getWeapon(e.weapon));
     }
     if(e.weapon==='knife'&&e.shooterId===myId&&e.hitWorld)audio.knife('wall');
-    if(e.shooterId!==myId&&self&&e.origin){const listener=spectating?camera.position:self,listenerYaw=spectating?camera.rotation.y:lookYaw;const dx=e.origin.x-listener.x,dz=e.origin.z-listener.z;const distance=Math.hypot(dx,dz);const pan=(dx*Math.cos(listenerYaw)-dz*Math.sin(listenerYaw))/Math.max(1,distance);audio.shot(e.weapon,distance,pan,{remote:true,burstIndex:e.burstIndex,shooterId:e.shooterId,heavy:e.heavy,team:snapshot.players.find(p=>p.id===e.shooterId)?.team});}
+    if(e.shooterId!==myId&&self&&e.origin){const listener=spectating?camera.position:self,listenerYaw=spectating?camera.rotation.y:lookYaw;const {distance,pan}=soundPosition(e.origin,listener,listenerYaw,true);audio.shot(e.weapon,distance,pan,{remote:true,burstIndex:e.burstIndex,shooterId:e.shooterId,heavy:e.heavy,team:snapshot.players.find(p=>p.id===e.shooterId)?.team});}
   }
   if(e.type==='footstep'&&self&&e.origin){
     if(!spectating&&e.playerId===myId)return;
     if(spectating&&e.playerId===spectating.id){audio.footstep({kind:e.kind||'footstep',isSelf:true});return;}
     const listener=spectating?camera.position:self,listenerYaw=spectating?camera.rotation.y:lookYaw;
-    const dx=e.origin.x-listener.x,dy=(e.origin.y??listener.y)-listener.y,dz=e.origin.z-listener.z;
-    const distance=Math.hypot(dx,dy,dz),horiz=Math.hypot(dx,dz);
-    const pan=horiz>.2?(dx*Math.cos(listenerYaw)-dz*Math.sin(listenerYaw))/horiz:0;
+    const {distance,pan}=soundPosition(e.origin,listener,listenerYaw);
     audio.footstep({distance,pan,kind:e.kind||'footstep',isSelf:false,isEnemy:e.team!==self.team,occluded:e.occluded===true});
   }
   if(e.type==='hit'&&e.shooterId===myId){audio.hit({headshot:e.headshot,armor:e.armor,weapon:e.weapon,heavy:e.heavy});}
@@ -2167,16 +2165,8 @@ function handleLockedMouseDelta(dx,dy,now){
   lastMouseMoveAt=now;
   mouseStats.moves++;
   if(!self?.alive)return;
-  if(!spikeFilterEnabled){
-    applyMouseLookDelta(dx,dy,1);
-  }else{
-    pointerFilterOpts.viewportWidth=cachedViewportW;
-    pointerFilterOpts.viewportHeight=cachedViewportH;
-    pointerFilterOpts.degPerCount=mouseRadiansPerCount(sensitivity,'yaw',zoomFov(),zoomSensitivity)*(180/Math.PI);
-    const filtered=pointerLockFilter.filter(dx,dy,now,pointerFilterOpts,pointerFilterOut);
-    if(filtered.dropped)return;
-    applyMouseLookDelta(filtered.dx,filtered.dy,1);
-  }
+  if(!applyLockedDelta(pointerLockFilter,pointerFilterOpts,pointerFilterOut,applyMouseLookDelta,
+    dx,dy,now,spikeFilterEnabled,sensitivity,zoomSensitivity,zoomFov(),cachedViewportW,cachedViewportH))return;
   mouseStats.applied++;
   lastMouseAppliedAt=now;
 }

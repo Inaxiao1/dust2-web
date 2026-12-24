@@ -1,12 +1,17 @@
 import {movementState,simulateMove,MOVEMENT_DT,MAX_MOVE_BATCH} from '../shared/movement-commands.js';
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 export class MovementPrediction{
- constructor(simulate=simulateMove){this.simulate=simulate;this.reset();}
+ constructor(simulate=simulateMove,dt=MOVEMENT_DT){this.simulate=simulate;this.dt=dt;this.reset();}
  reset(p){this.history=[];this.unsent=[];this.nextId=0;this.ack=0;this.previous=p?movementState(p):null;this.offset={x:0,y:0,z:0};this.corrections=0;this.maxCorrection=0;}
- step(p,input,canMove=true){
+ // Fixed-rate transports can supply their already-sent command number.
+ step(p,input,canMove=true,sentId=null){
+  if(sentId!=null){
+   if(!Number.isSafeInteger(sentId)||sentId<=this.nextId)return;
+   this.nextId=sentId-1;
+  }
   this.previous=movementState(p);
   const move={id:++this.nextId,lifeId:p.lifeId,forward:input.forward,right:input.right,yaw:input.yaw,pitch:input.pitch,speedScale:input.speedScale||1,jump:input.jump,jumpId:input.jumpId,crouch:input.crouch,walk:input.walk};
-  this.simulate(p,move,{canMove});this.history.push({move,canMove});this.unsent.push(move);
+  this.simulate(p,move,{canMove});this.history.push({move,canMove});if(sentId==null)this.unsent.push(move);
   if(this.history.length>64)this.history.shift();if(this.unsent.length>16)this.unsent.shift();
  }
  packet(){return this.unsent.splice(0,MAX_MOVE_BATCH);}
@@ -35,5 +40,5 @@ export class MovementPrediction{
   for(const key of ['x','y','z']){this.offset[key]*=decay;if(Math.abs(this.offset[key])<.0001)this.offset[key]=0;result[key]=before[key]+(p[key]-before[key])*t+this.offset[key];}
   return result;
  }
- status(){return {pending:this.history.length,unsent:this.unsent.length,ack:this.ack,nextId:this.nextId,corrections:this.corrections,maxCorrection:this.maxCorrection,offset:{...this.offset},stepMs:MOVEMENT_DT*1000};}
+ status(){return {pending:this.history.length,unsent:this.unsent.length,ack:this.ack,nextId:this.nextId,corrections:this.corrections,maxCorrection:this.maxCorrection,offset:{...this.offset},stepMs:this.dt*1000};}
 }

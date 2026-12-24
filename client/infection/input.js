@@ -4,6 +4,7 @@ import { mountPauseTabs, mountPauseDevices, showMatchEntry } from '../pause-tabs
 import { infectionTouchActions } from './presentation.js';
 import {
   UnlockedMouseLook,
+  applyLockedDelta,
   bindResumeInput,
   mountMouseRecovery,
   moveLook,
@@ -24,7 +25,6 @@ import {
   normalizeAimSettings,
   normalizeMousePrefs,
   normalizeCrosshair,
-  mouseRadiansPerCount,
 } from '../../shared/cs2-settings.js';
 import { preferences } from '../persistence.js';
 
@@ -45,6 +45,7 @@ export function controls({
   onMode,
   toast,
   sendPacket,
+  onUntrusted,
   raycast,
 }) {
   const saved = preferences.readJSON(settingsKey);
@@ -65,7 +66,7 @@ export function controls({
     desired = null,
     skill = null,
     hasKit = false;
-  let touch, ui;
+  let touch, ui, radioEnabled = false;
   const live = () =>
     active && !paused && !chat.opened && !resetting && ui?.element.hidden && $('buy-menu')?.hidden !== false && $('touch-layout-editor')?.hidden !== false;
   let gun,
@@ -112,6 +113,7 @@ export function controls({
   });
   const keys = new GameControls({
     storage: preferences,
+    requireTrusted: true, onUntrusted,
     enabled: (action, event) => {
       if (!active || chat.opened || resetting || !ui?.element.hidden || $('touch-layout-editor')?.hidden === false)
         return false;
@@ -130,7 +132,7 @@ export function controls({
     onAction(action, { pressed, source }) {
       if (resetting) return;
       if (action === 'chatTeam' || action === 'chatAll') {
-        if (pressed && live()) chat.open(action === 'chatTeam' ? 'team' : 'all');
+        if (radioEnabled && pressed && live()) chat.open(action === 'chatTeam' ? 'team' : 'all');
         return;
       }
       if (action === 'buy' && pressed) {
@@ -376,6 +378,7 @@ export function controls({
   window.addEventListener('resize', () => unlocked.reset());
   window.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
+    if (e.isTrusted === false) return onUntrusted();
     if (!live() || touch.enabled || locked()) return;
     if (!fallback) {
       if (e.button === 0) lock();
@@ -399,15 +402,12 @@ export function controls({
   }
   function lockedMove(event, now) {
     const { movementX: dx, movementY: dy } = event;
-    if (!settings.spikeFilter) return apply(dx, dy);
-    opts.viewportWidth = innerWidth;
-    opts.viewportHeight = innerHeight;
-    opts.degPerCount =
-      (mouseRadiansPerCount(settings.sensitivity, 'yaw', fov(), settings.zoomSensitivity) * 180) / Math.PI;
-    if (!filter.filter(dx, dy, now, opts, out).dropped) apply(out.dx, out.dy);
+    applyLockedDelta(filter, opts, out, apply, dx, dy, now, settings.spikeFilter,
+      settings.sensitivity, settings.zoomSensitivity, fov(), innerWidth, innerHeight);
   }
   if (fastAllowed)
     document.addEventListener('pointerrawupdate', (e) => {
+      if (e.isTrusted === false) return onUntrusted();
       if (
         !live() ||
         !locked() ||
@@ -430,14 +430,16 @@ export function controls({
   }
   document.addEventListener('mouseleave', outside);
   document.addEventListener('mousemove', (e) => {
+    if (e.isTrusted === false) return onUntrusted();
     if (!live() || touch.enabled) return;
     const now = performance.now();
-    keys.reconcileMouseButtons(e.buttons, e);
+    if (Number.isInteger(e.buttons)) keys.reconcileMouseButtons(e.buttons, e);
     if (locked()) {
       if (now > lowLatencyUntil) lockedMove(e, now);
       return;
     }
     if (!fallback) return;
+    if (e.clientX < 0 || e.clientX >= innerWidth || e.clientY < 0 || e.clientY >= innerHeight) return outside();
     if (e.target?.closest?.('button,input,a,select')) {
       unlocked.reset();
       return;
@@ -506,7 +508,10 @@ export function controls({
       equipment: alive && hasKit,
       spectator: !alive,
       canCycle,
-      actions: infectionTouchActions({ kit, weapon, alive, canCycle, warm, action, near }),
+      actions: {
+        ...infectionTouchActions({ kit, weapon, alive, canCycle, warm, action, near }),
+        chatTeam: { hidden: !radioEnabled },
+      },
     });
   }
   return {
@@ -520,7 +525,7 @@ export function controls({
     motion(dt, alive, aim) {
       if (!touch.enabled) {
         if (live() && alive && fallback && !locked()) {
-          if (unlocked.missedExit(performance.now())) outside();
+          if (unlocked.missedExit(performance.now()) && !document.fullscreenElement) outside();
           const dx = unlocked.edgeDelta(innerWidth, dt);
           if (dx) apply(dx, 0, 1.35);
         }
@@ -541,11 +546,16 @@ export function controls({
       Object.assign(angles, d);
     },
     chat,
+    setRadio(enabled) {
+      radioEnabled = enabled;
+      chat.element.hidden = !enabled;
+      if (!enabled) chat.close(false);
+      lastState = null;
+    },
     suspend() {
       if (active && !paused) pause(true);
     },
     start(context) {
-      chat.element.hidden = false;
       reset();
       active = true;
       pause(true);

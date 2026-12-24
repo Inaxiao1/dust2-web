@@ -328,8 +328,7 @@ export class HUD {
       if (event.killerId === myId && event.victimId !== myId&&event.credited!==false) this.confirmKill(event, victim,snapshot);
       const ownAssist=event.assisterId===(me?.controllerId||myId);if(ownAssist)this.confirmAssist(event);
       if (event.victimId === myId) this.combo = 0;
-      const node = document.createElement('div');
-      node.className = `kill-entry${ownAssist?' own assister':''}${event.killerId === myId ? ' own killer' : ''}${event.victimId === myId?' victim':''}`;
+      const node = this.feedRow(myId, event.killerId, event.victimId, ownAssist);
       const killerLabel = document.createElement('span');
       killerLabel.textContent = event.killerName || killer?.name || (event.killerId ? '玩家' : '环境');
       killerLabel.style.color = TEAM_COLORS[killer?.team] || '#d2d8cc';
@@ -400,6 +399,12 @@ export class HUD {
     }
     this.text('toast','');
     this.text('hit-damage','');
+  }
+
+  feedRow(myId, killerId, victimId, ownAssist = false) {
+    const node = document.createElement('div');
+    node.className = `kill-entry${ownAssist?' own assister':''}${killerId === myId ? ' own killer' : ''}${victimId === myId?' victim':''}`;
+    return node;
   }
 
   confirmKill(event, victim,snapshot) {

@@ -294,6 +294,7 @@ export class Room {
     socket.send(
       JSON.stringify({
         type: 'welcome',
+        radio: true,
         mode: 'infection',
         clientBuild: CLIENT_BUILD,
         rulesVersion: RULES_VERSION,

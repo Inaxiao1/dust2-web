@@ -53,6 +53,7 @@ export function createInfectionRound({
   canSend,
   roomCode,
   recordPlayers,
+  onUntrusted,
   leaveMatch,
   failMatch,
 }) {
@@ -214,7 +215,7 @@ export function createInfectionRound({
   // Only the fixed 30 Hz send advances physics. Button edges also send immediately.
   let predictedBody, movedAt = 0;
   const movement = new MovementPrediction((body, move) =>
-    stepRole(body, { ...move, speedScale: meData.speedScale }, config.catalog[me.role].jump)
+    stepRole(body, { ...move, speedScale: meData.speedScale }, config.catalog[me.role].jump), 1 / tickRate
   );
   function send(fixedStep = false) {
     if (!connected || !me || waiting || me.status !== 'alive' || !canSend()) return;
@@ -230,9 +231,7 @@ export function createInfectionRound({
       ...packet,
     });
     if (fixedStep === true && predictedBody && time() - lastFrame < 0.3 && movement.history.length < 9) {
-      movement.nextId = seq - 1;
-      movement.step(predictedBody, packet);
-      movement.packet();
+      movement.step(predictedBody, packet, true, seq);
       movedAt = time();
     }
     // Predict the trigger edge immediately. Held shots follow the server's
@@ -270,6 +269,7 @@ export function createInfectionRound({
     nextPing = 0;
   const input = controls({
     toast: notice,
+    onUntrusted,
     sendPacket,
     audio,
     music: sound.music,
@@ -359,7 +359,7 @@ export function createInfectionRound({
     if (e.kind === 'hit') {
       if (e.by === id) {
         display.hit(e.head, e.damage);
-        audio.hit({ headshot: e.head, weapon: me.weapon });
+        audio.hit({ headshot: e.head, weapon: e.weapon || me.weapon });
       }
       if (e.id === id) {
         display.damage();
@@ -410,10 +410,12 @@ export function createInfectionRound({
       tone(710, 0.55);
     }
     const confirmation = infectionConfirmation(e, id);
-    if (confirmation) display.showKillConfirmation(confirmation);
+    if (confirmation) {
+      display.showKillConfirmation(confirmation);
+      audio.kill({ headshot: !!e.head });
+    }
     if (labels[e.kind]) {
-      const row = document.createElement('div');
-      row.className = 'kill-entry' + (e.by === id ? ' own killer' : e.id === id ? ' victim' : '');
+      const row = display.feedRow(id, e.by, e.id);
       for (const part of [e.by && '#' + e.by, labels[e.kind], '#' + e.id]) {
         if (!part) continue;
         const label = document.createElement('span');
@@ -624,6 +626,7 @@ export function createInfectionRound({
       return;
     }
     if (msg.type === 'welcome') {
+      input.setRadio(msg.radio === true);
       ping = null;
       nextPing = 0;
       room = msg.room;

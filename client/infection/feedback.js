@@ -1,3 +1,4 @@
+import { soundPosition } from '../audio.js';
 import { preferences } from '../persistence.js';
 
 // The match owns the audio context and sound banks across role changes.
@@ -19,12 +20,6 @@ export function feedback(primary, audio, music) {
           preparing = null;
         });
     }
-  }
-  function position(p, me, yaw) {
-    const x = p.x - me.x,
-      z = p.z - me.z,
-      distance = Math.hypot(x, p.y - me.y, z);
-    return { distance, pan: (x * Math.cos(yaw) - z * Math.sin(yaw)) / Math.max(1, distance) };
   }
   function update(state, me, yaw, teamOf, waiting, listener) {
     if (!audio.ready) return;
@@ -60,7 +55,7 @@ export function feedback(primary, audio, music) {
       const landed = previous && previous.life === p.life && !previous.ground && p.ground;
       const walking = p.moving && p.ground && !p.quiet && !p.ladder;
       if (landed || (walking && previous && previous.life === p.life && state.time >= previous.at)) {
-        const pos = position(p, listener, yaw);
+        const pos = soundPosition(p, listener, yaw);
         if (pos.distance < 28)
           audio.footstep({
             ...pos,
@@ -86,5 +81,5 @@ export function feedback(primary, audio, music) {
     current = '';
     audio.stopAll({ keepSession: true });
   }
-  return { audio, music, unlock, update, position, reset, tone: (...args) => audio.beep(...args) };
+  return { audio, music, unlock, update, position: soundPosition, reset, tone: (...args) => audio.beep(...args) };
 }
