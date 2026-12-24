@@ -38,6 +38,11 @@ export class Room {
     if (confirmed) peer.confirmedEvent = confirmed.marker;
     if (ackSid === 0) peer.eventCursor = peer.confirmedEvent;
   }
+  hasValidResumeToken(token, playerUid = null) {
+    const peer = this.peers.get(token);
+    if (!peer) return false;
+    return !peer.playerUid || !playerUid || peer.playerUid === playerUid;
+  }
   directoryEntry() {
     const capacity = this.match.actors.size;
     const humans = [...this.peers.values()].filter((p) => p.socket).length;
@@ -74,6 +79,8 @@ export class Room {
     this.lifetime.prune();
     let peer = this.peers.get(join.resumeToken);
     const resumed = Boolean(peer);
+    if (resumed && peer.playerUid && join.playerUid && peer.playerUid !== join.playerUid)
+      throw Error('席位与账号不匹配');
     if (!resumed && join.resumeOnly === true) throw Error('席位已释放，请重新加入房间。');
     if (peer?.socket) throw Error('该席位仍在线');
     if (!peer) {

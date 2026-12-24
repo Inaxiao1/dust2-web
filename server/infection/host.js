@@ -317,7 +317,20 @@ async function createHost({
                 })
               );
             }
-            if (join.resumeOnly === true && !room.peers.has(join.resumeToken)) {
+            const resumePeer = join.resumeToken ? room.peers.get(join.resumeToken) : null;
+            const resumeIdentityMismatch = Boolean(
+              resumePeer?.playerUid && join.playerUid && resumePeer.playerUid !== join.playerUid
+            );
+            if (resumeIdentityMismatch) {
+              return socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'RESUME_IDENTITY_MISMATCH',
+                  message: '恢复席位与当前账号不匹配，请返回大厅重新加入。',
+                })
+              );
+            }
+            if (join.resumeOnly === true && !room.hasValidResumeToken(join.resumeToken, join.playerUid)) {
               return socket.send(
                 JSON.stringify({
                   type: 'error',
@@ -326,7 +339,7 @@ async function createHost({
                 })
               );
             }
-            if (room.password && !room.peers.has(join.resumeToken) && !tokensMatch(room.password, password)) {
+            if (room.password && !room.hasValidResumeToken(join.resumeToken, join.playerUid) && !tokensMatch(room.password, password)) {
               socket.send(
                 JSON.stringify({
                   type: 'error',
@@ -340,7 +353,7 @@ async function createHost({
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
             room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password });
           }
-          if (!room.peers.has(join.resumeToken) && !room.directoryEntry().joinable) {
+          if (!room.hasValidResumeToken(join.resumeToken, join.playerUid) && !room.directoryEntry().joinable) {
             return socket.send(
               JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: '房间已满，请返回大厅重新选择' })
             );

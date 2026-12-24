@@ -377,6 +377,10 @@ test('infection welcome uses the shared room contract and rejects incompatible a
   const gatewayWelcome = await open({}, { 'x-cs2-verified-uid': 'gateway-user' });
   assert.equal(h.rooms.get(gatewayWelcome.room).peers.get(gatewayWelcome.resumeToken).playerUid, 'gateway-user');
 
+  const mismatch = await open({ room: welcome.room, resumeToken: welcome.resumeToken, existing: true, playerUid: 'another-user' });
+  assert.equal(mismatch.type, 'error');
+  assert.equal(mismatch.code, 'RESUME_IDENTITY_MISMATCH');
+
   const incompatible = await open({ rulesVersion: 999 });
   assert.equal(incompatible.type, 'error');
   assert.equal(incompatible.code, 'INCOMPATIBLE_CLIENT');
