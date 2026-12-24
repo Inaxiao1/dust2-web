@@ -39,6 +39,7 @@ export function controls({
   zoomed,
   crosshair,
   inspect,
+  buy,
   leave,
   onMode,
   raycast,
@@ -63,7 +64,7 @@ export function controls({
     hasKit = false;
   let touch, ui;
   const live = () =>
-    active && !paused && !resetting && ui?.element.hidden && $('touch-layout-editor')?.hidden !== false;
+    active && !paused && !resetting && ui?.element.hidden && $('buy-menu')?.hidden !== false && $('touch-layout-editor')?.hidden !== false;
   let gun,
     scope = 0,
     raw = false,
@@ -109,6 +110,10 @@ export function controls({
     },
     onAction(action, { pressed, source }) {
       if (resetting) return;
+      if (action === 'buy' && pressed) {
+        buy();
+        return;
+      }
       if (action === 'menu' && pressed) {
         pause(!paused);
         return;
@@ -524,6 +529,14 @@ export function controls({
       $('pause-menu').dataset.entry = 'ready';
       $('pause-title').textContent = '生化对抗';
       $('resume-button').firstElementChild.textContent = '进入对局 ';
+    },
+    shop(open) {
+      if (!active) return;
+      reset({ keepPointer: !open });
+      touch.setActive(!open);
+      if (open) {
+        if (locked()) exitDocumentPointerLock();
+      } else lock();
     },
     stop() {
       active = false;

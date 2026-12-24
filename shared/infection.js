@@ -1,4 +1,5 @@
 // Data only. Role variants share a base class, not a chain of runtime subclasses.
+import { TEAM_LOADOUTS, WEAPONS } from './weapons.js';
 const roles = {
   scout: {
     name: '队员',
@@ -116,7 +117,7 @@ export const meleeProfiles = {
     { reach: 2.4, delay: 0.35, period: 1.15, arc: 0.53, targets: 3 },
   ],
 };
-export const arsenals = {
+const tunedArsenals = {
   ak47: [180, 1],
   m4a4: [180, 1],
   p90: [250, 0.85],
@@ -127,6 +128,22 @@ export const arsenals = {
   nova: [48, 1.8],
   deagle: [56, 0.65],
 };
+// The infection shop follows the same team weapon catalogue as the normal
+// room. Keep the mode's tuned reserve and impulse values where they exist, and
+// fill the remaining team weapons from their authored magazine/reserve data.
+for (const id of new Set(Object.values(TEAM_LOADOUTS).flatMap((groups) => Object.values(groups).flat()))) {
+  if (!tunedArsenals[id] && WEAPONS[id])
+    tunedArsenals[id] = [WEAPONS[id].reserve ?? WEAPONS[id].magazine * 3, 1];
+}
+export const arsenals = Object.freeze(tunedArsenals);
+export function infectionShopWeapons(team) {
+  const groups = TEAM_LOADOUTS[team] || TEAM_LOADOUTS.T;
+  return {
+    pistols: [...groups.pistols],
+    mid: [...groups.mid],
+    rifles: [...groups.rifles],
+  };
+}
 export const tickRate = 30,
   snapshotTicks = 2,
   protocol = 'infection-v1';
@@ -141,6 +158,7 @@ export const supplies = {
 
 export const infectionRules = Object.freeze({
   warmup: 15,
+  startingMoney: 8000,
   duration: 180,
   respawn: 5,
   grace: 12,

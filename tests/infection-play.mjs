@@ -583,6 +583,35 @@ test('warmup accepts short weapon selections without firing, throwing or consumi
   assert.equal(m.grenades.length, 0);
 });
 
+test('infection shop replaces primary and pistol only during warmup, with no mid-round refund', async () => {
+  const m = new InfectionMatch({ map: await loadMap('depot', root) });
+  const a = [...m.actors.values()].find((actor) => actor.kit);
+  m.link(a.id, true);
+  assert.equal(m.personal(a.id).buyAllowed, true);
+  assert.equal(m.personal(a.id).money, 8000);
+  const primary = m.buy(a.id, 'awp');
+  assert.equal(primary.ok, true);
+  assert.equal(primary.slot, 1);
+  assert.equal(a.kit.slots[0].id, 'awp');
+  assert.equal(a.kit.slot, 0);
+  assert.equal(a.money, 3250);
+  const pistol = m.buy(a.id, 'usp');
+  assert.equal(pistol.ok, true);
+  assert.equal(pistol.slot, 2);
+  assert.equal(a.kit.slots[1].id, 'usp');
+  assert.equal(a.kit.slot, 1);
+  assert.equal(a.money, 3050);
+  m.reset(a);
+  assert.equal(a.kit.slots[1].id, 'usp', 'a purchased pistol survives a life reset');
+  assert.equal(m.buy(a.id, 'ak47').ok, false, 'CT cannot buy the T-only AK-47');
+  step(m, 450);
+  assert.equal(m.personal(a.id).buyAllowed, false);
+  assert.match(m.personal(a.id).buyReason, /开战后/);
+  assert.equal(m.buy(a.id, 'm4a4').ok, false);
+  assert.equal(m.refund(a.id, 'awp').ok, false);
+  assert.equal(a.kit.slots[0].id, 'awp');
+});
+
 
 test('shots can hit a target crossing the reticle between two sent poses, without moving it', async () => {
   for (const crouch of [false, true]) for (const blend of [false, true]) {

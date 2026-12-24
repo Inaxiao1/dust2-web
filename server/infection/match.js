@@ -2,6 +2,7 @@ import { tickTime } from '../../shared/snapshot-view.js';
 import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
 import { infectionRoles, tickRate } from '../../shared/infection.js';
+import { canTeamUseWeapon, normalizeWeapon, WEAPONS } from '../../shared/weapons.js';
 import { createPlayerState, stepPlayer, isHullClear, JUMP_SPEED } from '../../shared/physics.js';
 import { shotPose, loadout, selectWeapon, combat, Drops, infectionUtility, push } from './combat.js';
 import { spawnFor } from './maps.js';
@@ -60,12 +61,15 @@ export class InfectionMatch {
   }
   reset(a) {
     a.spec = this.catalog[a.state.role];
+    const money = Number.isFinite(a.money) ? a.money : rules.startingMoney;
+    const pistol = a.kit?.slots?.[1]?.id || 'deagle';
     Object.assign(a, {
       input: {},
       edges: {},
       held: null,
       throwUntil: 0,
-      kit: a.spec.gun ? loadout(a.weapon) : null,
+      kit: a.spec.gun ? loadout(a.weapon, pistol) : null,
+      money,
       now: this.state.time,
       lastCombat: this.state.time,
       ready: 0,
@@ -150,6 +154,42 @@ export class InfectionMatch {
     if (i.slot !== undefined) a.edges.slot = i.slot;
     a.input = i;
     return true;
+  }
+  buyStatus(a) {
+    if (!a?.state || this.state.phase !== 'warmup')
+      return { buyAllowed: false, buyReason: '开战后不能购买或更换武器。' };
+    if (!live(a)) return { buyAllowed: false, buyReason: '存活时才可以购买。' };
+    if (!a.spec.gun) return { buyAllowed: false, buyReason: '感染者不能购买枪械。' };
+    return { buyAllowed: true, buyReason: '' };
+  }
+  buy(id, rawWeapon) {
+    const a = this.actors.get(id);
+    const available = this.buyStatus(a);
+    if (!available.buyAllowed) return { ok: false, message: available.buyReason };
+    if (typeof rawWeapon !== 'string') return { ok: false, message: '无效的购买物品。' };
+    const weapon = normalizeWeapon(rawWeapon), gun = WEAPONS[weapon];
+    const team = a.spec.team === 'human' ? 'CT' : 'T';
+    if (!gun || ![1, 2].includes(gun.slot) || !canTeamUseWeapon(team, weapon))
+      return { ok: false, message: '该枪械不在当前阵营的购买清单中。' };
+    const current = a.kit?.slots[gun.slot - 1];
+    if (!current || current.id === weapon) return { ok: false, message: '已经装备这把武器。' };
+    if (a.money < gun.price) return { ok: false, message: '余额不足。' };
+    const primary = gun.slot === 1 ? weapon : a.kit.slots[0].id;
+    const pistol = gun.slot === 2 ? weapon : a.kit.slots[1].id;
+    const kit = loadout(primary, pistol);
+    kit.slot = gun.slot - 1;
+    a.kit = kit;
+    if (gun.slot === 1) a.weapon = weapon;
+    a.money -= gun.price;
+    a.ready = Math.max(a.ready, this.state.time + 0.25);
+    this.signal('buy', a.id, { weapon, money: a.money });
+    return { ok: true, weapon, slot: gun.slot, money: a.money };
+  }
+  // Infection intentionally has no mid-round sale path. A new purchase
+  // replaces the slot during warmup, and the next round starts with a fresh
+  // preparation window rather than allowing a combat-time refund exploit.
+  refund() {
+    return { ok: false, message: '生化对抗开战后不能出售或退还武器。' };
   }
   signal = (kind, id, data = {}) => {
     this.events.push({ seq: ++this.serial, kind, id, ...data });
@@ -334,8 +374,13 @@ export class InfectionMatch {
   personal(id) {
     const a = this.actors.get(id);
     if (!a) return null;
+    const buy = this.buyStatus(a);
     return {
       kit: a.kit,
+      money: a.money,
+      buyAllowed: buy.buyAllowed,
+      buyReason: buy.buyReason,
+      refundable: [],
       readyAt: a.ready,
       cooldown: Math.max(0, Math.ceil(a.state.readyAt - this.state.time)),
       pickup: a.picking?.at,

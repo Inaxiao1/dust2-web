@@ -35,6 +35,8 @@ import { ScopeOverlay } from '../scope-overlay.js';
 import { feedback } from './feedback.js';
 import { preferences } from '../persistence.js';
 import { Crosshair } from '../crosshair.js';
+import { WeaponShop } from '../shop.js';
+import { readLocalEquipment } from '../toy-cloud-progress.js';
 import * as T from 'three';
 import { SnapshotReceiver } from '../../shared/snapshot-delta.js';
 import {
@@ -45,6 +47,7 @@ import {
   tickRate,
   snapshotTicks,
 } from '../../shared/infection.js';
+import { infectionShopWeapons } from '../../shared/infection.js';
 import { actors, arena, prepareAssets, mapSight } from './visuals.js';
 import { controls } from './input.js';
 import '../ingame-mw.css';
@@ -120,6 +123,7 @@ function release(intentional) {
   socket = null;
   if (intentional) old?.close(1000, 'leave');
   else old?.close();
+  $('buy-menu').hidden = true;
   input.stop();
   sound.reset();
   audio.stopAll();
@@ -139,6 +143,25 @@ function leave() {
   clearStagedRoomPassword();
   release(true);
   location.replace(lobbyHref());
+}
+function toggleBuy() {
+  if (!connected || !me || waiting) return;
+  if (config?.catalog?.[me.role]?.gun !== true) {
+    notice('感染者不能购买枪械');
+    return;
+  }
+  if ($('buy-menu').hidden && meData?.buyAllowed !== true) {
+    notice(meData?.buyReason || '开战后不能购买或更换武器');
+    return;
+  }
+  const opening = $('buy-menu').hidden;
+  $('buy-menu').hidden = !opening;
+  $('pause-menu').hidden = true;
+  input.shop(opening);
+  if (opening) {
+    shop.update({ player: shopPlayer(), mode: 'infection', round: { buyEndsAt: infectionRules.warmup * 1000 }, time: state.time * 1000 });
+    $('close-buy').focus();
+  }
 }
 $('cancel-load').onclick = $('back-load').onclick = leave;
 $('retry-load').onclick = () => location.reload();
@@ -172,6 +195,34 @@ hydrateHomeImages();
 const display = new HUD({ loadRadar: false });
 const time = () => performance.now() / 1000;
 const notice = (message) => display.toast(message);
+const localEquipment = readLocalEquipment();
+const shopPlayer = () => {
+  const kit = meData?.kit;
+  const team = me ? teamOf(me) : 'CT';
+  return {
+    id,
+    team,
+    alive: Boolean(me && !waiting && me.status === 'alive'),
+    money: meData?.money || 0,
+    buyAllowed: meData?.buyAllowed === true,
+    buyReason: meData?.buyReason || '',
+    inventory: kit?.slots.map((slot) => slot.id) || [],
+    utilityCounts: {},
+    armor: 0,
+    helmet: false,
+    defuseKit: false,
+    refundable: [],
+    skins: localEquipment.skins,
+    shopWeapons: infectionShopWeapons(team),
+  };
+};
+const shop = new WeaponShop($('buy-menu'), {
+  buy: (weapon) => socket?.send(JSON.stringify({ type: 'buy', weapon })),
+  refund: (weapon) => socket?.send(JSON.stringify({ type: 'refund', weapon })),
+  request: () => notice('生化对抗不支持给队友发枪'),
+  donate: () => notice('生化对抗不支持给队友发枪'),
+  close: () => toggleBuy(),
+});
 const banner = (msg) => {
   display.messageTitle.textContent = msg;
   $('center-message').hidden = !msg;
@@ -273,6 +324,7 @@ const input = controls({
   unlock,
   zoomed,
   crosshair,
+  buy: () => toggleBuy(),
   onMode: (enabled) => {
     touch = enabled;
   },
@@ -541,6 +593,13 @@ function hud(wins) {
   if (meData?.pickup)
     display.interactFill.style.width =
       Math.max(0, Math.min(100, (1 - (meData.pickup - now) / supplies.hold) * 100)) + '%';
+  if (!$('buy-menu').hidden)
+    shop.update({
+      player: shopPlayer(),
+      mode: 'infection',
+      round: { buyEndsAt: infectionRules.warmup * 1000 },
+      time: state.time * 1000,
+    });
   input.update({
     kit,
     alive,
@@ -614,6 +673,11 @@ function connect() {
       return;
     }
     if (msg.type === 'error') {
+      if (msg.code === 'BUY_REJECTED' || msg.code === 'REFUND_REJECTED') {
+        shop.result({ ok: false, message: msg.message });
+        notice(msg.message);
+        return;
+      }
       if (
         !resume &&
         room &&
@@ -637,6 +701,11 @@ function connect() {
         password = value;
         if (ws === socket && ws.readyState === 1) join();
       });
+      return;
+    }
+    if (msg.type === 'purchase') {
+      shop.result(msg);
+      notice('已购买 ' + getWeapon(msg.weapon).name + ' · 剩余 $' + msg.money);
       return;
     }
     if (msg.type === 'welcome') {

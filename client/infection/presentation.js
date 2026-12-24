@@ -69,6 +69,7 @@ export function infectionSkill(skill, phase, playable) {
 export function infectionTouchActions({ kit, weapon, alive, canCycle, warm, action, near }) {
   const slot = { hidden: !kit };
   return {
+    buy: { hidden: !alive, disabled: !warm },
     inspect: action || { hidden: !kit },
     utility: { ...slot, label: '雷 ×' + (kit?.grenades || 0), disabled: !kit?.grenades || warm },
     interact: { hidden: !near },

@@ -14,7 +14,7 @@ import { loadMap } from './maps.js';
 import { navigation } from './bots.js';
 import { resolveRoster } from '../infection-round.js';
 import { Room } from './rooms.js';
-import { tickRate, snapshotTicks, protocol, infectionRoles } from '../../shared/infection.js';
+import { tickRate, snapshotTicks, protocol, infectionRoles, arsenals } from '../../shared/infection.js';
 import { infectionModelPath } from '../../shared/infection-models.js';
 import { registerRoleModels } from '../role-models.js';
 
@@ -125,7 +125,7 @@ async function createHost({
   // Only selected weapons download their motion. Optional weapons already
   // have separate files. Keep the fallback when external assets are absent.
   const common = await readFile(resolve(base, 'public/assets/viewmodel/animations.glb')).catch(() => null);
-  for (const key of ['ak47', 'm4a4', 'awp', 'nova', 'bizon', 'deagle', 'knife', 'hegrenade']) {
+  for (const key of [...new Set([...Object.keys(arsenals), 'knife', 'hegrenade'])]) {
     if (common)
       files.set('/gear/' + (key === 'knife' ? 'dual' : key) + '-motion', [
         'model/gltf-binary',
@@ -343,6 +343,15 @@ async function createHost({
           if (msg?.type === 'ping' && Number.isFinite(msg.time))
             socket.send(JSON.stringify({ type: 'pong', time: msg.time }));
           else if (msg?.type === 'input') room.input(peer, msg);
+          else if (msg?.type === 'buy') {
+            if (typeof msg.weapon !== 'string') throw Error('无效的购买物品。');
+            const result = room.buy(peer, msg.weapon);
+            if (!result.ok) socket.send(JSON.stringify({ type: 'error', code: 'BUY_REJECTED', message: result.message }));
+            else socket.send(JSON.stringify({ type: 'purchase', ...result }));
+          } else if (msg?.type === 'refund') {
+            const result = room.refund(peer, msg.weapon);
+            socket.send(JSON.stringify(result.ok ? { type: 'refund', ...result } : { type: 'error', code: 'REFUND_REJECTED', message: result.message }));
+          }
         }
       } catch (e) {
         socket.close(

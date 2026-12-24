@@ -128,6 +128,18 @@ export class Room {
     // supplies a timestamp, an enemy position or an amount of compensation.
     return this.match.input(peer.id, msg, sentViewTime(peer.views, msg, snapshotTicks));
   }
+  buy(peer, weapon) {
+    if (!peer || this.peers.get(peer.secret) !== peer || peer.waiting)
+      return { ok: false, message: '当前席位还不能购买武器。' };
+    const result = this.match.buy(peer.id, weapon);
+    if (result.ok && result.slot === 1) peer.weapon = result.weapon;
+    return result;
+  }
+  refund(peer, weapon) {
+    if (!peer || this.peers.get(peer.secret) !== peer || peer.waiting)
+      return { ok: false, message: '当前席位还不能退还武器。' };
+    return this.match.refund(peer.id, weapon);
+  }
   // Manual stepping for simulations uses the same phases as the worker.
   tick() {
     this.advance();

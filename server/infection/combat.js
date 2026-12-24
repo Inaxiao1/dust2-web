@@ -13,11 +13,12 @@ export const eye = (b) => new Vector3(b.x, b.y + b.height - 0.17, b.z);
 export const direction = (b) =>
   new Vector3(-Math.sin(b.yaw) * Math.cos(b.pitch), Math.sin(b.pitch), -Math.cos(b.yaw) * Math.cos(b.pitch));
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-export function loadout(key) {
+export function loadout(key, pistol = 'deagle') {
   if (!Object.hasOwn(arsenals, key) || key === 'deagle') key = 'ak47';
+  if (!Object.hasOwn(arsenals, pistol)) pistol = 'deagle';
   const gun = (id) => ({ id, ammo: WEAPONS[id].magazine, reserve: arsenals[id][0] });
   return {
-    slots: [gun(key), gun('deagle'), { id: 'knife', ammo: 0, reserve: 0 }],
+    slots: [gun(key), gun(pistol), { id: 'knife', ammo: 0, reserve: 0 }],
     slot: 0,
     reload: 0,
     power: 0,
