@@ -98,3 +98,13 @@ export function handleInfectionNotice({ code, message }, shop, notice) {
   notice(message);
   return true;
 }
+
+// Keep temporary downs and permanent eliminations distinct from native kill stats.
+export function infectionConfirmation(e, id) {
+  if (e.by !== id || e.id === id || e.id == null) return null;
+  const victim = '#' + e.id;
+  if (e.kind === 'infect') return { title: '感染成功', victim };
+  if (e.kind === 'down') return { title: e.head ? '爆头击倒' : '击倒', victim, headshot: !!e.head };
+  if (e.kind === 'eliminate') return { title: '永久淘汰', victim };
+  return null;
+}

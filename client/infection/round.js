@@ -6,6 +6,7 @@ import { clearStagedRoomPassword, copyRoomInvite } from '../room-access.js';
 import {
   handleInfectionNotice,
   infectionFrame,
+  infectionConfirmation,
   infectionSkill,
   infectionUtilityEvent,
 } from './presentation.js';
@@ -387,6 +388,8 @@ export function createInfectionRound({
       notice('最后防线 · 队员可主动变身守卫');
       tone(710, 0.55);
     }
+    const confirmation = infectionConfirmation(e, id);
+    if (confirmation) display.showKillConfirmation(confirmation);
     if (labels[e.kind]) {
       const row = document.createElement('div');
       row.className = 'kill-entry' + (e.by === id ? ' own killer' : e.id === id ? ' victim' : '');
@@ -398,7 +401,13 @@ export function createInfectionRound({
       }
       display.appendFeed(row, 3800);
       if (e.id === id) {
-        notice(e.item ? '获得 ' + itemName(e.item) : labels[e.kind]);
+        const roleName = config.catalog[me.role].name;
+        if (e.kind === 'infect') notice(`被 #${e.by} 感染 · 你已成为${roleName}`);
+        else if (e.kind === 'origin') notice(`初始感染 · ${roleName}`);
+        else if (e.kind === 'transform') notice('守卫觉醒 · 双刃可永久淘汰感染者');
+        else if (e.kind === 'down') notice(`被击倒 · ${infectionRules.respawn} 秒后复活`);
+        else if (e.kind === 'eliminate') notice('已被淘汰 · 本回合无法复活');
+        else notice(e.item ? '获得 ' + itemName(e.item) : labels[e.kind]);
         tone(e.kind === 'infect' ? 124 : 600, 0.36, 0.12);
         if (e.kind === 'infect') display.damage();
       }

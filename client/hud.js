@@ -407,15 +407,23 @@ export class HUD {
     this.combo = snapshot?.mode==='defuse'?event.killerRoundKills:event.killerLifeKills;
     this.lastKillAt = time;
     const weapon = EQUIPMENT[event.weapon]||getWeapon(event.weapon);
-    this.text('kill-title', event.headshot ? '爆头击杀' : this.combo > 1 ? `${this.combo} 连杀` : '击杀确认');
-    this.text('kill-victim', victim?.name || event.victimName || '对手');
-    this.text('kill-weapon', weapon.name);
-    this.text('kill-combo', this.combo > 1 ? `×${this.combo}` : '');
+    this.showKillConfirmation({
+      title: event.headshot ? '爆头击杀' : this.combo > 1 ? `${this.combo} 连杀` : '击杀确认',
+      victim: victim?.name || event.victimName || '对手',
+      weapon: weapon.name, combo: this.combo, headshot: event.headshot,
+    });
+  }
+
+  showKillConfirmation({title, victim, weapon = '', combo = 0, headshot = false}) {
+    this.text('kill-title', title);
+    this.text('kill-victim', victim);
+    this.text('kill-weapon', weapon);
+    this.text('kill-combo', combo > 1 ? `×${combo}` : '');
     const element = this.elements['kill-confirm'];
     if (!element) return;
     clearTimeout(this.killTimer); element.classList.remove('visible', 'expire');
-    element.classList.remove('assist');element.classList.toggle('headshot', !!event.headshot);
-    element.querySelector('.kill-medal img')?.replaceWith(uiIcon(event.headshot?'headshot':'kill',event.headshot?'爆头击杀':'击杀'));
+    element.classList.remove('assist');element.classList.toggle('headshot', !!headshot);
+    element.querySelector('.kill-medal img')?.replaceWith(uiIcon(headshot?'headshot':'kill',headshot?'爆头击杀':'击杀'));
     void element.offsetWidth; element.classList.add('visible');
     this.killTimer = setTimeout(() => { element.classList.remove('visible'); element.classList.add('expire'); }, 2400);
   }

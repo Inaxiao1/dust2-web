@@ -50,6 +50,7 @@ export class InfectionMatch {
           state,
           id,
           bot: true,
+          aimSway: count <= 12 ? 0.038 : 0.047,
           random,
           body: createPlayerState(map.spawns[(i + (seed >>> 0)) % map.spawns.length]),
           weapon,
@@ -221,7 +222,8 @@ export class InfectionMatch {
       // Keep movement and shield available. No delay on human inputs or later infections.
       if (e.kind === 'origin') {
         const origin = this.actors.get(e.id);
-        if (origin.bot) origin.ready = now + 1.1;
+        // Small squads have fewer guns to cover a teammate during the first split.
+        if (origin.bot) origin.ready = now + (this.actors.size <= 12 ? 1.6 : 1.1);
       }
       this.signal(e.kind, e.id, { by: e.by, damage: e.damage, head: e.head, weapon: e.weapon });
       if (e.kind === 'hit') {

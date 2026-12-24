@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { createPlayerState } from '../shared/physics.js';
 import { loadMap, maps } from '../server/infection/maps.js';
-import { navigation } from '../server/infection/bots.js';
+import { navigation, think } from '../server/infection/bots.js';
 import { distance } from '../server/infection/combat.js';
 import { InfectionMatch } from '../server/infection/match.js';
 
@@ -74,6 +74,31 @@ test('pyramid bot routes with real collision and movement', { skip }, async (t) 
     m.link(a.id, true);
     assert.equal(a.order, null);
     assert.equal(a.route, null);
+  });
+  await t.test('pursuit switches to a much closer exposed player instead of chasing a distant lock', () => {
+    const m = active();
+    const bot = crew(m).find((a) => a.spec.base === 'carrier');
+    const [far, near] = crew(m).filter((a) => a.kit);
+    const onBridge = (x) => createPlayerState({ x, y: 6.975, z: -20 });
+    bot.body = onBridge(-5);
+    far.body = onBridge(6);
+    near.body = onBridge(-1);
+    bot.focus = far.id;
+    bot.focusUntil = bot.now + 3;
+    think(bot, [far, near], nav, 'active', []);
+    assert.equal(bot.focus, near.id);
+  });
+  await t.test('small squads share posts and get a longer response to bot origins', () => {
+    const m = new InfectionMatch({ map, nav, count: 10, seed: 197807 });
+    m.step();
+    const orders = crew(m).map((a) => a.order);
+    assert.equal(new Set(orders.map((o) => o.slot)).size, 10);
+    const paired = orders.filter((o) => orders.filter((other) => o.post === other.post).length >= 2);
+    assert.ok(paired.length >= 8);
+    while (m.state.phase === 'warmup') m.step();
+    const origins = crew(m).filter((a) => a.spec.claw);
+    assert.ok(origins.length);
+    for (const a of origins) assert.equal(a.ready, m.state.time + 1.6);
   });
   await t.test('only initial infected bots delay their opening strike', () => {
     const bots = match(),

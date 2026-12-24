@@ -133,3 +133,14 @@ test('AFK warnings and shop failures leave the match running, kicks and join err
   for (const code of ['AFK_KICK', 'ANTICHEAT_KICK', 'RESUME_EXPIRED']) assert.equal(handle(code), false);
   assert.deepEqual(messages, ['AFK_WARNING', 'BUY_RATE']);
 });
+
+test('infection HUD separates conversions, temporary downs and permanent eliminations', async () => {
+  const { infectionConfirmation } = await import('../client/infection/presentation.js');
+  const show = (kind, by = '1', id = '2') => infectionConfirmation({ kind, by, id, head: true }, '1');
+  assert.deepEqual(show('infect'), { title: '感染成功', victim: '#2' });
+  assert.deepEqual(show('down'), { title: '爆头击倒', victim: '#2', headshot: true });
+  assert.deepEqual(show('eliminate'), { title: '永久淘汰', victim: '#2' });
+  assert.equal(show('hit'), null);
+  assert.equal(show('infect', '2', '1'), null);
+  assert.equal(show('down', '1', '1'), null);
+});

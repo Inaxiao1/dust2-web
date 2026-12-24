@@ -359,6 +359,7 @@ try {
   await mb.bringToFront();
   await mb.waitForFunction(() => document.querySelector('#identity').textContent.includes('幽灵'));
   await pause(900);
+  assert.match(await mb.locator('#toast').textContent(), /感染.*幽灵/);
   await mb.screenshot({ path: output + '/ghost.jpg' });
   await mb.tap('.touch-alt');
   await wait(() => m.events.some((e) => e.id === t.id && e.kind === 'heavy'), 'ghost heavy');
@@ -374,6 +375,7 @@ try {
   await pc.keyboard.press('KeyF');
   await wait(() => s.spec.base === 'guardian', 'transform');
   await pause(900);
+  assert.match(await pc.locator('#toast').textContent(), /守卫.*永久淘汰/);
   await pc.screenshot({ path: output + '/guard.jpg' });
   console.log('finale', s.spec.name, t.spec.name, 'errors', errors);
   // Seed 2200 selects the touch tester as the initial shield-bearing role.
@@ -453,6 +455,8 @@ try {
     heavy: true,
   });
   next.resolve(next.state.time, [action('claw', leader, victim)]);
+  await mb.waitForFunction(() => document.querySelector('#kill-title').textContent === '感染成功');
+  assert.equal(await mb.locator('#kill-victim').textContent(), '#' + victim.id);
   next.resolve(next.state.time, Array(50).fill(action('blade', killer, leader)));
   assert.equal(leader.state.status, 'out');
   await mb.waitForFunction(() => document.querySelector('#identity').textContent.startsWith('观战 #'));

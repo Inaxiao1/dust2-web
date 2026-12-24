@@ -12,6 +12,8 @@ export function defenses(nav, seed) {
   function choose(a, all, now, avoid) {
     const start = nav.nearest(a.body);
     const used = new Set(all.map((t) => t.order?.slot));
+    // Prefer an escape that does not run straight through the attacker.
+    const danger = avoid ? all.filter((t) => t.spec.claw && distance(t.body, a.body) < 7) : [];
     let best,
       score = Infinity;
     for (const post of nav.posts) {
@@ -20,7 +22,12 @@ export function defenses(nav, seed) {
       const jitter = roll() * 20;
       for (const slot of post.slots) {
         if (used.has(slot)) continue;
-        const cost = nav.dist(start, slot) + load * 12 + jitter + roll() * 4;
+        // In small rooms pair up before opening another isolated position.
+        const support = all.length <= 12 && load === 1 ? 26 : 0;
+        const exposed = danger.some(({ body }) =>
+          (body.x - a.body.x) * (slot.x - a.body.x) + (body.z - a.body.z) * (slot.z - a.body.z) > 0
+        );
+        const cost = (exposed ? 24 : 0) + nav.dist(start, slot) + load * 12 + jitter + roll() * 4 - support;
         if (cost < score) {
           best = { post, slot };
           score = cost;
@@ -97,7 +104,8 @@ export function think(a, targets, nav, phase, drops) {
     // Finish a pursuit instead of swapping targets every time a pillar occludes one.
     const current = available.find((x) => x.t.id === a.focus);
     if (!seen || seen.d > 3) {
-      if (current && now < a.focusUntil) atk = current;
+      if (current && now < a.focusUntil && (!seen || current.d <= seen.d + 4)) atk = current;
+      else if (seen && seen.d < 8) atk = seen;
       else if (!seen || available[0].d + 5 < seen.d) atk = available[0];
     }
     if (atk.t.id !== a.focus || now >= a.focusUntil) {
@@ -111,7 +119,7 @@ export function think(a, targets, nav, phase, drops) {
   if (seen) {
     const dx = seen.t.body.x - b.x,
       dz = seen.t.body.z - b.z;
-    i.yaw = Math.atan2(-dx, -dz) + (scout ? 0.047 * sway : 0);
+    i.yaw = Math.atan2(-dx, -dz) + (scout ? (a.aimSway ?? 0.047) * sway : 0);
     i.pitch = Math.atan2(eye(seen.t.body).y - eye(b).y - 0.45, Math.max(0.1, Math.hypot(dx, dz)));
   }
   if (scout) {

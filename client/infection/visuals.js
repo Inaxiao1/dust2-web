@@ -376,6 +376,8 @@ const flashMaterial = new T.MeshBasicMaterial({
   opacity: 0.46,
   blending: T.AdditiveBlending,
 });
+const infectionMaterial = fieldMaterial.clone();
+infectionMaterial.color.setHex(0xff492b);
 function remote(spec, sources, weaponGeometry) {
   if (spec.team === 'human' && sources.squad) {
     const member = squadMember(sources.squad, spec.base === 'guardian', shape, blade, weaponGeometry);
@@ -559,10 +561,13 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry, 
     event(e, me, time, predicted = false) {
       if (e.kind === 'shot')
         traces.shotEvent({ ...e, shooterId: e.id }, viewerId, native ? guns : null, camera);
-      if (['transform', 'origin', 'infect', 'evolve'].includes(e.kind)) {
+      if (['transform', 'origin', 'infect', 'evolve', 'down', 'eliminate'].includes(e.kind)) {
         const r = remoteById.get(e.id);
         if (r) {
-          const spark = new T.Mesh(shell, e.kind === 'transform' ? flashMaterial : fieldMaterial);
+          const fall = e.kind === 'down' || e.kind === 'eliminate';
+          const gold = e.kind === 'transform' || e.kind === 'eliminate';
+          const spark = new T.Mesh(shell, gold ? flashMaterial : fall ? fieldMaterial : infectionMaterial);
+          spark.userData.fall = fall;
           spark.position.copy(r.node.position);
           spark.position.y += 0.9;
           spark.userData.until = time + 0.21;
@@ -591,6 +596,10 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry, 
         if (remaining < 0) {
           b.removeFromParent();
           bursts.splice(i, 1);
+        } else if (b.userData.fall) {
+          // Collapse onto the impact point instead of expanding like a role change.
+          const scale = remaining / 0.21;
+          b.scale.set(scale * 0.75, scale * 1.1, scale * 0.75);
         } else b.scale.setScalar(0.32 + (0.21 - remaining) * 13);
       }
       camera.updateMatrixWorld();
