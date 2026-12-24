@@ -1,3 +1,4 @@
+import { useMatchBuild } from './qa-match-page.mjs';
 // Deterministic view of supplied local rigs. Only this isolated host changes poses.
 // Counts draws and triangles on submitted frames, not handset frame rate.
 import { launch } from '../server/infection/host.js';
@@ -61,7 +62,8 @@ try {
         }
       };
     });
-  await page.goto(base + '?matchMode=infection&autostart=1');
+  await useMatchBuild(page, base.slice(0,-1));
+  await page.goto(base + 'play.html?map=de_pyramid&matchMode=infection&autostart=1');
   await page.waitForSelector('#resume-button');
   const room = [...h.rooms.values()][0],
     m = room.match,

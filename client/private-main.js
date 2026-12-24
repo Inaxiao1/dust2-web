@@ -40,18 +40,20 @@ if(!directoryRoute && getStaticRuntime()){
  }
 }
 
-async function bootstrap(){
- if(redirectedToLobby)return null;
+async function configureMatch(){
  const rt=getStaticRuntime();
- if(rt && parsedMatchRoute?.mapId==='de_pyramid'){
+ if(parsedMatchRoute?.mapId==='de_pyramid'){
   if(isOfflineMode || initialParams.get('matchMode')!=='infection')throw Error('金字塔仅支持生化联机');
   document.body.classList.add('infection','portal-room');
   document.getElementById('menu').hidden=true;
   const pulse=document.createElement('div');
   pulse.id='pulse';
   document.getElementById('game-canvas').after(pulse);
-  await import('./infection/main.js');
-  return null;
+  const mapId=parsedMatchRoute.mapId;
+  const endpoint=rt ? new URL('/perf/play/'+mapId+'/ws',rt.gameServerOrigin) : new URL('ws',location.href);
+  endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
+  globalThis.__DUST2_PRIVATE_MAP__={mapId,id:mapId,mode:'infection',socketURL:endpoint.href};
+  return;
  }
  const request=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('私有地图配置暂不可用 ('+r.status+')');return r.json();};
  let originalConfig,delivery;
@@ -147,22 +149,26 @@ async function bootstrap(){
   if(cards){const link=document.createElement('a');link.className='private-map-switch';link.href=lobbyHref();link.textContent='更换地图';cards.replaceChildren(link);}
   const promo=document.querySelector('.menu-profile span');if(promo)promo.textContent='ONLINE';
  }
+}
+async function bootstrap(){
+ if(redirectedToLobby)return null;
+ await configureMatch();
  return import('./main.js');
 }
-export const ready=bootstrap().then(module=>{
+export const ready=bootstrap().then(async module=>{
  if(!module)return null;
  for(const button of document.querySelectorAll('[data-enable-after-map]'))button.disabled=false;
  if(directoryRoute){
   const target=consumeDirectoryJoin(new URL(location.href),replaceRoomUrl);
   if(target){
-   module.joinDirectoryRoom({...target,autoSwitch:true},true);
+   await module.joinDirectoryRoom({...target,autoSwitch:true},true);
   }else{
    const currentUrl=new URL(location.href);
    const rawRoom=(currentUrl.searchParams.get('room')||'').replace(/[^A-Za-z0-9]/g,'').slice(0,12);
    const isAutostartCreate=currentUrl.searchParams.get('autostart')==='1'||isOfflineMode;
    if(rawRoom&&!isAutostartCreate){
-    const requestedMode=currentUrl.searchParams.get('matchMode')==='deathmatch'?'deathmatch':'defuse';
-    module.joinDirectoryRoom({code:rawRoom,mode:requestedMode,autoSwitch:false},true);
+    const requestedMode=currentUrl.searchParams.get('matchMode')||'defuse';
+    await module.joinDirectoryRoom({code:rawRoom,mode:requestedMode,autoSwitch:false},true);
    }else{
     const requestedMode=currentUrl.searchParams.get('matchMode')||'defuse';
     const requestedBots=currentUrl.searchParams.get('bots');
@@ -176,7 +182,7 @@ export const ready=bootstrap().then(module=>{
     currentUrl.searchParams.delete('difficulty');
     currentUrl.searchParams.delete('winTarget');
     replaceRoomUrl(currentUrl);
-    module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty,winTarget:requestedWinTarget});
+    await module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty,winTarget:requestedWinTarget});
    }
   }
  }

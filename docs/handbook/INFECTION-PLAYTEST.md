@@ -5,6 +5,7 @@
 在项目根目录安装开发依赖，准备好原大厅构建和本机地图资源。金字塔使用同级仓库的 `../地图评估/LostCities/Pyramid2/preview/Pyramid.glb`、`points.json` 和 `InfectionActors` 角色资源。模型和碰撞文件保留在本机。执行以下命令启动大厅。
 
 ```sh
+npm run build
 PORT=39759 npm run play:infection
 ```
 
@@ -69,7 +70,9 @@ PORT=39759 npm run play:infection
 
 ## 与团队死斗共用的界面
 
-生化房启动时，`server/infection/host.js` 从根目录 `index.html` 读取加载页和 `match-ui` 对局模板。健康、弹药、武器栏、伤害反馈、战况、菜单和操作设置直接使用团队组件。角色名、士气、补给和技能由生化模式提供。雷达底图根据地图可通行区域生成，能显示高低差，但没有逐层切换。
+本地网关给三个模式提供同一份 `dist/private.html`，Toy 使用由它生成的 `play.html`。统一由 `client/private-main.js` 解析地图和进房参数，进入 `client/main.js`。修改客户端后重新构建，或用 `PERF_GAME_DIST` 指向最新的 Vite 输出目录。生化房进程只提供房间逻辑和本地调试用的资源，不能直接打开进程端口玩游戏。
+
+主程序负责连接、身份、快照收发、会话、帧调度、世界与第一人称渲染、退出清理。只有生化局按需加载 `client/infection/round.js`，处理生化状态、角色、操作和视角更新。健康、弹药、武器栏、伤害反馈、战况、菜单和操作设置直接使用团队组件。角色名、士气、补给和技能由生化模式提供。雷达底图根据地图可通行区域生成，能显示高低差，但没有逐层切换。
 
 从同一浏览器、同一协议、域名和端口的大厅进入生化，才能沿用该站点保存的偏好。生化房读取当前账号在本机已解锁的枪械外观、刀、手套和 CT 手臂。未解锁或缺失的装备回退到初始装备，不写入成长存档。远端队员使用通用角色控制器，近景按需加载原厂枪械。观战时第一人称显示本机外观。检视键绑定同时用于生化技能，玩家在触屏布局中隐藏检视键后，技能可用时仍会临时显示该键。打开菜单不暂停联机对局。
 
@@ -84,7 +87,7 @@ PORT=39759 npm run play:infection
 ## 与团队死斗共用的枪械逻辑
 
 - 两种模式都使用 ViewWeapon 的配装、绑定、动作和缓存释放流程。生化房使用独立动作文件或从公共动作库拆出的单枪片段。守卫双刃使用独立的握持和挂载逻辑。新增枪械先核对动作族，至少验证拔枪、待机、连续开火、换弹和检视。有空仓换弹或第二段近战的武器要一并保留对应动作。
-- 两边使用 `shared/aim.js`、`server/player-hit.js`、`server/bullet-penetration.js` 和 `server/firearm.js`。生化房仍有独立循环，保留士气、爆头倍率、击退、备用弹按颗补入和角色近战。枪械命中与团队、爆破复用 [目标位置回溯](../../server/shot-targets.js)。
+- 两边使用 `shared/aim.js`、`server/player-hit.js`、`server/bullet-penetration.js` 和 `server/firearm.js`。生化服务端按自己的规则推进回合，保留士气、爆头倍率、击退、备用弹按颗补入和角色近战。枪械命中与团队、爆破复用 [目标位置回溯](../../server/shot-targets.js)。
 - 生化、团队和爆破统一用 `RemotePlayers` 在 `PlayerTimeline` 上采样位置。生化在两帧之间开火时，客户端提交已绘制的 `viewTick` 和可选的 `viewMix`。仅对同一席位、本回合、本次生命已发送的相邻帧做插值。服务器保持 200 毫秒回溯上限，超过上限时以限制后的结果为准。换身份、换局或断线清空采样历史。服务端不使用客户端坐标或绝对时间。
 - 生化房首发先在本地播放，按输入序号确认。按住连发时后续开火由服务端驱动。命中和穿透以服务器为准。`client/shot-effects.js` 按武器曳光频率显示轨迹，AK 每三发显示一条，霰弹逐颗计算落点。
 - 验收时同时打开两个窗口，验证射手与旁观者视角。先开火再换弹，在换弹途中切刀、切副武器、切回主武器，看拔枪是否重播以及备弹是否重复扣除。再用 AWP 观察开镜、开火退镜和换弹。弱网检查同一发只做一次后坐与声音反馈。
@@ -209,6 +212,6 @@ npm test
 
 打包在原成长命令增加 `--growth --infection`。使用最新 Vite 产物和独立输出工作目录。INFECTION_ROOT 指向包含 LostCities 与 InfectionActors 的资源根目录。将金字塔及角色写入 Toy 的 assets/infection，公共探员和武器动画读取原清单，炼狱小镇改从 CDN 读取。不开此参数保持旧地图分配。容量试验的 ZIP 均不可用于此步骤。
 
-逻辑网关需 PERF_INFECTION=1、明确的 PERF_ALLOWED_ORIGINS 来源列表和 INFECTION_ROOT 下的 LostCities/Pyramid2/preview/{Pyramid.glb,points.json}。正式网关不开放开发页面，逻辑进程无需现场构建前端。先确认 graphics.json 有 de_pyramid，再从大厅进入。生化使用网关房间目录与快速匹配，不走只识别团队和爆破的集中分房票据。公共入口按需加载生化对局模块，仍保留模式自己的状态更新、输入、战斗与绘制回调。
+逻辑网关需 PERF_INFECTION=1、明确的 PERF_ALLOWED_ORIGINS 来源列表和 INFECTION_ROOT 下的 LostCities/Pyramid2/preview/{Pyramid.glb,points.json}。正式网关不开放开发页面，逻辑进程无需现场构建前端。先确认 graphics.json 有 de_pyramid，再从大厅进入。生化使用网关房间目录与快速匹配，不走只识别团队和爆破的集中分房票据。每个对局页面只加载一次主程序。新增模式沿用该入口、相机与渲染循环。
 
 本地测试 ZIP 的 API 和 CDN 均指向 127.0.0.1，禁止上传。上线前另验正式来源、节点、RTC、真机以及资源版本一致性。

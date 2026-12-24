@@ -101,6 +101,12 @@ try {
   await pc.click('#resume-button');
   await pc.waitForSelector('#identity:not(:empty)');
   await pc.waitForFunction(() => document.querySelector('#hud').innerText.toLowerCase().includes('p90'));
+  assert.equal(await pc.locator('#game-canvas').count(), 1);
+  const scripts = await pc.evaluate(() =>
+    performance.getEntriesByType('resource').map((r) => new URL(r.name).pathname)
+  );
+  assert.equal(scripts.filter((path) => /^\/perf\/assets\/main-[\w-]+\.js$/.test(path)).length, 1);
+  assert.ok(!scripts.some((path) => path.endsWith('/play.js')));
   await shot(pc, 'pc');
   const room = new URL(pc.url()).searchParams.get('room');
   assert.match(room, /^[A-F0-9]{6}$/);

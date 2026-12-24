@@ -1,3 +1,4 @@
+import { useMatchBuild } from './qa-match-page.mjs';
 // One touch client stays connected while the local host advances simulation between
 // checkpoints. Network snapshots and rendering still run in real time at checkpoints.
 import assert from 'node:assert/strict';
@@ -93,7 +94,8 @@ try {
   };
   const origin = 'http://127.0.0.1:' + host.port;
   await page.route(origin + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
-  await page.goto(origin + '/?matchMode=infection&autostart=1');
+  await useMatchBuild(page, origin);
+  await page.goto(origin + '/play.html?map=de_pyramid&matchMode=infection&autostart=1');
   await page.tap('#resume-button');
   await page.waitForSelector('#identity:not(:empty)');
   await page.waitForLoadState('networkidle');

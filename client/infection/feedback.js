@@ -1,13 +1,7 @@
-import { MatchAudio } from '../match-audio.js';
-import { GameAudio } from '../audio.js';
 import { preferences } from '../persistence.js';
 
-// The lobby already serves the original sound banks. Standalone QA uses its loopback fixture.
-export function feedback(primary) {
-  const audio = new GameAudio({
-    initialBanks: [primary, 'deagle', 'knife', 'bodyHit', 'kill', 'headHit', 'heExplosion'],
-  });
-  const music = new MatchAudio(audio);
+// The match owns the audio context and sound banks across role changes.
+export function feedback(primary, audio, music) {
   let cue = '';
   const steps = new Map();
   let current = '',

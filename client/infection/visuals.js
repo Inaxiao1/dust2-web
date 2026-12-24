@@ -7,7 +7,6 @@ import { InfectionWeapons } from './guns.js';
 import { Effects } from '../shot-effects.js';
 import { allowOptionalPrefetch } from '../device-profile.js';
 import { ProjectileEffects } from '../projectile-effects.js';
-import { createWeaponLighting } from '../weapon-lighting.js';
 import { getWeapon } from '../../shared/weapons.js';
 import { infectionRules } from '../../shared/infection.js';
 import * as T from 'three';
@@ -449,10 +448,10 @@ export function nearestWeapons(players, viewer, catalog, eye, frustum, bounds, a
   candidates.sort((a, b) => a.score - b.score);
   return new Set(candidates.slice(0, limit).map((c) => c.id));
 }
-export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) {
+export function actors(scene, camera, catalog, sources, mobile, weaponGeometry, viewScene, viewCam) {
   const traces = new Effects(scene);
   const flight = new ProjectileEffects(scene);
-  let native, lighting, viewerId;
+  let native, viewerId;
   const frustum = new T.Frustum(),
     projection = new T.Matrix4(),
     bounds = new T.Sphere(new T.Vector3(), 1.65);
@@ -460,9 +459,6 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
   const remoteById = new Map(),
     effects = new Map(),
     attack = new Map();
-  const viewScene = new T.Scene(),
-    viewCam = new T.PerspectiveCamera(57, 1, 0.01, 8);
-  viewScene.add(viewCam);
   const guns = new InfectionWeapons(viewCam, blade);
   let hand,
     fallbackAt = 0,
@@ -534,7 +530,6 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
       this.reset();
       traces.dispose();
       flight.dispose();
-      lighting?.dispose();
       guns.dispose();
       weaponGeometry.dispose();
       sources.dispose();
@@ -586,7 +581,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
         }
       }
     },
-    draw(renderer, state, me, dt, t, aim, reload, empty = false) {
+    update(state, me, dt, t, aim, reload, empty = false) {
       traces.update(dt);
       flight.update(dt);
       viewerId = me.id;
@@ -675,9 +670,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
           obj.removeFromParent();
           effects.delete(key);
         }
-      renderer.clear();
-      renderer.render(scene, camera);
-      if (me.status !== 'alive') return;
+      if (me.status !== 'alive') return false;
       const throwRemaining = (me.throwUntil || 0) - state.time;
       if (throwRemaining > 0 && !guns.ready.has('hegrenade')) guns.preload('hegrenade');
       // The stock throw lowers the arm out of frame at ~0.31 s. Begin
@@ -729,11 +722,7 @@ export function actors(scene, camera, catalog, sources, mobile, weaponGeometry) 
         );
         hand.position.set(aim ? -0.052 : 0, me.moving ? 0.008 * Math.sin(t * 14) : 0, kick);
       }
-      lighting ??= createWeaponLighting(renderer, viewScene);
-      lighting.update(scene, camera);
-      if (aim) return;
-      renderer.clearDepth();
-      renderer.render(viewScene, viewCam);
+      return !aim;
     },
   };
 }

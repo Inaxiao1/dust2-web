@@ -1,3 +1,4 @@
+import { useMatchBuild } from './qa-match-page.mjs';
 // End-to-end loopback smoke test. Only this process can stage the role transitions.
 // No debug commands or client-controlled damage are exposed to the WebSocket host.
 import { launch } from '../server/infection/host.js';
@@ -143,12 +144,13 @@ try {
         });
       if (delayed) await slowLink(p, !touch);
       p.setDefaultTimeout(11000);
+      await useMatchBuild(p, src);
       await p.route(src + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
       return p;
     })
   );
   const [pc, mb] = pages;
-  await pc.goto(src + '/?matchMode=infection&autostart=1');
+  await pc.goto(src + '/play.html?map=de_pyramid&matchMode=infection&autostart=1');
   await pc.waitForSelector('#resume-button', { timeout: 30000 });
   await pc.screenshot({ path: output + '/menu.jpg' });
   await pc.click('#resume-button');

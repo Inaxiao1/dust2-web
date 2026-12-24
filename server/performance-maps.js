@@ -1276,14 +1276,11 @@ const server=http.createServer(async(req,res)=>{
     res.writeHead(302,{Location:'/perf/?mode='+alias}).end();return;
   }
   const modeRoute=/^\/perf\/play\/(de_[a-z0-9_]+)\/(.*)$/.exec(p);
-  if(modeRoute && modeMaps.has(modeRoute[1]) && modeRoute[2]!=='rtc-offer'){
+  if(modeRoute && modeMaps.has(modeRoute[1]) && modeRoute[2] && modeRoute[2]!=='rtc-offer'){
     const [,id,asset]=modeRoute;
     if(logicGatewayOnly || disableLocalAssets || host!=='127.0.0.1'){res.writeHead(404).end();return;}
-    if(!['GET','HEAD'].includes(req.method)||!/^(?:|play\.(?:css|js)|config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
+    if(!['GET','HEAD'].includes(req.method)||!/^(?:config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
       res.writeHead(404).end();return;
-    }
-    if(!asset && (!modeMaps.get(id).modes.includes(url.searchParams.get('matchMode')) || url.searchParams.has('offline'))){
-      res.writeHead(302,{Location:'/perf/?mode='+modeMaps.get(id).modes[0]}).end();return;
     }
     const worker=await ensureWorker(id);
     const upstream=http.get({host:'127.0.0.1',port:worker.port,path:'/'+asset,headers:{'accept-encoding':req.headers['accept-encoding']||'identity'}},reply=>{
@@ -1296,7 +1293,13 @@ const server=http.createServer(async(req,res)=>{
     return;
   }
   const routeMode=modeRoute && matchModes.modes[url.searchParams.get('matchMode')];
-  if(routeMode && !modeRoute[2] && !routeMode.standard){res.writeHead(400).end();return;}
+  if(modeRoute && !modeRoute[2]){
+    const modeMap=modeMaps.get(modeRoute[1]);
+    if(modeMap && (!modeMap.modes.includes(routeMode?.id) || url.searchParams.has('offline'))){
+      res.writeHead(302,{Location:'/perf/?mode='+modeMap.modes[0]}).end();return;
+    }
+    if(!modeMap && routeMode && !routeMode.standard){res.writeHead(400).end();return;}
+  }
   const isInternalRoute=p.startsWith('/perf/internal/')||p.startsWith('/internal/');
   if(!isInternalRoute){
     applyCors(req,res);
@@ -1758,7 +1761,7 @@ const server=http.createServer(async(req,res)=>{
     file(req,res,path.join(root,'radars',radar[2]));return;
   }
   const play=/^\/perf\/play\/(de_[a-z0-9]+)\/(|private-map\.json|health)$/.exec(p);
-  if(play&&maps.has(play[1])&&(!quality||qualityPacks.has(play[1]))){
+  if(play&&maps.has(play[1])&&(!quality||qualityPacks.has(play[1]))&&(!play[2]||!modeMaps.has(play[1]))){
     if(!play[2]){
       if(logicGatewayOnly){json(res,404,{ok:false,error:'UI_DISABLED_LOGIC_GATEWAY'});return;}
       let html=fs.readFileSync(path.join(dist,'private.html'),'utf8').replace('<!-- MAP_LIBRARY_BASE -->','<base href="/perf/">');

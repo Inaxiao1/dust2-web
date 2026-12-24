@@ -99,7 +99,10 @@ test(
       'crosshair',
     ])
       assert.equal(shell.split('id="' + id + '"').length, 2, id);
-    assert.doesNotMatch(shell, /id="(?:play|room|menu)"/);
+    const standard = await (await fetch(base + '/perf/play/de_dust2/?matchMode=deathmatch&autostart=1')).text();
+    assert.equal(shell, standard, 'all modes must serve the very same game document');
+    assert.equal((await fetch(base + '/perf/play/de_pyramid/play.js')).status, 404);
+    assert.equal((await fetch(base + '/perf/play/de_pyramid/play.css')).status, 404);
     const path = '/perf/play/de_pyramid/';
     assert.equal((await fetch(base + path + 'room-directory.json')).status, 404);
     const join = async (opts = {}) => {

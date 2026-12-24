@@ -1920,3 +1920,11 @@ html.arena-theme {
   #customModal.auto-roster .cs-input { height: 34px; padding-block: 5px; }
   #primaryChoices .cs-seg { padding-block: 5px; }
 }
+
+/* Keep the password and launch controls in view as the arsenal grows. */
+#customModal.auto-roster #primaryChoices {
+  overflow-y: auto;
+  max-height: clamp(74px, 19dvh, 190px);
+  grid-auto-rows: minmax(34px, auto);
+  overscroll-behavior: contain;
+}

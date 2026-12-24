@@ -2,7 +2,6 @@ import { workerTelemetry } from '../worker-telemetry.js';
 import { leftMatch, retireVacantRoom } from '../room-lifecycle.js';
 import { createRoomLoop } from '../room-loop.js';
 import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
-import { releaseNotices } from '../../scripts/release-notices.mjs';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { clusterIpHash, formatBanRemaining } from '../ban-store.js';
@@ -72,33 +71,6 @@ async function createHost({
   const prefix = process.env.DUSTII_PRIVATE_MAP_ID;
   const gear = new Map();
   if (process.env.INFECTION_LOGIC_ONLY !== '1') {
-    const { build } = await import('vite');
-    const bundle = await build({
-      configFile: false,
-      define: { __CS2_RELEASE_NOTICES__: JSON.stringify(releaseNotices()) },
-      publicDir: false,
-      logLevel: 'error',
-      build: {
-        target: ['es2020', 'safari14', 'chrome87', 'ios14'],
-        write: false,
-        lib: { entry: resolve(base, 'client/infection/main.js'), formats: ['es'], name: 'InfectionPlay' },
-      },
-    });
-    const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
-    files.set('/play.css', ['text/css', output.find((o) => o.fileName.endsWith('.css'))?.source ?? '']);
-    files.set('/play.js', ['application/javascript', output.find((o) => o.type === 'chunk').code]);
-    const [shell, entry] = await Promise.all(
-      ['index.html', 'client/infection/index.html'].map((file) => readFile(resolve(base, file), 'utf8'))
-    );
-    const shared = shell.match(/(<div id="loading-screen"[\s\S]+?)<!-- match-ui:end -->/);
-    if (!shared || !entry.includes('<!-- match-ui -->')) throw Error('Missing shared match interface');
-    const html = prefix
-      ? entry
-          .replace('<head>', '<head><base href="/perf/">')
-          .replace('href="play.css"', 'href="play/' + prefix + '/play.css"')
-          .replace('src="play.js"', 'src="play/' + prefix + '/play.js"')
-      : entry;
-    files.set('/', ['text/html; charset=utf-8', html.replace('<!-- match-ui -->', () => shared[1])]);
     if (map.asset) files.set('/arena.glb', ['model/gltf-binary', map.asset]);
     const models = await registerRoleModels(files, catalog, (role, view) =>
       readFile(
