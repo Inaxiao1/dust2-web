@@ -533,6 +533,7 @@ export function controls({
     shop(open) {
       if (!active) return;
       reset({ keepPointer: !open });
+      if (paused) return;
       touch.setActive(!open);
       if (open) {
         if (locked()) exitDocumentPointerLock();

@@ -100,8 +100,20 @@ try {
   await pc.getByText('P90', { exact: true }).first().click();
   await pc.waitForTimeout(300);
   await shot(pc, 'modal');
+  await pc.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const screen = document.getElementById('loading-screen');
+      if (!screen || screen.hidden) return;
+      window.firstLoadingFrame = screen.textContent;
+      observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  });
   await pc.click('#customLaunchBtn');
   await pc.waitForSelector('#resume-button', { timeout: 22000 });
+  const firstFrame = await pc.evaluate(() => window.firstLoadingFrame);
+  assert.match(firstFrame, /日轮石室/);
+  assert.doesNotMatch(firstFrame, /炙热沙城|双爆破点|团队死斗/);
   assert.ok(!pc.url().includes('test123'));
   await pc.click('#resume-button');
   await pc.waitForSelector('#identity:not(:empty)');

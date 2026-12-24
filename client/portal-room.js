@@ -7,10 +7,26 @@ import './portal-room.css';
 
 export function mountPortalRoom(id, graphicsMode) {
   const map = PERFORMANCE_MAPS.find(item => item.id === id);
-  if (!map) return;
   const rt = getStaticRuntime();
   const staticBase = rel => rt ? new URL('./' + rel.replace(/^\/+/, ''), document.baseURI).href : ('/perf/' + rel.replace(/^\/+/, ''));
   const library = lobbyHref();
+  // Set the first visible loading frame before importing the match and role assets.
+  if (id === 'de_pyramid') {
+    const loading = document.getElementById('loading-screen');
+    loading.querySelector('.wordmark').href = library;
+    loading.querySelector('.loading-tactical img')?.remove();
+    loading.querySelector('h1').textContent = 'PYRAMID';
+    loading.querySelector('.loading-location').textContent = '日轮石室';
+    loading.querySelector('.loading-map-title p').textContent = '占领高台，守住通道。最后三名队员可变身守卫。';
+    loading.querySelector('#loading-mode').textContent = '生化对抗 · 16 人';
+    loading.querySelector('#loading-team').textContent = '随机感染';
+    loading.querySelector('#loading-weapon').textContent = '准备装备';
+    loading.querySelector('#loading-tip').textContent = '枪击可以暂时击倒感染者，近战可永久淘汰。';
+    const cover = staticBase('mode-previews/de_pyramid-thumb.jpg');
+    loading.style.setProperty('--loading-map-cover', 'url("' + cover + '")');
+    return;
+  }
+  if (!map) return;
   const menu = document.querySelector('#menu');
   document.body.classList.add('portal-room');
   document.documentElement.style.background = '#10191e';

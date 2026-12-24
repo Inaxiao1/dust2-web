@@ -119,9 +119,15 @@ try {
     const listeners = await sample(n);
     if (n === 2) listenerBaseline = listeners;
     if (n > 2) assert.equal(listeners, listenerBaseline, 'listeners changed across rounds');
+    if (n === 1) {
+      await page.tap('#touch-controls [data-action=buy]', { timeout: 4000 });
+      await page.waitForSelector('#buy-menu:not([hidden])', { timeout: 3000 });
+    }
     const limit = (infectionRules.warmup + infectionRules.duration + 1) * tickRate;
     while (m.state.phase === 'warmup' && m.frames < limit) m.step();
     await phase(n, '士气');
+    assert.equal(await page.locator('#buy-menu').isVisible(), false);
+    assert.ok(await page.locator('#touch-controls [data-action=menu]').isVisible());
     assert.ok([...m.actors.values()].some((a) => a.spec.claw));
     while (!m.state.winner && m.frames < limit) m.step();
     assert.ok(m.state.winner);

@@ -128,21 +128,7 @@ export function createInfectionRound({
   }
   $('cancel-load').onclick = $('back-load').onclick = leave;
   $('retry-load').onclick = () => location.reload();
-  $('loading-screen').querySelector('.wordmark').href = lobbyHref();
-  $('loading-screen').querySelector('.loading-tactical img').remove();
-  $('loading-screen').querySelector('h1').textContent = 'PYRAMID';
-  $('loading-screen').querySelector('.loading-location').textContent = '日轮石室';
-  $('loading-screen').querySelector('.loading-map-title p').textContent =
-    '占领高台，守住通道。最后三名队员可变身守卫。';
-  if (location.pathname.startsWith('/perf/'))
-    $('loading-screen').style.setProperty(
-      '--loading-map-cover',
-      'url("/perf/mode-previews/' + mapId + '-thumb.jpg")'
-    );
-  text('loading-mode', '生化对抗 · 16 人');
-  text('loading-team', '随机感染');
   text('loading-weapon', weapon.toUpperCase());
-  text('loading-tip', '枪击可以暂时击倒感染者，近战可永久淘汰。');
   text('load-bytes', '空位自动补齐 · 开战后加入下回合入场');
   function loading(step, label) {
     text('load-label', label);
@@ -654,6 +640,12 @@ export function createInfectionRound({
     waiting = msg.waiting;
     meData = msg.me;
     me = state.players.find((p) => p.id === id);
+    // A new role may no longer be eligible to call toggleBuy().
+    if (!$('buy-menu').hidden && (state.phase !== 'warmup' || waiting || !meData?.buyAllowed || prev?.round !== state.round)) {
+      shop.cancel();
+      $('buy-menu').hidden = true;
+      input.shop(false);
+    }
     const key = [state.round, id, me.life, waiting].join('/');
     if (key !== life) {
       renderedView = null;
