@@ -1,3 +1,15 @@
+import { mountFrameSettings } from './frame-settings.js';
+import { mountTouchSettings } from './touch-controls.js';
+import { mountMobileAimSettings } from './mobile-aim.js';
+import { mountMusicSettings } from './match-audio.js';
+
+export function mountMatchSettings(ui, touch, motion, music, audio, volume) {
+  mountFrameSettings(ui);
+  mountTouchSettings(ui, touch);
+  mountMobileAimSettings(ui, motion);
+  mountMusicSettings(ui, music, audio, volume);
+}
+
 import {mobileDevice, deviceTypeSummary, setStoredDeviceType, subscribeDeviceType} from './device-profile.js';
 import { DEFAULT_CROSSHAIR, DEFAULT_SENSITIVITY, normalizeCrosshair, decodeCrosshairCode } from '../shared/cs2-settings.js';
 import { Crosshair } from './crosshair.js';

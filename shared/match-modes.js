@@ -129,3 +129,10 @@ export function createModeRegistry(definitions) {
   });
 }
 export const matchModes = createModeRegistry(modeDefinitions);
+
+// Public map metadata only. Worker paths and feature flags stay server-side.
+export const infectionMaps = Object.freeze({
+  de_pyramid: Object.freeze({
+    id: 'de_pyramid', name: 'Pyramid', nameZh: '日轮石室', preview: 'de_pyramid-thumb.jpg',
+  }),
+});

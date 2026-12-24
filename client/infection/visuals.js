@@ -51,6 +51,14 @@ export async function arena(scene, renderer, map, touch, signal) {
   sky.name = 'dust2-web-sky';
   sun.name = 'dust2-web-sun';
   scene.add(sky, sun);
+  const staticMeshes = new T.Group();
+  scene.add(staticMeshes);
+  signal?.addEventListener('abort', () => {
+    sun.shadow.dispose();
+    sky.removeFromParent();
+    sun.removeFromParent();
+    disposeModelSource(staticMeshes);
+  }, { once: true });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFShadowMap;
   sun.castShadow = true;
@@ -80,7 +88,7 @@ export async function arena(scene, renderer, map, touch, signal) {
       );
       b.position.set(x, y, z);
       b.castShadow = b.receiveShadow = true;
-      scene.add(b);
+      staticMeshes.add(b);
     }
     return;
   }
@@ -89,7 +97,7 @@ export async function arena(scene, renderer, map, touch, signal) {
   if (!response.ok) throw Error('HTTP ' + response.status);
   const world = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), new URL('.', url).href))
     .scene;
-  if (signal?.aborted) return;
+  if (signal?.aborted) return disposeModelSource(world);
   initArenaPhysics(map, arenaPositions(world, map.exclude, map.walls));
   const ao = map.ao ? atob(map.ao) : '';
   const groups = new Map();
@@ -130,7 +138,7 @@ export async function arena(scene, renderer, map, touch, signal) {
         o.removeFromParent();
         o.geometry.dispose();
       }
-      scene.add(new T.Mesh(geometry, material));
+      staticMeshes.add(new T.Mesh(geometry, material));
     }
     // Static shafts and baked contact shading; no per-frame shadow render.
     material.onBeforeCompile = (shader) => {
@@ -154,7 +162,7 @@ export async function arena(scene, renderer, map, touch, signal) {
         );
     };
   }
-  scene.add(world);
+  staticMeshes.add(world);
   scene.traverse((o) => {
     if (o.isMesh && !map.exclude.includes(o.name)) o.receiveShadow = o.castShadow = true;
   });

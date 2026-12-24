@@ -171,3 +171,7 @@ export const infectionRules = Object.freeze({
   moraleStep: 0.12,
   moraleLimit: 6,
 });
+
+export const infectionRadio = Object.freeze([
+  '集合守高点', '一起突破', '附近有敌人', '需要队友支援', '撤退换点', '注意补给',
+]);

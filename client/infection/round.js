@@ -52,6 +52,7 @@ export function createInfectionRound({
   sendPacket,
   canSend,
   roomCode,
+  recordPlayers,
   leaveMatch,
   failMatch,
 }) {
@@ -84,7 +85,7 @@ export function createInfectionRound({
   });
 
   const route = parseMatchRoute(location.href);
-  const mapId = route?.mapId || 'de_pyramid';
+  const mapId = route?.mapId || globalThis.__DUST2_PRIVATE_MAP__?.mapId;
   room = roomCode;
   const sound = feedback(weapon, audio, music);
   const { tone, unlock } = sound;
@@ -96,6 +97,7 @@ export function createInfectionRound({
     shop.cancel();
     $('buy-menu').hidden = true;
     input.stop();
+    input.chat.dispose();
     sound.reset();
     audio.stopAll();
     remotePlayers.clear();
@@ -257,7 +259,8 @@ export function createInfectionRound({
     if (kit.reload > state.time && w.reloadStyle !== 'shell') return;
     prediction.reserve(seq, performance.now(), w.id);
     models.fire(w.id);
-    audio.shot(w.id);
+    if (w.reloadStyle === 'shell' && kit.reload > state.time) audio.cancelReload();
+    audio.localShot(w.id, { team: teamOf(me), shooterId: id });
     applyKick(w);
   }
 
@@ -267,6 +270,7 @@ export function createInfectionRound({
     nextPing = 0;
   const input = controls({
     toast: notice,
+    sendPacket,
     audio,
     music: sound.music,
     onVideo: resize,
@@ -287,6 +291,7 @@ export function createInfectionRound({
     leave,
   });
 
+  let pixelBudget = 2350000;
   function resize() {
     if (!renderer) return;
     const { brightness, mobileClarity, flatRenderScale } = input.settings;
@@ -305,7 +310,7 @@ export function createInfectionRound({
     const ratio = Math.min(
       base * normalizeFlatScale(flatRenderScale),
       touch ? 1.25 : 1.6,
-      Math.sqrt(2350000 / (w * h)),
+      Math.sqrt(pixelBudget / (w * h)),
       renderer.capabilities.maxTextureSize / Math.max(w, h)
     );
     const canvas = renderer.domElement;
@@ -493,6 +498,10 @@ export function createInfectionRound({
     models.sync(snapshot);
     remotePlayers.push(snapshot, performance.now());
     spectator = viewer;
+    const own = snapshot.players.find(p => p.id === id);
+    if (!waiting && own?.reportId) {
+      recordPlayers(snapshot, room, own.reportId, 'infection', !roster);
+    }
     roster = snapshot;
     observation.update(spectator, roster, performance.now());
     const watching = viewer.alive ? null : players.find((p) => p.id === observation.targetId);
@@ -603,6 +612,11 @@ export function createInfectionRound({
       ping = Math.max(0, Math.round(performance.now() - msg.time));
       return;
     }
+    if (msg.type === 'chat') return input.chat.receive(msg);
+    if (msg.type === 'error' && msg.code === 'CHAT_REJECTED') {
+      notice(msg.message);
+      return true;
+    }
     if (msg.type === 'error') return handleInfectionNotice(msg, shop, notice);
     if (msg.type === 'purchase') {
       shop.result(msg);
@@ -652,6 +666,8 @@ export function createInfectionRound({
       lastEvent = 0;
       observation.reset();
       models.reset();
+      if (input.chat.opened) input.chat.close();
+      input.chat.reset();
       sound.reset();
       display.reset();
     }
@@ -842,6 +858,16 @@ export function createInfectionRound({
   }
   return {
     prepare,
+    suspendGraphics() {
+      shop.cancel();
+      predictedBody = null;
+      input.suspend();
+    },
+    restoreGraphics(reduce) {
+      if (reduce) pixelBudget = 691200;
+      resize();
+      world.traverse(o => { if (o.shadow) o.shadow.needsUpdate = true; });
+    },
     message,
     disconnected,
     updateView,

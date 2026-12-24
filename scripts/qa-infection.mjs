@@ -197,6 +197,12 @@ try {
   );
   await pc.bringToFront();
   if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#mouse-recovery');
+  await pc.keyboard.press('KeyU');
+  await pc.waitForSelector('#game-chat.open');
+  await pc.keyboard.press('Digit1');
+  await mb.waitForFunction(() => document.querySelector('#game-chat .chat-log').textContent.includes('集合守高点'));
+  await pc.waitForFunction(() => JSON.parse(localStorage.getItem('cs.recent.players.v1') || '{}').players?.some(p => p.mode === 'infection' && p.name === '#2'));
+  console.log('team radio and recent players OK');
   await pc.keyboard.down('Tab');
   await pc.waitForSelector('#scoreboard:not([hidden]) #score-body tr.own');
   assert.equal(await pc.locator('#score-body tr:not(.board-team)').count(), 16);

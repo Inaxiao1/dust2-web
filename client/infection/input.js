@@ -1,3 +1,5 @@
+import { GameChat } from '../chat.js';
+import { infectionRadio } from '../../shared/infection.js';
 import { mountPauseTabs, mountPauseDevices, showMatchEntry } from '../pause-tabs.js';
 import { infectionTouchActions } from './presentation.js';
 import {
@@ -15,11 +17,9 @@ import { PointerLockLookFilter } from '../../shared/pointer-lock-filter.js';
 import { shouldTryUnadjustedPointerLock, shouldTryPointerRawUpdate } from '../../shared/touch-input.js';
 import { getWeapon } from '../../shared/weapons.js';
 import { GameControls, movementInput, formatBinding } from '../controls.js';
-import { TouchControls, mountTouchSettings } from '../touch-controls.js';
-import { MobileAim, mountMobileAimSettings } from '../mobile-aim.js';
-import { mountMusicSettings } from '../match-audio.js';
-import { mountFrameSettings } from '../frame-settings.js';
-import { mountSettings } from '../settings-ui.js';
+import { TouchControls } from '../touch-controls.js';
+import { MobileAim } from '../mobile-aim.js';
+import { mountSettings, mountMatchSettings } from '../settings-ui.js';
 import {
   normalizeAimSettings,
   normalizeMousePrefs,
@@ -44,6 +44,7 @@ export function controls({
   leave,
   onMode,
   toast,
+  sendPacket,
   raycast,
 }) {
   const saved = preferences.readJSON(settingsKey);
@@ -66,7 +67,7 @@ export function controls({
     hasKit = false;
   let touch, ui;
   const live = () =>
-    active && !paused && !resetting && ui?.element.hidden && $('buy-menu')?.hidden !== false && $('touch-layout-editor')?.hidden !== false;
+    active && !paused && !chat.opened && !resetting && ui?.element.hidden && $('buy-menu')?.hidden !== false && $('touch-layout-editor')?.hidden !== false;
   let gun,
     scope = 0,
     raw = false,
@@ -94,10 +95,25 @@ export function controls({
   }
   const motion = new MobileAim({ storage: preferences, raycast });
   const bind = (a) => formatBinding(keys.bindings[a]?.[0]);
+  const chat = new GameChat({
+    commands: infectionRadio,
+    send: sendPacket,
+    onOpen() {
+      reset();
+      touch.setActive(false);
+      send();
+      if (locked()) exitDocumentPointerLock();
+    },
+    onClose() {
+      if (!live()) return;
+      touch.setActive(true);
+      lock();
+    },
+  });
   const keys = new GameControls({
     storage: preferences,
     enabled: (action, event) => {
-      if (!active || resetting || !ui?.element.hidden || $('touch-layout-editor')?.hidden === false)
+      if (!active || chat.opened || resetting || !ui?.element.hidden || $('touch-layout-editor')?.hidden === false)
         return false;
       if (
         !$('scoreboard').hidden &&
@@ -113,6 +129,10 @@ export function controls({
     },
     onAction(action, { pressed, source }) {
       if (resetting) return;
+      if (action === 'chatTeam' || action === 'chatAll') {
+        if (pressed && live()) chat.open(action === 'chatTeam' ? 'team' : 'all');
+        return;
+      }
       if (action === 'buy' && pressed) {
         buy();
         return;
@@ -218,9 +238,6 @@ export function controls({
       preferences.setItem(settingsKey, JSON.stringify({ ...preferences.readJSON(settingsKey), ...patch }));
     },
   });
-  mountFrameSettings(ui);
-  mountTouchSettings(ui, touch);
-  mountMobileAimSettings(ui, motion);
   const setup = () => {
     ui.open(touch.enabled ? 'touch' : 'mouse');
     $('settings-context-badge').textContent = '与大厅共用操作设置';
@@ -237,7 +254,7 @@ export function controls({
     volumeLabel();
     unlock();
   };
-  mountMusicSettings(ui, music, audio, {
+  mountMatchSettings(ui, touch, motion, music, audio, {
     getVolume: () => Number($('volume').value),
     setVolume(value) {
       $('volume').value = String(value);
@@ -297,6 +314,7 @@ export function controls({
   }
   function pause(value) {
     if (!active) return;
+    chat.close(false);
     paused = value;
     $('pause-menu').dataset.entry = 'paused';
     $('pause-title').textContent = '对局菜单';
@@ -522,7 +540,12 @@ export function controls({
       });
       Object.assign(angles, d);
     },
+    chat,
+    suspend() {
+      if (active && !paused) pause(true);
+    },
     start(context) {
+      chat.element.hidden = false;
       reset();
       active = true;
       pause(true);
@@ -539,6 +562,7 @@ export function controls({
     },
     stop() {
       active = false;
+      keys.destroy();
       paused = false;
       reset();
       touch.setActive(false);

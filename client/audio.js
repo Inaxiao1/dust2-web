@@ -318,6 +318,20 @@ export class GameAudio {
     this.sampleCount=this.decoded.size;this.decodedBytes=bytes;return true;
   }
   pumpDecoders(){while(this.activeDecoders<2&&this.decodeJobs.length){this.activeDecoders++;this.decodeJobs.shift()().finally(()=>{this.activeDecoders--;this.pumpDecoders();});}}
+  switchWeapon(id, prepared) {
+    this.cancelReload();
+    this.cancelDraw();
+    if (!id) return;
+    if (!prepared?.has(id)) {
+      prepared?.add(id);
+      this.prepareWeapon(id);
+    }
+    this.draw(id);
+  }
+  localShot(weapon, options) {
+    this.cancelDraw();
+    this.shot(weapon, 0, 0, options);
+  }
   prepareWeapon(id){
     const prefix=this.weaponId(id),extra=new Set(Object.values(UTILITY_AUDIO[id]||{}));
     // Animation events use anim_weapon_* names, which do not share the gun's prefix.

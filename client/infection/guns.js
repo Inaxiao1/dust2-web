@@ -2,7 +2,7 @@ import { getStaticRuntime } from '../../shared/static-runtime.js';
 import * as T from 'three';
 import { gameGLTFLoader } from '../gltf-loader.js';
 import { readRoomModel } from '../role-models.js';
-import { ViewWeapon } from '../viewmodel.js';
+import { ViewWeapon, loadWeaponAnimations } from '../viewmodel.js';
 import { loadSkin, loadedSkin, retainSkin, releaseSkin } from '../skin-assets.js';
 import { loadGlove, applyGloveToArms } from '../glove-assets.js';
 import { loadAgentArms, loadedAgentArms, retainAgentArms, releaseAgentArms } from '../agent-arms.js';
@@ -83,8 +83,7 @@ export class InfectionWeapons extends ViewWeapon {
     let animations = source.animations;
     if (dual || (!skin.animation && family === gun)) {
       if (getStaticRuntime()) {
-        this.commonMotion ??= readRoomModel('assets/viewmodel/animations.glb', signal)
-          .then(bytes => this.loader.parseAsync(bytes, ''))
+        this.commonMotion ??= loadWeaponAnimations(signal)
           .then(clip => clip.animations)
           .catch(error => { this.commonMotion = null; throw error; });
         this.motion.set(id, await this.commonMotion);

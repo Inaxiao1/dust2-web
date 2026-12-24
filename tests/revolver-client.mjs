@@ -1,3 +1,4 @@
+import { GameAudio } from '../client/audio.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +21,7 @@ function fixture(){
     pendingFirePress:false,pendingAltFirePress:false,pendingBurstMode:null,lastGlockTrigger:null,myId:'p1',
     hud:{toast:()=>{}},
     viewWeapon:{prepareRevolver:(value)=>poses.push({at:now,prepare:value}),shoot:options=>poses.push({at:now,shot:options.fireMode})},
-    audio:{cancelChannel:()=>{},cancelDraw:()=>{},prepareRevolver:()=>sounds.push('prepare'),shot:()=>sounds.push('shot')},
+    audio:{localShot:GameAudio.prototype.localShot,cancelChannel:()=>{},cancelDraw:()=>{},prepareRevolver:()=>sounds.push('prepare'),shot:()=>sounds.push('shot')},
     sendInput:input=>{if(input.seq<=lastSent)return false;lastSent=input.seq;packets.push({...input});return true;},
   };
   env.cancelRevolverPrepare=()=>{env.revolverTrigger.reset();env.viewWeapon.prepareRevolver(false);};

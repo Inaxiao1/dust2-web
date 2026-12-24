@@ -23,3 +23,12 @@ export function tokensMatch(expected, actual) {
     b = Buffer.from(actual);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+// Both room types bind a password bypass to the authenticated resume seat.
+export function roomPasswordError(room, { resumeToken, playerUid, password }) {
+  if (!room?.password || room.hasValidResumeToken(resumeToken, playerUid)) return null;
+  if (!password) return { type: 'error', code: 'PASSWORD_REQUIRED', message: '该房间已设置密码，请输入房间密码后加入。' };
+  if (!tokensMatch(room.password, password))
+    return { type: 'error', code: 'WRONG_PASSWORD', message: '房间密码错误，请核对后重试。' };
+  return null;
+}

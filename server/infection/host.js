@@ -1,7 +1,7 @@
 import { workerTelemetry } from '../worker-telemetry.js';
 import { leftMatch, retireVacantRoom } from '../room-lifecycle.js';
 import { createRoomLoop } from '../room-loop.js';
-import { newRoomCode, roomPassword, tokensMatch } from '../room-access.js';
+import { newRoomCode, roomPassword, roomPasswordError } from '../room-access.js';
 import { weaponMotion } from './motion.js';
 import { assetSender } from './assets.js';
 import { clusterIpHash, formatBanRemaining } from '../ban-store.js';
@@ -112,7 +112,7 @@ async function createHost({
     }
   }
   const mapId = map.key.startsWith('de_') ? map.key : 'de_' + map.key;
-  const { telemetry, antiCheat, hashIp, syncBans, closeTelemetry } = workerTelemetry(mapId);
+  const { telemetry, antiCheat, hashIp, emitTelemetryEvent, syncBans, closeTelemetry } = workerTelemetry(mapId);
   const sendAsset = assetSender();
   const http = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
@@ -340,16 +340,8 @@ async function createHost({
                 })
               );
             }
-            if (room.password && !room.hasValidResumeToken(join.resumeToken, join.playerUid) && !tokensMatch(room.password, password)) {
-              socket.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: password ? 'WRONG_PASSWORD' : 'PASSWORD_REQUIRED',
-                  message: password ? '房间密码错误，请核对后重试。' : '请输入房间密码。',
-                })
-              );
-              return;
-            }
+            const passwordError = roomPasswordError(room, { ...join, password });
+            if (passwordError) return socket.send(JSON.stringify(passwordError));
           } else {
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
             room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password, antiCheat, telemetry });
@@ -368,6 +360,11 @@ async function createHost({
             banIpHash,
             transport: gateway && request?.headers?.['x-cs2-transport'] === 'udp' ? 'udp' : 'ws',
           });
+          emitTelemetryEvent({
+            t: Math.floor(Date.now() / 1000), k: 'enc', r: room.key, pid: peer.reportId,
+            uid: peer.playerUid || 'anon', auth: verifiedUid ? 'toy_jwt' : 'none',
+            iph: clientIpHash, biph: banIpHash, nm: '#' + peer.id, m: mapId, md: 'infection',
+          });
           rooms.set(room.key, room);
           clearTimeout(timeout);
         } else {
@@ -385,6 +382,10 @@ async function createHost({
             // belong to the infection rules layer.
           }
           else if (msg?.type === 'input') room.input(peer, msg);
+          else if (msg?.type === 'chat') {
+            const result = room.chat(peer, msg);
+            if (!result.ok) socket.send(JSON.stringify({ type: 'error', code: 'CHAT_REJECTED', message: result.message }));
+          }
           else if (msg?.type === 'buy') {
             if (typeof msg.weapon !== 'string') throw Error('无效的购买物品。');
             const result = room.buy(peer, msg.weapon);

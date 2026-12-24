@@ -17,16 +17,20 @@ let animationSource;
 const weaponSources = {};
 const weaponKeys = { ak47:'rifle', m4a1:'m4a1', awp:'sniper', pistol:'pistol', usp:'usp', knife:'knife' };
 
+export async function loadWeaponAnimations(signal) {
+  const url = new URL('assets/viewmodel/animations.glb', document.baseURI);
+  const response = await fetchCachedAsset(url.href, { signal });
+  if (!response.ok) throw new Error('视图动作加载失败 (' + response.status + ')');
+  const bytes = await response.arrayBuffer();
+  signal?.throwIfAborted?.();
+  const { animations } = await loader.parseAsync(bytes, new URL('.', url).href);
+  signal?.throwIfAborted?.();
+  return { animations };
+}
+
 export async function loadViewModels(library) {
   Object.assign(weaponSources, library);
-  const animUrl = new URL('assets/viewmodel/animations.glb', document.baseURI).href;
-  const loadAnim = async () => {
-    const resp = await fetchCachedAsset(animUrl);
-    if (!resp.ok) throw new Error(`视图动作加载失败 (${resp.status})`);
-    const {animations} = await loader.parseAsync(await resp.arrayBuffer(), new URL('.', animUrl).href);
-    return {animations};
-  };
-  const results=await Promise.all([loadAnim(),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
+  const results=await Promise.all([loadWeaponAnimations(),loadAgentArms('ct-sas'),loadAgentArms('t-phoenix')]);
   animationSource=results[0];
 }
 

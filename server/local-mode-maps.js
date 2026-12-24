@@ -1,14 +1,11 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { matchModes } from '../shared/match-modes.js';
+import { matchModes, infectionMaps } from '../shared/match-modes.js';
 import { arsenals } from '../shared/infection.js';
 
 // Only trusted server code can register a process. Never serialize paths or worker env to the lobby.
 export const pyramidMap = {
-  id: 'de_pyramid',
-  name: 'Pyramid',
-  nameZh: '日轮石室',
-  preview: 'de_pyramid-thumb.jpg',
+  ...infectionMaps.de_pyramid,
   primaryWeapons: Object.keys(arsenals).filter((id) => id !== 'deagle'),
 };
 const bindings = [

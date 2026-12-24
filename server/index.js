@@ -1,6 +1,6 @@
 import { workerTelemetry } from './worker-telemetry.js';
 import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from './afk.js';
-import { newRoomCode, roomPassword, tokensMatch } from './room-access.js';
+import { newRoomCode, roomPassword, roomPasswordError, tokensMatch } from './room-access.js';
 import { isMusicKit, roomMusicKits } from '../shared/music-kits.js';
 import {snapshotForSide,snapshotForPlayer} from './snapshot-view.js';
 import { createServer } from 'node:http';
@@ -571,15 +571,10 @@ export async function startGameServer({
         if (room && effectiveMsg.existing === true && !room.joinable) {
           error(socket,'ROOM_UNAVAILABLE','房间已满或对局已结束，请在大厅重新选择。'); return;
         }
-        if (room && room.locked && !room.hasValidResumeToken(settings.resumeToken, settings.playerUid)) {
-          if (!settings.password) {
-            error(socket, 'PASSWORD_REQUIRED', '该房间已设置密码，请输入房间密码后加入。');
-            return;
-          }
-          if (!tokensMatch(room.password, settings.password)) {
-            error(socket, 'WRONG_PASSWORD', '房间密码错误，请核对后重试。');
-            return;
-          }
+        const passwordError = roomPasswordError(room, settings);
+        if (passwordError) {
+          error(socket, passwordError.code, passwordError.message);
+          return;
         }
         const skipLegacyUdpCosmeticsBounce = socket.transport === 'udp' && effectiveMsg.rtcAsyncClose !== 1;
         if(room && effectiveMsg.existing===true && typeof effectiveMsg.appearanceRevision==='string' && !skipLegacyUdpCosmeticsBounce){

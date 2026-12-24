@@ -328,12 +328,17 @@ class MapCollision {
   }
 }
 
+export function disposePhysics(){
+  for(const old of new Set([world?.geometry,bulletWorld?.geometry,grenadeWorld?.geometry]))old?.dispose();
+  world=bulletWorld=grenadeWorld=null;
+}
+
 export function initPhysics(positions, surfaceMaterials = null, {mapPatches=true,bulletPositions=null,grenadePositions=null,sharedChannelMask=null,copyPositions=true,airMovement='legacy',triangleEnabled=null,map=null,collisionKey=null,customLadders=null}={}) {
   ladders=customLadders??(map?laddersForMap(map):[]);ladderIO.landings.clear();
   ladderIO.collisionKey=collisionKey;
   sourceAirMovement=airMovement==='source';
   if(mapPatches){const patched=patchMapCollision(positions,surfaceMaterials);positions=patched.positions;surfaceMaterials=patched.materials;}
-  for(const old of new Set([world?.geometry,bulletWorld?.geometry,grenadeWorld?.geometry]))old?.dispose();
+  disposePhysics();
   const attribute=source=>!copyPositions&&source instanceof Float32Array?new BufferAttribute(source,3):new Float32BufferAttribute(source,3);
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', attribute(positions));

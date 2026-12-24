@@ -1,3 +1,4 @@
+import { infectionMaps } from '../shared/match-modes.js';
 import '../shared/compat-polyfill.js';
 import {replaceRoomUrl} from './room-history.js';
 import './style.css';
@@ -42,8 +43,8 @@ if(!directoryRoute && getStaticRuntime()){
 
 async function configureMatch(){
  const rt=getStaticRuntime();
- if(parsedMatchRoute?.mapId==='de_pyramid'){
-  if(isOfflineMode || initialParams.get('matchMode')!=='infection')throw Error('金字塔仅支持生化联机');
+ if(Object.hasOwn(infectionMaps,parsedMatchRoute?.mapId)){
+  if(isOfflineMode || initialParams.get('matchMode')!=='infection')throw Error('该地图仅支持生化联机');
   document.body.classList.add('infection','portal-room');
   document.getElementById('menu').hidden=true;
   const pulse=document.createElement('div');

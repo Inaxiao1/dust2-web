@@ -239,7 +239,7 @@ export function createReportStore({
       banIpHash: biph || existing?.banIpHash || '',
       name: nm || existing?.name || '',
       mapId: mapId ? cleanMapId(mapId) : (existing?.mapId || 'de_dust2'),
-      mode: mode === 'deathmatch' ? 'deathmatch' : (mode === 'defuse' ? 'defuse' : (existing?.mode || 'defuse')),
+      mode: ['infection', 'deathmatch', 'defuse'].includes(mode) ? mode : (existing?.mode || 'defuse'),
       kills: kills != null && Number.isFinite(Number(kills)) ? Math.max(Number(kills), existing?.kills || 0) : (existing?.kills ?? null),
       deaths: deaths != null && Number.isFinite(Number(deaths)) ? Math.max(Number(deaths), existing?.deaths || 0) : (existing?.deaths ?? null),
       headshots: headshots != null && Number.isFinite(Number(headshots)) ? Math.max(Number(headshots), existing?.headshots || 0) : (existing?.headshots ?? null),
@@ -420,7 +420,7 @@ export function createReportStore({
       node: String(nodeId || 'local').slice(0, 32),
       room: cleanRoom,
       mapId: resolved?.mapId || cleanMapId(mapId),
-      mode: resolved?.mode || (mode === 'deathmatch' ? 'deathmatch' : 'defuse'),
+      mode: resolved?.mode || (['infection', 'deathmatch'].includes(mode) ? mode : 'defuse'),
       reasons: validReasons,
       ...(cleanNote ? { note: cleanNote } : {}),
       target: {

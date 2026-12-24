@@ -1,3 +1,5 @@
+import { say } from '../team-social.js';
+import { infectionRadio } from '../../shared/infection.js';
 import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from '../afk.js';
 import { RoomLifetime } from '../room-lifecycle.js';
 import { SnapshotSender } from '../snapshot-stream.js';
@@ -63,7 +65,7 @@ export class Room {
     return !peer.playerUid || (typeof playerUid === 'string' && peer.playerUid === playerUid.trim());
   }
   securityId(peer) {
-    return this.key + ':' + peer.id;
+    return peer.reportId || this.key + ':' + peer.id;
   }
   securityPlayer(peer) {
     const actor = this.match.actors.get(peer.id);
@@ -95,7 +97,7 @@ export class Room {
       uid: peer.playerUid || null,
       ip: context.ipHash || '',
       banIpHash: context.banIpHash || '',
-      name: 'Player ' + peer.id,
+      name: '#' + peer.id,
       room: this.key,
       mode: 'infection',
       transport: context.transport === 'udp' ? 'udp' : 'ws',
@@ -146,9 +148,13 @@ export class Room {
     // Network recovery can replay up to 128 events. Observers consume each once per round.
     if (events.at(-1).seq <= this.securityCursor) return;
     const players = new Map();
-    const eventId = (id) => this.match.actors.get(id)?.bot ? 'bot:' + id : this.securityId({ id });
+    const identities = new Map();
+    const eventId = (id) => identities.get(id) || 'bot:' + id;
     for (const peer of this.peers.values()) {
-      if (!peer.waiting && peer.socket) players.set(peer.securityId, this.securityPlayer(peer));
+      if (!peer.waiting && peer.socket) {
+        players.set(peer.securityId, this.securityPlayer(peer));
+        identities.set(peer.id, peer.securityId);
+      }
     }
     const mapped = [];
     for (const event of events) {
@@ -186,6 +192,29 @@ export class Room {
     if (!mapped.length) return;
     this.telemetry?.observeRoomEvents({ players }, mapped);
     this.antiCheat?.observeRoomEvents({ players }, mapped, Date.now());
+  }
+  chat(peer, { channel, text }) {
+    const actor = this.match.actors.get(peer.id);
+    if (!actor || peer.waiting || !infectionRadio.includes(text))
+      return { ok: false, message: '请在入场后使用快捷指令' };
+    const team = actor.spec.claw ? 'T' : 'CT';
+    const speaker = { id: peer.id, name: '#' + peer.id, team, alive: actor.state.status === 'alive', chatRate: peer.chatRate };
+    // Resolve recipients at send time. Never put team radio in the public snapshot.
+    const result = say({
+      players: new Map([[peer.id, speaker]]),
+      clock: Date.now,
+      emit: (type, event) => {
+        const packet = JSON.stringify({ type, ...event });
+        for (const recipient of this.peers.values()) {
+          if (recipient.waiting || recipient.socket?.readyState !== 1) continue;
+          const other = this.match.actors.get(recipient.id);
+          if (!other || (event.audienceTeam && !!other.spec.claw !== !!actor.spec.claw)) continue;
+          recipient.socket.send(packet);
+        }
+      },
+    }, peer.id, text, channel);
+    peer.chatRate = speaker.chatRate;
+    return result;
   }
   directoryEntry() {
     const capacity = this.match.actors.size;
@@ -237,6 +266,7 @@ export class Room {
         : null;
       peer = {
         id,
+        reportId: randomUUID(),
         secret: randomUUID(),
         weapon,
         playerUid,
@@ -389,6 +419,12 @@ export class Room {
   publish(now = Date.now()) {
     this.published++;
     const current = { ...this.match.snapshot(), type: 'snapshot', room: this.key, tick: this.match.frames };
+    for (const peer of this.peers.values()) {
+      if (!peer.waiting && peer.socket) {
+        const player = current.players.find(p => p.id === peer.id);
+        if (player && !player.bot) player.reportId = peer.reportId;
+      }
+    }
     const time = this.match.recordPoses();
     const events = current.events;
     this.securityEvents(events);

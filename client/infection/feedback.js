@@ -48,12 +48,7 @@ export function feedback(primary, audio, music) {
     }
     const next = listener.status === 'alive' ? listener.weapon || 'knife' : '';
     if (current !== next) {
-      audio.cancelReload();
-      audio.cancelDraw();
-      if (next) {
-        audio.prepareWeapon(next);
-        audio.draw(next);
-      }
+      audio.switchWeapon(next);
       current = next;
     }
     for (const p of state.players) {

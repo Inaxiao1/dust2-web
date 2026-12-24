@@ -88,7 +88,7 @@ export function normalizeEncounter(raw, now = Date.now()) {
   const headshots = Math.max(0, Math.min(kills, Math.floor(Number(raw.headshots) || 0)));
   const team = raw.team === 'CT' || raw.team === 'T' ? raw.team : '';
   const myTeam = raw.myTeam === 'CT' || raw.myTeam === 'T' ? raw.myTeam : '';
-  const mode = raw.mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+  const mode = ['infection', 'deathmatch'].includes(raw.mode) ? raw.mode : 'defuse';
   return {
     key,
     playerId,
@@ -161,7 +161,7 @@ export function recordRecentMatchPlayers({
   if (!cleanRoom || !Array.isArray(players) || players.length === 0) return [];
   const cleanOrigin = cleanHttpOrigin(nodeOrigin);
   const cleanMap = cleanMapId(mapId);
-  const cleanMode = mode === 'deathmatch' ? 'deathmatch' : 'defuse';
+  const cleanMode = ['infection', 'deathmatch'].includes(mode) ? mode : 'defuse';
 
   const me = players.find((p) => p && p.id === selfId);
   const myTeam = me && (me.team === 'CT' || me.team === 'T') ? me.team : '';

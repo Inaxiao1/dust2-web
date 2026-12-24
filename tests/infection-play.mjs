@@ -902,3 +902,27 @@ test('private movement acknowledgments replay delayed role inputs without changi
     assert.ok(!m.snapshot().players.some(p => p.move));
   }
 });
+
+test('team radio follows conversion, enforces presets and rate limits, and hides seat credentials', async () => {
+  const room = new Room('RAD123', { map: await loadMap('depot', root) });
+  const connect = () => room.connect({
+    readyState: 1, bufferedAmount: 0, messages: [],
+    send(packet) { this.messages.push(JSON.parse(packet)); },
+  }, { version: protocol });
+  const a = connect(), b = connect();
+  const request = { channel: 'team', text: '集合守高点' };
+  const count = () => b.socket.messages.filter(m => m.type === 'chat').length;
+  assert.equal(room.chat(a, { ...request, text: 'custom' }).ok, false);
+  assert.ok(room.chat(a, request).ok);
+  assert.equal(count(), 1);
+  room.match.actors.get(b.id).spec = room.match.catalog.carrier;
+  assert.ok(room.chat(a, request).ok);
+  assert.equal(count(), 1);
+  assert.ok(room.chat(a, { ...request, channel: 'all' }).ok);
+  assert.equal(count(), 2);
+  assert.equal(room.chat(a, request).ok, false);
+  room.publish();
+  const frame = JSON.stringify(b.socket.messages.at(-1));
+  assert.ok(frame.includes(a.reportId));
+  assert.ok(!frame.includes(a.secret));
+});

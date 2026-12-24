@@ -1,3 +1,4 @@
+import { infectionMaps, matchModes } from '../shared/match-modes.js';
 import {PERFORMANCE_MAPS} from '../shared/performance-map-pool.js';
 import {ToyIdentity} from '../scripts/maps/mode-ui/toy-identity.js';
 import {upgradeSelect} from './tactical-select.js';
@@ -11,18 +12,19 @@ export function mountPortalRoom(id, graphicsMode) {
   const staticBase = rel => rt ? new URL('./' + rel.replace(/^\/+/, ''), document.baseURI).href : ('/perf/' + rel.replace(/^\/+/, ''));
   const library = lobbyHref();
   // Set the first visible loading frame before importing the match and role assets.
-  if (id === 'de_pyramid') {
+  if (Object.hasOwn(infectionMaps, id)) {
+    const arena = infectionMaps[id];
     const loading = document.getElementById('loading-screen');
     loading.querySelector('.wordmark').href = library;
     loading.querySelector('.loading-tactical img')?.remove();
-    loading.querySelector('h1').textContent = 'PYRAMID';
-    loading.querySelector('.loading-location').textContent = '日轮石室';
+    loading.querySelector('h1').textContent = arena.name.toUpperCase();
+    loading.querySelector('.loading-location').textContent = arena.nameZh;
     loading.querySelector('.loading-map-title p').textContent = '占领高台，守住通道。最后三名队员可变身守卫。';
-    loading.querySelector('#loading-mode').textContent = '生化对抗 · 16 人';
+    loading.querySelector('#loading-mode').textContent = matchModes.labels.infection + ' · 16 人';
     loading.querySelector('#loading-team').textContent = '随机感染';
     loading.querySelector('#loading-weapon').textContent = '准备装备';
     loading.querySelector('#loading-tip').textContent = '枪击可以暂时击倒感染者，近战可永久淘汰。';
-    const cover = staticBase('mode-previews/de_pyramid-thumb.jpg');
+    const cover = staticBase('mode-previews/' + arena.preview);
     loading.style.setProperty('--loading-map-cover', 'url("' + cover + '")');
     return;
   }

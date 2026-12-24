@@ -14,7 +14,7 @@ const QUICK_COMMS = [
  * instead of arbitrary free-text input.
  */
 export class GameChat {
-  constructor({ send, onOpen, onClose }) {
+  constructor({ send, onOpen, onClose, commands = QUICK_COMMS }) {
     Object.assign(this, { send, onOpen, onClose });
     this.opened = false;
     this.channel = 'team';
@@ -31,7 +31,7 @@ export class GameChat {
           <button type="button" class="chat-close" aria-label="关闭指令">×</button>
         </div>
         <div class="chat-quick-grid">
-          ${QUICK_COMMS.map((text, idx) => `<button type="button" class="chat-quick-btn" data-quick-idx="${idx}"><kbd>${idx + 1}</kbd><span>${text}</span></button>`).join('')}
+          ${commands.map((text, idx) => `<button type="button" class="chat-quick-btn" data-quick-idx="${idx}"><kbd>${idx + 1}</kbd><span>${text}</span></button>`).join('')}
         </div>
       </div>
       <span class="chat-status" role="status"></span>`;
@@ -48,7 +48,7 @@ export class GameChat {
       if (digit) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        const text = QUICK_COMMS[Number(digit[1]) - 1];
+        const text = commands[Number(digit[1]) - 1];
         if (text) { this.send({ type: 'chat', channel: this.channel, text }); this.close(); }
       }
     };
@@ -57,7 +57,7 @@ export class GameChat {
     this.form.querySelector('.chat-close').onclick = () => this.close();
     this.form.querySelectorAll('[data-quick-idx]').forEach(btn => {
       btn.onclick = () => {
-        const text = QUICK_COMMS[Number(btn.dataset.quickIdx)];
+        const text = commands[Number(btn.dataset.quickIdx)];
         if (text) this.send({ type: 'chat', channel: this.channel, text });
         this.close();
       };
@@ -112,6 +112,14 @@ export class GameChat {
   error(message) {
     this.element.querySelector('.chat-status').textContent = message;
     setTimeout(() => { this.element.querySelector('.chat-status').textContent = ''; }, 4000);
+  }
+  dispose() {
+    this.reset();
+    clearInterval(this.timer);
+    window.removeEventListener('keydown', this.keyHandler, true);
+    window.visualViewport?.removeEventListener('resize', this.viewportChanged);
+    window.visualViewport?.removeEventListener('scroll', this.viewportChanged);
+    this.element.remove();
   }
   reset() {
     this.close(false);

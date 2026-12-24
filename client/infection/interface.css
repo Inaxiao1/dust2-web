@@ -33,7 +33,6 @@ body.infection {
 #settings-menu [data-video-group='texture'],
 #settings-menu #cs-display-row,
 #settings-menu #cs-aspect-row,
-#touch-controls [data-action='chatTeam'],
 #touch-controls [data-action='bomb'],
 #touch-controls [data-action='drop'],
 #touch-controls [data-touch-command='room'] {
