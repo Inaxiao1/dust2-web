@@ -2,16 +2,19 @@
 // +X runs along the grip towards the little finger, +Y projects past the knuckles.
 import * as T from 'three';
 
-const obsidian = 0x101927,
-  lapis = 0x153552,
-  dark = 0x08131d,
-  bronze = 0x975027,
-  gold = 0xf4ad4e,
-  light = 0xffdf92,
-  ivory = 0xfff7d3,
-  jade = 0x04b6ad,
-  energy = 0x59fff5,
-  core = 0xdffffc;
+const obsidian = 0x22272b,
+  lapis = 0x38424a,
+  dark = 0x14191d,
+  bronze = 0x916037,
+  gold = 0xc89554,
+  light = 0xf6d18c,
+  steel = 0xa6b3bd,
+  polish = 0xe8eef1,
+  satin = 0x738593,
+  energy = 0x39ada9;
+
+const bladeTip = 0.515;
+const guardY = 0.111;
 
 function forge(close) {
   const segments = close ? 12 : 6;
@@ -22,7 +25,7 @@ function forge(close) {
   const ab = new T.Vector3(),
     ad = new T.Vector3();
   function tri(col, a, b, d) {
-    // A sweep narrows to one vertex at the tip and at the centre of the gem.
+    // A sweep narrows to one vertex at the tip and at the centre of the medallion.
     // Emit the remaining triangle only; a collapsed one has no normal.
     ab.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     ad.set(d[0] - a[0], d[1] - a[1], d[2] - a[2]);
@@ -31,7 +34,7 @@ function forge(close) {
     c.setHex(col);
     for (let n = 0; n < 3; n++) {
       rgb.push(c.r, c.g, c.b);
-      glow.push(col === core ? 1 : col === energy ? 0.85 : col === jade ? 0.37 : 0);
+      glow.push(col === energy ? 0.65 : 0);
     }
   }
   function quad(col, a, b, c, d) {
@@ -60,8 +63,8 @@ function forge(close) {
   for (const s of [-1, 1]) {
     band(s * 0.054, s * 0.062, 0.017, 0.019, bronze);
     band(s * 0.062, s * 0.067, 0.019, 0.019, gold);
-    band(s * 0.067, s * 0.073, 0.019, 0.012, obsidian);
-    band(s * 0.073, s * 0.074, 0.012, 0, energy);
+    band(s * 0.067, s * 0.073, 0.019, 0.012, lapis);
+    band(s * 0.073, s * 0.074, 0.012, 0, bronze);
   }
   // A section specifies centre, distance from grip, half-width, and ridge height.
   // Close both faces; the blade is visible from behind during the return slash.
@@ -98,77 +101,75 @@ function forge(close) {
       trim,
       [bronze, obsidian, lapis, gold],
     );
-    // Overlapping falcon feathers on the knuckle guard.
-    for (let i = 0; i < 3; i++) {
-      const y = 0.08 + i * 0.018;
-      sweep(
-        [
-          [s * 0.015, y - 0.013, 0, 0],
-          [s * 0.03, y, 0.021, 0.023],
-          [s * 0.066, y + 0.018, 0.017, 0.02],
-          [s * (0.091 - 0.008 * i), y + 0.055 + i * 0.003, 0, 0],
-        ],
-        trim,
-        i === 1 ? [gold, lapis, jade, light] : [bronze, gold, light, gold],
-      );
-    }
   }
-  const spine = [
-    [0, 0.095, 0.024, 0.017],
-    [0, 0.143, 0.041, 0.019],
-    [0.018, 0.197, 0.034, 0.016],
-    [0.074, 0.269, 0.038, 0.014],
-    [0.117, 0.321, 0.048, 0.013],
-    [0.141, 0.378, 0.044, 0.011],
-    [0.15, 0.445, 0.025, 0.007],
-    [0.132, 0.545, 0, 0],
-  ];
-  const curve = new T.CatmullRomCurve3(spine.map(([x, y]) => new T.Vector3(x, y, 0)));
-  const sweepRows = [];
-  for (let i = 0; i < spine.length - 1; i++) {
-    const [, , w, h] = spine[i],
-      [, , w2, h2] = spine[i + 1];
-    for (const u of close ? [0, 0.5] : [0]) {
-      const { x, y } = curve.getPoint((i + u) / (spine.length - 1));
-      sweepRows.push([x, y, T.MathUtils.lerp(w, w2, u), T.MathUtils.lerp(h, h2, u)]);
-    }
-  }
-  sweepRows.push(spine[spine.length - 1]);
+  // Low swept brass shoulders, a steel collar and a symmetrical spear point.
+  // Keep the centreline on the grip axis, including the end of the fuller.
   sweep(
-    sweepRows,
+    [
+      [0, 0.074, 0.054, 0.007],
+      [0, 0.088, 0.074, 0.014],
+      [0, 0.102, 0.081, 0.016],
+      [0, 0.112, 0.077, 0.015],
+      [0, 0.128, 0.041, 0.014],
+      [0, 0.138, 0.034, 0.012],
+    ],
     [
       [-1, 0],
-      [-0.91, 0.22],
-      [-0.78, 0.55],
-      [-0.68, 0.64],
-      [-0.34, 0.89],
-      [-0.24, 0.94],
-      [-0.07, 1],
-      [0.055, 1],
-      [0.2, 0.93],
-      [0.43, 0.82],
-      [0.63, 0.73],
-      [0.84, 0.43],
-      [0.92, 0.28],
+      [-0.95, 0.62],
+      [-0.86, 0.9],
+      [0.86, 0.9],
+      [0.95, 0.62],
       [1, 0],
     ],
-    [ivory, gold, bronze, obsidian, lapis, jade, core, energy, lapis, obsidian, gold, light, bronze],
+    [bronze, gold, obsidian, gold, bronze],
   );
-  // The inner spur forms a cutout against the swept edge.
   sweep(
     [
-      [0.01, 0.135, 0, 0],
-      [0.007, 0.174, 0.022, 0.014],
-      [-0.015, 0.215, 0.016, 0.01],
-      [-0.019, 0.248, 0.009, 0.007],
-      [-0.014, 0.284, 0, 0],
+      [0, 0.126, 0.035, 0.013],
+      [0, 0.136, 0.036, 0.014],
+      [0, 0.141, 0.032, 0.012],
     ],
     trim,
-    [light, gold, lapis, energy],
+    [bronze, gold, gold, bronze],
   );
+  const rows = [
+    [0, 0.131, 0.031, 0.009],
+    [0, 0.156, 0.031, 0.009],
+    [0, 0.165, 0.036, 0.008],
+    [0, 0.195, 0.035, 0.008],
+    [0, 0.348, 0.03, 0.007],
+    [0, 0.422, 0.027, 0.006],
+    [0, 0.456, 0.019, 0.004],
+    [0, bladeTip, 0, 0],
+  ];
+  // Machine-ground bevels meet the recessed, darkened central groove.
+  sweep(
+    rows,
+    [
+      [-1, 0],
+      [-0.945, 0.1],
+      [-0.61, 0.86],
+      [-0.56, 0.94],
+      [-0.16, 1],
+      [-0.11, 0.74],
+      [0.11, 0.74],
+      [0.16, 1],
+      [0.56, 0.94],
+      [0.61, 0.86],
+      [0.945, 0.1],
+      [1, 0],
+    ],
+    [polish, satin, steel, steel, lapis, obsidian, satin, steel, polish, steel, polish],
+  );
+  for (const s of [-1, 1]) {
+    // Narrow enamel inlay confined to the ricasso, leaving the cutting edge bare.
+    const z = s * 0.00635;
+    quad(energy, [-0.002, 0.152, z], [0.002, 0.152, z], [0.001, 0.226, z], [-0.001, 0.226, z]);
+    tri(gold, [-0.003, 0.233, z], [0.003, 0.233, z], [0, 0.247, z]);
+  }
   const polar = (r, j, z) => [
-    r * 0.81 * Math.cos((Math.PI * j) / segments),
-    0.119 + r * 0.81 * Math.sin((Math.PI * j) / segments),
+    r * 0.57 * Math.cos((Math.PI * j) / segments),
+    guardY + r * 0.57 * Math.sin((Math.PI * j) / segments),
     z,
   ];
   for (const s of [-1, 1]) {
@@ -181,25 +182,20 @@ function forge(close) {
       [0.026, 0.028],
       [0.024, 0.03],
       [0.019, 0.03],
-      [0, 0.045],
+      [0, 0.032],
     ];
-    const colors = [bronze, gold, light, bronze, dark, energy, obsidian, jade];
+    const colors = [obsidian, bronze, gold, light, dark, bronze, gold, lapis];
     for (let i = 1; i < ring.length; i++)
       for (let j = 0; j < 2 * segments; j++) {
         const at = (k, n) => polar(ring[k][0], n, ring[k][1] * s);
         quad(
-          i === 8 && j % 6 < 3 ? energy : colors[i - 1],
+          i === 8 && j % segments === 0 ? light : colors[i - 1],
           at(i - 1, j),
           at(i - 1, j + 1),
           at(i, j + 1),
           at(i, j),
         );
       }
-    for (const [x, y, w, h] of spine.slice(2, 6)) {
-      const z = s * (h + 0.001);
-      quad(gold, [x - 0.009, y, z], [x, y + 0.014, z], [x + 0.009, y, z], [x, y - 0.014, z]);
-      tri(core, [x - 0.004, y, z + s * 0.001], [x, y + 0.008, z + s * 0.001], [x + 0.004, y, z + s * 0.001]);
-    }
   }
   const geo = new T.BufferGeometry();
   for (const [name, data, n] of [
@@ -220,14 +216,14 @@ const bladeVertex = `
   void main(){
     vec3 n=normalize(normalMatrix*normal);
     vec3 v=normalize(-(modelViewMatrix*vec4(position,1.)).xyz);
-    float shine=abs(dot(n,normalize(vec3(.48,.8,.46))));
-    float sky=reflect(-v,n).y;
     point=position;
-    float beam=pow(max(0.,1.-abs(fract(position.y*1.23-seconds*.65)-.5)*6.),3.);
-    float strip=pow(max(0.,1.-abs(sky-.24)*4.),3.);
-    vec3 metal=color*(.25+.45*shine+.33*sky+.75*strip)+vec3(.35,.47,.56)*strip*.19;
-    float power=charge*(.84+.16*sin(5.*seconds)+.55*strike);
-    tint=mix(metal,color*1.4,charge)+vec3(.29,.81,1.)*power*(beam+strike);
+    vec3 r=reflect(-v,n);
+    float sky=smoothstep(-.5,.6,r.y);
+    float highlight=pow(max(0.,1.-abs(r.y+.12*r.x-.28)*3.),4.);
+    float grazing=pow(1.-clamp(abs(dot(n,v)),0.,1.),3.);
+    vec3 env=mix(vec3(.24,.17,.12),vec3(1.18,1.26,1.34),sky);
+    vec3 metal=color*(env+highlight*1.35+grazing*.24)+.026*highlight;
+    tint=mix(metal,color*(.94+.12*sin(5.*seconds)+.4*strike),charge);
     gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
   }`;
 const bladeFragment = `
@@ -235,22 +231,17 @@ const bladeFragment = `
   uniform float seconds, strike;
   void main(){
     float band=max(0.,1.-abs(fract(point.y*.94-point.x*.36-seconds*.41)-.5)*17.);
-    float rake=.97+.03*sin(970.*point.y-450.*point.x);
-    gl_FragColor=vec4(tint*rake+vec3(.65,.84,1.)*(band*band)*(.21+strike)*smoothstep(.09,.2,point.y),1.);
+    float grain=sin(1183.*point.y+84.*point.x)*sin(1763.*point.y-42.*point.x);
+    float rake=1.+.055*grain;
+    float sheen=sin(point.y*13.+point.x*8.);
+    rake*=mix(1.,.80+.21*sheen,smoothstep(.14,.19,point.y));
+    gl_FragColor=vec4(tint*rake+vec3(.65,.84,1.)*(band*band)*(.018+.21*strike)*smoothstep(.135,.195,point.y),1.);
     #include <colorspace_fragment>
   }`;
 
-// Soft light over the channel and the gem, with a wider wake during the swing.
-// This stays local to the weapon pass; it doesn't need a screen-sized bloom buffer.
+// A small light on the inlay, with an edge glint only during an attack.
 function lightStrip() {
-  const g = new T.PlaneGeometry(0.18, 0.54, 1, 28),
-    p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i) + 0.25;
-    const u = T.MathUtils.clamp((y - 0.142) / 0.345, 0, 1);
-    p.setXYZ(i, p.getX(i) + 0.15 * u * u * (3 - 2 * u), y, 0.023);
-  }
-  return g;
+  return new T.PlaneGeometry(0.088, bladeTip - guardY).translate(0, (bladeTip + guardY) * 0.5, 0.009);
 }
 
 const glowVertex = `
@@ -259,7 +250,7 @@ const glowVertex = `
   void main(){
     tex=uv;
     vec3 p=position;
-    p.x+=(uv.x-.5)*strike*.14*uv.y;
+    p.x+=(uv.x-.5)*strike*.028*uv.y;
     gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
   }`;
 const glowFragment = `
@@ -267,11 +258,10 @@ const glowFragment = `
   uniform float seconds, strike;
   void main(){
     float across=abs(tex.x-.5)*2.;
-    float line=(1.-smoothstep(.0,.85,across))*smoothstep(.19,.32,tex.y)*(1.-smoothstep(.8,1.,tex.y));
-    float gem=1.-smoothstep(.0,.43,length((tex-vec2(.5,.247))*vec2(1.,3.)));
-    float pulse=.5+.5*sin(5.*seconds-tex.y*9.);
-    float intensity=line*(.16+.12*pulse+.50*strike)+gem*(.54+.21*pulse);
-    gl_FragColor=vec4(.1,.93,1.,intensity);
+    float inlay=(1.-smoothstep(.0,.38,across))*smoothstep(.08,.13,tex.y)*(1.-smoothstep(.21,.32,tex.y));
+    float line=(1.-smoothstep(.0,.78,across))*smoothstep(.11,.2,tex.y)*(1.-smoothstep(.69,.97,tex.y));
+    float intensity=inlay*(.16+.05*sin(5.*seconds))+line*.18*strike;
+    gl_FragColor=vec4(.16,.76,.82,intensity);
   }`;
 
 function material(uniforms, halo = false) {
@@ -347,15 +337,30 @@ export function wristPose(blade, side) {
   const rest = new T.Matrix4().makeBasis(palm, normal.clone().cross(palm), normal);
   rest.multiply(new T.Matrix4().makeRotationZ(side === 1 ? -0.35 : -0.41));
   const rotation = new T.Quaternion().setFromRotationMatrix(rest).multiply(blade.quaternion.clone().invert());
+  // The shared knife slash sweeps through the normally empty off hand.
+  // Move the forearm (including its twist bones) away from that path in view space.
+  const elbow = hand.parent?.name === (side === 1 ? 'arm_lower_R' : 'arm_lower_L') ? hand.parent : null;
+  const saved = new T.Quaternion(),
+    parentRotation = new T.Quaternion();
+  const turn = new T.Quaternion(),
+    angles = new T.Euler();
   let applied = false;
   return {
-    apply() {
+    apply(clearance = 0) {
       if (applied) return;
+      if (elbow) {
+        saved.copy(elbow.quaternion);
+        elbow.parent.getWorldQuaternion(parentRotation);
+        angles.set(side === -1 ? -clearance * 0.31 : 0, side === -1 ? 0.255 + clearance * 0.44 : -0.11, 0);
+        turn.setFromEuler(angles).multiply(parentRotation).premultiply(parentRotation.invert());
+        elbow.quaternion.premultiply(turn);
+      }
       original.copy(hand.quaternion);
       hand.quaternion.multiply(rotation);
       applied = true;
     },
     restore() {
+      if (applied && elbow) elbow.quaternion.copy(saved);
       if (applied) hand.quaternion.copy(original);
       applied = false;
     },
@@ -391,7 +396,7 @@ export function edgeWake(root, blade) {
       void main(){
         float tip=smoothstep(.94,.99,trail.y);
         float a=pow(1.-trail.x,2.)*smoothstep(0.,.95,trail.y);
-        gl_FragColor=vec4(mix(vec3(.03,.9,.98),vec3(1.,.86,.42),tip),a*(.46+.4*tip));
+        gl_FragColor=vec4(mix(vec3(.03,.9,.98),vec3(1.,.86,.42),tip),a*(.24+.32*tip));
       }`,
   });
   const mesh = new T.Mesh(geo, mat);
@@ -412,8 +417,8 @@ export function edgeWake(root, blade) {
       blade.updateWorldMatrix(true, false);
       relative.copy(root.matrixWorld).invert().multiply(blade.matrixWorld);
       coords.array.copyWithin(6, 0);
-      point.set(0.016, 0.188, 0).applyMatrix4(relative).toArray(coords.array, 0);
-      point.set(0.132, 0.545, 0).applyMatrix4(relative).toArray(coords.array, 3);
+      point.set(0, 0.165, 0).applyMatrix4(relative).toArray(coords.array, 0);
+      point.set(0, bladeTip, 0).applyMatrix4(relative).toArray(coords.array, 3);
       samples = Math.min(samples + 1, count);
       geo.setDrawRange(0, (samples - 1) * 6);
       coords.needsUpdate = true;

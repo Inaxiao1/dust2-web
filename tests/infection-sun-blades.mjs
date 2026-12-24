@@ -84,6 +84,46 @@ test('third person shares reduced geometry and the local energy clock is isolate
     for (const a of Object.values(m.geometry.attributes)) assert.ok(a.array.every(Number.isFinite));
 });
 
+test('both Sunwing meshes taper to a straight tip on the grip axis', () => {
+  for (const close of [false, true]) {
+    const p = createSunBlade(close).geometry.attributes.position;
+    const sections = new Map();
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i);
+      if (y < 0.15) continue;
+      const [lo, hi] = sections.get(y) ?? [Infinity, -Infinity];
+      sections.set(y, [Math.min(x, lo), Math.max(x, hi)]);
+    }
+    for (const [lo, hi] of sections.values()) {
+      assert.ok(hi <= 0.0361 && Math.abs(hi + lo) < 1e-6);
+    }
+    const tip = Math.max(...sections.keys());
+    assert.ok(Math.abs(tip - 0.515) < 1e-6 && sections.get(tip).every((x) => x === 0));
+  }
+});
+
+test('off-hand clearance varies with the swing and restores the animated arm without drift', () => {
+  const shoulder = new T.Bone(), arm = new T.Bone(), hand = new T.Bone();
+  shoulder.add(arm);
+  arm.add(hand);
+  arm.name = 'arm_lower_L';
+  shoulder.rotation.set(0.4, -0.3, 0.2);
+  arm.rotation.set(-0.2, 0.1, 0.3);
+  hand.rotation.set(0.2, 0.3, 0.1);
+  hand.position.z = -0.28;
+  const pose = wristPose(mountSunBlade(hand, -1, true), -1);
+  const baseArm = arm.quaternion.clone(), baseHand = hand.quaternion.clone();
+  pose.apply(0);
+  const idle = hand.getWorldPosition(new T.Vector3());
+  pose.restore();
+  for (let i = 0; i < 60; i++) {
+    pose.apply(1);
+    assert.ok(hand.getWorldPosition(new T.Vector3()).x < idle.x - 0.05);
+    pose.restore();
+    assert.ok(arm.quaternion.equals(baseArm) && hand.quaternion.equals(baseHand));
+  }
+});
+
 test('blade wake drops old poses on interruption and releases its dynamic buffers', () => {
   const root = new T.Group(),
     hand = new T.Bone();
@@ -96,6 +136,8 @@ test('blade wake drops old poses on interruption and releases its dynamic buffer
     wake.update(true, 1 / 60);
   }
   assert.ok(mesh.visible);
+  const tip = new T.Vector3(0, 0.515, 0).applyMatrix4(blade.matrixWorld);
+  assert.ok(new T.Vector3().fromBufferAttribute(mesh.geometry.attributes.position, 1).distanceTo(tip) < 1e-6);
   assert.equal(mesh.geometry.drawRange.count, 42);
   wake.update(true, 0.2);
   assert.ok(!mesh.visible);

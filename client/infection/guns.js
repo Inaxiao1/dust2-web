@@ -122,6 +122,7 @@ export class InfectionWeapons extends ViewWeapon {
       mountSunBlade(item.arms.getObjectByName(side === 1 ? 'hand_R' : 'hand_L'), side, true),
     );
     item.wrists = item.blades.map((blade, i) => wristPose(blade, i === 0 ? -1 : 1));
+    item.handPosition = item.root.position.clone();
     item.wakes = item.blades.map((blade) => edgeWake(item.root, blade));
     const release = item.release;
     item.release = () => {
@@ -151,7 +152,14 @@ export class InfectionWeapons extends ViewWeapon {
       const swing = actionName === 'heavy' || actionName === 'shoot' || actionName === 'shoot2';
       const pulse =
         swing && current ? Math.max(0, Math.sin((Math.PI * current.time) / current.getClip().duration)) : 0;
-      for (const wrist of wrists) wrist.apply();
+      // A chained slash can replace the clip before the previous swing settles.
+      // Ease the off hand back rather than snapping it through the returning blade.
+      const hand = blades[1].parent.getWorldPosition(this.active.handPosition);
+      const x = this.camera.worldToLocal(hand).x;
+      const crossing = Math.min(1, Math.max(0, (0.055 - x) / 0.21));
+      const clearance = Math.max(crossing, actionName === 'shoot' ? pulse : 0, (this.active.clearance ?? 0) - dt * 5);
+      this.active.clearance = clearance;
+      for (const wrist of wrists) wrist.apply(clearance);
       for (const wake of wakes) wake.update(swing, dt);
       for (const blade of blades) {
         const { seconds, strike } = blade.material.uniforms;
@@ -176,7 +184,10 @@ export class InfectionWeapons extends ViewWeapon {
   }
   reset() {
     this.restoreGrip();
-    if (this.active?.wakes) for (const wake of this.active.wakes) wake.update(false, 0);
+    if (this.active?.wakes) {
+      this.active.clearance = 0;
+      for (const wake of this.active.wakes) wake.update(false, 0);
+    }
     this.group.visible = false;
     this.rig.clear();
     this.active = null;
