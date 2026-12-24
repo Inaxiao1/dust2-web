@@ -42,3 +42,31 @@ test('a directory navigation can prepare match sounds while playback waits for a
  assert.equal(context.calls.length,0);assert.equal(audio.ready,true);assert.equal(loads,1);
  await audio.start();assert.deepEqual(context.calls,[['resume']]);assert.equal(loads,1);
 });
+
+test('spatial filters respect device sample rate, occlusion and distance without filtering local sounds', () => {
+  const node = () => ({ connect() {}, disconnect() {} });
+  function lowpass(sampleRate, options) {
+    const context = {
+      sampleRate,
+      state: 'running',
+      currentTime: 0,
+      createBufferSource: () => ({ ...node(), playbackRate: {}, start() {} }),
+      createStereoPanner: () => ({ ...node(), pan: {} }),
+      createGain: () => ({ ...node(), gain: {} }),
+      createBiquadFilter: () => ({ ...node(), frequency: {}, Q: {} }),
+    };
+    const audio = new GameAudio({ context });
+    audio.ready = true;
+    audio.banks.set('probe', [{}]);
+    const voice = audio.play('probe', options);
+    const cutoff = voice.nodes.find((n) => n.type === 'lowpass')?.frequency.value;
+    voice.source.onended();
+    assert.equal(audio.voices.size, 0);
+    return cutoff;
+  }
+  assert.equal(lowpass(16000, { distance: 10 }), 8000);
+  assert.equal(lowpass(16000, { distance: 10, lowpassHz: 1200 }), 1200);
+  assert.equal(lowpass(16000, { distance: 100 }), 14500 / 3.5);
+  assert.equal(lowpass(16000, { distance: 0 }), undefined);
+  for (const rate of [44100, 48000]) assert.equal(lowpass(rate, { distance: 10 }), 11600);
+});

@@ -362,7 +362,9 @@ export class GameAudio {
     if (distance > 3 || lowpassHz > 0) {
       const filter = c.createBiquadFilter(); filter.type = 'lowpass';
       const distCutoff = Math.max(1100, 14500 / (1 + Math.max(0, distance) * 0.025));
-      filter.frequency.value = lowpassHz > 0 ? Math.min(lowpassHz, distCutoff) : distCutoff;
+      // A low-rate playback context may cap this below the normal distance cutoff.
+      const cutoff = lowpassHz > 0 ? Math.min(lowpassHz, distCutoff) : distCutoff;
+      filter.frequency.value = Math.min(cutoff, c.sampleRate / 2);
       filter.Q.value = 0.5;
       source.connect(filter); filter.connect(gain); nodes.push(filter);
     } else source.connect(gain);
