@@ -32,7 +32,7 @@ function appendWalls(groups, walls) {
   }
 }
 
-export async function arena(scene, renderer, map, touch) {
+export async function arena(scene, renderer, map, touch, signal) {
   scene.background = new T.Color(0x40362b);
   scene.fog = new T.FogExp2(0x726253, 0.009);
   const sun = new T.DirectionalLight(0xffe3bb, 4.5);
@@ -73,7 +73,12 @@ export async function arena(scene, renderer, map, touch) {
     }
     return;
   }
-  const world = (await new GLTFLoader().loadAsync(new URL('arena.glb', location.href).href)).scene;
+  const url = new URL('arena.glb', location.href);
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw Error('HTTP ' + response.status);
+  const world = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), new URL('.', url).href))
+    .scene;
+  if (signal?.aborted) return;
   const ao = map.ao ? atob(map.ao) : '';
   const groups = new Map();
   let offset = 0;
@@ -321,7 +326,7 @@ function soldier(spec) {
   }
   return root;
 }
-export async function prepareAssets(models) {
+export async function prepareAssets(models, signal) {
   const sources = {};
   const squad = squadAssets()
     .then((v) => {
@@ -338,11 +343,11 @@ export async function prepareAssets(models) {
         id,
         (async () => {
           try {
-            const response = await fetch(new URL(url.replace(/^\//, ''), location.href));
+            const response = await fetch(new URL(url.replace(/^\//, ''), location.href), { signal });
             if (!response.ok) throw Error('HTTP ' + response.status);
             sources[id] = await parseInfectionModel(role, view, await response.arrayBuffer());
           } catch (error) {
-            console.warn('角色使用简模', role, view, error.message);
+            if (!signal?.aborted) console.warn('角色使用简模', role, view, error.message);
           }
         })()
       );
@@ -491,7 +496,12 @@ export function actors(scene, camera, catalog, sources) {
   }
   return {
     preload: (id) => guns.preload(id),
-    dispose: () => guns.dispose(),
+    dispose() {
+      this.reset();
+      traces.dispose();
+      lighting?.dispose();
+      guns.dispose();
+    },
     inspect: () => native && guns.inspect(),
     fire(id) {
       if (!native || guns.id !== id) return;

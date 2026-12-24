@@ -1,4 +1,5 @@
-import { readStoredResume, saveStoredResume, replaceRoomUrl } from '../room-history.js';
+import { replaceRoomUrl } from '../room-history.js';
+import { MatchSession, bindMatchPage } from '../match-session.js';
 import { parseMatchRoute, lobbyHref } from '../../shared/static-runtime.js';
 import { isAutoSwitchableJoinError } from '../../shared/quick-join-rank.js';
 import { consumeDirectoryJoin } from '../../scripts/maps/mode-ui/room-directory.js';
@@ -52,7 +53,6 @@ let sight,
   renderer,
   models,
   room,
-  resume,
   id,
   socket,
   state,
@@ -65,8 +65,6 @@ let renderedTick = null,
   lastEvent = 0;
 let seq = 0,
   life = '',
-  timeout,
-  retries = 0,
   lastFrame = 0,
   lastTime = 0,
   connected = false;
@@ -85,35 +83,45 @@ const primary = query.get('primary') || preferences.readJSON('duskrain.map-graph
 const weapon = Object.hasOwn(arsenals, primary) && primary !== 'deagle' ? primary : 'ak47';
 const sound = feedback(weapon);
 const { tone, unlock, audio } = sound;
-const graceMs = infectionRules.grace * 1000;
-resume = readStoredResume(mapId, room);
-function rememberSeat() {
-  if (room && resume) saveStoredResume(mapId, room, resume, graceMs);
-}
-window.addEventListener('pagehide', (event) => {
-  if (!event.persisted) {
-    renderer?.setAnimationLoop(null);
-    models?.dispose();
-  }
-  if (playing) rememberSeat();
-  socket?.close();
-  sound.music.stop();
+const session = new MatchSession({
+  mapId,
+  graceMs: infectionRules.grace * 1000,
+  delays: Array.from({ length: 10 }, (_, i) => Math.min(1800, 250 * (i + 1))),
+});
+const entry = session.begin();
+const unbindPage = bindMatchPage(session, { onDispose: () => release(false) });
+let disposed = false;
+function release(intentional) {
+  if (disposed) return;
+  disposed = true;
+  playing = connected = false;
+  unbindPage();
+  session.end();
+  clearInterval(inputTimer);
+  clearInterval(frameWatchdog);
+  window.removeEventListener('resize', resize);
+  const old = socket;
+  socket = null;
+  if (intentional) old?.close(1000, 'leave');
+  else old?.close();
+  input.stop();
+  renderer?.setAnimationLoop(null);
+  models?.dispose();
+  sound.reset();
   audio.stopAll();
-});
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && playing) rememberSeat();
-});
+  audio.ctx?.close?.()?.catch?.(() => {});
+  snapshots?.reset();
+  state = me = meData = null;
+  renderer?.dispose();
+  if (renderer?.extensions.has('WEBGL_lose_context')) renderer.forceContextLoss();
+}
 let password =
   requested?.quickJoin || (!room && !query.has('locked'))
     ? ''
     : consumeStagedRoomPassword(mapId, room, !!room);
 function leave() {
-  if (resume) saveStoredResume(mapId, room, null, 0);
   clearStagedRoomPassword();
-  playing = false;
-  clearTimeout(timeout);
-  socket?.close(1000, 'leave');
-  renderer?.setAnimationLoop(null);
+  release(true);
   location.replace(lobbyHref());
 }
 $('cancel-load').onclick = $('back-load').onclick = leave;
@@ -249,7 +257,7 @@ const input = controls({
   inspect: () => models?.inspect(),
   leave,
 });
-setInterval(send, 1000 / 30);
+const inputTimer = setInterval(send, 1000 / 30);
 function resize() {
   if (!renderer) return;
   const { brightness, mobileClarity, flatRenderScale } = input.settings;
@@ -555,21 +563,7 @@ function hud(wins) {
   });
 }
 function stop(msg) {
-  playing = false;
-  connected = false;
-  input.stop();
-  clearTimeout(timeout);
-  const old = socket;
-  socket = null;
-  old?.close();
-  models?.reset();
-  sound.reset();
-  state = null;
-  snapshots?.reset();
-  me = null;
-  life = '';
-  resume = null;
-  retries = 0;
+  release(false);
   $('loading-screen').hidden = false;
   $('loading-error').hidden = false;
   $('loading-spinner').hidden = true;
@@ -603,6 +597,8 @@ async function retryQuickJoin(message) {
   connect();
 }
 function connect() {
+  if (!playing || entry.aborted) return;
+  const resume = session.ticket(room);
   const endpoint = new URL('ws', location.href);
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = (socket = new WebSocket(endpoint));
@@ -626,7 +622,9 @@ function connect() {
         password,
       })
     );
-  ws.onopen = join;
+  ws.onopen = () => {
+    if (ws === socket) join();
+  };
   ws.onmessage = (ev) => {
     if (ws !== socket) return;
     const msg = JSON.parse(ev.data);
@@ -650,7 +648,9 @@ function connect() {
         roomCode: room,
         message: msg.message,
         isWrong: msg.code === 'WRONG_PASSWORD',
+        signal: entry,
       }).then((value) => {
+        if (entry.aborted || ws !== socket) return;
         if (!value) return leave();
         password = value;
         if (ws === socket && ws.readyState === 1) join();
@@ -674,15 +674,14 @@ function connect() {
         input.start();
       }
       id = msg.id;
-      resume = msg.resumeToken;
-      rememberSeat();
+      session.welcome(msg);
       return;
     }
     if (msg.type !== 'frame') return;
     const next = snapshots.accept(msg.state);
     if (!next) return;
     connected = true;
-    retries = 0;
+    session.synchronized();
     lastFrame = time();
     const prev = state;
     state = next;
@@ -732,21 +731,20 @@ function connect() {
   ws.onclose = (e) => {
     if (ws !== socket || !playing) return;
     renderedTick = null;
-    if (connected) rememberSeat();
     connected = false;
     prediction.reset();
     input.reset({ keepPointer: true });
-    if (e.code === 4000 || ++retries > 10) {
-      stop(e.reason || '连接中断，请重新进入');
-      return;
-    }
+    const failed = () => stop(e.reason || '连接中断，请重新进入');
+    const retry = e.code !== 4000 && session.retry({ connect, expired: failed, allowInitial: true });
+    if (!retry) return failed();
     banner('正在恢复连接…');
-    timeout = setTimeout(connect, Math.min(1800, 250 * retries));
   };
 }
-setInterval(() => {
-  if (playing && !$('match-password-prompt') && socket?.readyState === 1 && time() - lastFrame > 5)
-    socket.close();
+const frameWatchdog = setInterval(() => {
+  if (!playing || !socket || $('match-password-prompt')) return;
+  if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+    if (!session.remainingMs || time() - lastFrame > 5) socket.close();
+  }
 }, 1000);
 function observedPlayer() {
   return observation.targetId == null ? me : aimPlayers.find((p) => p.id === observation.targetId) || me;
@@ -833,7 +831,8 @@ function frame() {
 async function boot() {
   if (query.has('locked') && !room && !password) return stop('未能读取房间密码，请返回大厅重新创建');
   if ((query.has('join') || query.has('room')) && !/^[A-Z0-9]{4,12}$/.test(room)) return stop('房间码无效');
-  config = await (await fetch(new URL('config', location.href))).json();
+  config = await (await fetch(new URL('config', location.href), { signal: entry })).json();
+  if (entry.aborted) return;
   $('loading-screen').querySelector('.loading-location').textContent = config.map.name;
   $('loading-screen').querySelector('h1').textContent = config.map.key.toUpperCase();
   radar = radarLayer(config.map.radar);
@@ -846,9 +845,10 @@ async function boot() {
   resize();
   window.addEventListener('resize', resize);
   const [, sources] = await Promise.all([
-    arena(world, renderer, config.map, touch),
-    prepareAssets(config.models),
+    arena(world, renderer, config.map, touch, entry),
+    prepareAssets(config.models, entry),
   ]);
+  if (entry.aborted) return;
   sight = mapSight(world, config.map.exclude);
   models = actors(world, camera, config.catalog, sources);
   const primaryReady = models.preload(weapon);
@@ -857,11 +857,13 @@ async function boot() {
   models.preload('deagle');
   models.preload('knife');
   crosshair.refreshLayout();
-  if (!resume && !room) await primaryReady;
+  if (!room) await primaryReady;
+  if (entry.aborted) return;
   loading(2, '正在加入房间');
   connect();
 }
 boot().catch((e) => {
+  if (entry.aborted) return;
   console.error(e);
   stop('加载失败，请重新载入');
 });

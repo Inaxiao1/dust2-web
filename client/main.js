@@ -1,6 +1,7 @@
 import { recommendSameMap, consumeStagedRoomPassword, clearStagedRoomPassword as clearPassword, promptRoomPassword, copyRoomInvite } from './room-access.js';
 import '../shared/compat-polyfill.js';
-import {readStoredResume,saveStoredResume,replaceRoomUrl} from './room-history.js';
+import {replaceRoomUrl} from './room-history.js';
+import {MatchSession,bindMatchPage} from './match-session.js';
 import {startingPistolForTeam} from '../shared/weapon-loadout.js';
 import {FramePacer} from '../shared/frame-pacer.js';
 import {MobileAim,mountMobileAimSettings} from './mobile-aim.js';
@@ -121,7 +122,8 @@ function consumeJoinTicket(expectedMapId){
   }catch{return null;}
 }
 let stagedJoinTicket=consumeJoinTicket(privateMap?.mapId||'de_dust2');
-let activeResumeToken=null,activeReconnectGraceMs=30000,intentionalLeave=false,reconnectTimer=null,reconnectAttempts=0;
+const matchSession=new MatchSession({mapId:privateMap?.mapId||'de_dust2'});
+let intentionalLeave=false;
 const snapshots=new SnapshotReceiver(ackSid=>sendUnreliable({type:'snapAck',ackSid}));
 let lastRecentPlayersSyncAt=0;
 function syncRecentMatchPlayers(snap,force=false){
@@ -140,7 +142,6 @@ function syncRecentMatchPlayers(snap,force=false){
     now,
   });
 }
-function clearReconnect(){if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=null;}reconnectAttempts=0;}
 const isOfflineLocal=Boolean(globalThis.__DUST2_OFFLINE_MODE__);
 const baseConnection = privateMap?{socketURL:privateMap.socketURL,inviteBase:null,offline:isOfflineLocal}:connectionTarget(location.href, globalThis.__DUST2_PORTABLE__);
 const connection = stagedJoinTicket?{...baseConnection,socketURL:stagedJoinTicket.workerWsUrl}:baseConnection;
@@ -843,6 +844,7 @@ function canAutoSwitchJoin(){
 }
 async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   if(!canAutoSwitchJoin())return null;
+  const current=autoSwitchSession,entry=matchSession.signal;
   const cleanFailed=(failedCode||'').trim().toUpperCase();
   if(cleanFailed){
     autoSwitchSession.triedRooms.add(cleanFailed);
@@ -857,7 +859,8 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
   $('load-bytes').textContent=cleanFailed?`房间 ${cleanFailed} 已满或已结束，无需重新加载地图`:(reasonMessage||'当前房间不可用，正在切换');
   $('load-files').textContent=`自动换房 ${autoSwitchSession.attempts}/${autoSwitchSession.maxAttempts} · 保留当前地图缓存`;
   $('load-rate').textContent='';
-  const rec=isPortalMatchRoute ? await recommendSameMap(wantedMode,mapId,autoSwitchSession.triedRooms) : null;
+  const rec=isPortalMatchRoute ? await recommendSameMap(wantedMode,mapId,current.triedRooms) : null;
+  if(entry?.aborted || entry!==matchSession.signal || current!==autoSwitchSession)return null;
   if(!rec){
     const createMode=$('mode').value==='deathmatch'?'deathmatch':'defuse';
     selectedWinTarget=QUICK_JOIN_WIN_TARGETS[createMode];
@@ -904,7 +907,9 @@ async function resolveAutoSwitchTarget(failedCode,reasonMessage=''){
 
 async function start(joinExisting=false, directoryNavigation=false){
   if(touchControls?.enabled&&!directoryNavigation)mobileShell?.enter();
-  if(loading)return;loading=true;pendingJoin=joinExisting;matchAudio.stop();
+  if(loading||pageDisposed)return;
+  const entry=matchSession.begin();
+  loading=true;pendingJoin=joinExisting;matchAudio.stop();
   setEntryDisabled(true);$('loading-screen').hidden=false;
   $('loading-error').hidden=true;$('loading-spinner').hidden=false;
   $('loading-mode').textContent=$('mode').value==='defuse'?`经典爆破 · ${selectedWinTarget||13} 回合胜`:`团队死斗 · ${selectedWinTarget||100} 击杀`;
@@ -915,6 +920,7 @@ async function start(joinExisting=false, directoryNavigation=false){
   const audioUnlocked=directoryNavigation?Promise.resolve():audio.resume();audioUnlocked.catch(()=>{});
   try{
     await loadGame(audioUnlocked,directoryNavigation);
+    if(entry.aborted)return;
     downloadAbort=new AbortController();
     const signal=downloadAbort.signal;
     const prepared={hands:new Set(),files:new Set()};
@@ -1026,7 +1032,9 @@ async function start(joinExisting=false, directoryNavigation=false){
         $('load-fill').style.width='100%';$('load-percent').textContent='100%';
         $('load-bytes').textContent=isOfflineLocal?'纯本地计算 · 0 ms 延迟 · 不依赖服务器':'使用 WebSocket 稳定线路连接中…';
         $('load-files').textContent=isOfflineLocal?'正在初始化战术 AI 与回合规则':'正在同步对战房间';$('load-rate').textContent='';
+        if(entry.aborted)break;
         const nextStep=await connect(currentJoinExisting,attempt===0&&currentJoinExisting?appearance.revision:null);
+        if(entry.aborted)break;
         if(nextStep?.switchRoom){
           const next=await resolveAutoSwitchTarget(code,nextStep.message);
           if(next?.action==='full')throw new Error(next.message);
@@ -1038,19 +1046,21 @@ async function start(joinExisting=false, directoryNavigation=false){
       }
       if(!switchedRoom)break;
     }
+    if(entry!==matchSession.signal)return;
     if(!connected){
       releaseRoomHands();
       clearPreloadedSkins();
-      if(!$('loading-screen').hidden&&$('loading-error').hidden&&!intentionalLeave){
+      if(!entry.aborted&&!$('loading-screen').hidden&&$('loading-error').hidden&&!intentionalLeave){
         loadError(new Error('未能建立战局连接，请重试'));
       }
     }
     downloadAbort=null;
   }
-  catch(e){releaseRoomHands();clearPreloadedSkins();downloadAbort=null;if(e.name==='AbortError'){$('loading-screen').hidden=true;loading=false;setEntryDisabled(false);$('menu-status').textContent='已取消加载。';}else{console.error(e);loadError(e);}}
+  catch(e){if(entry!==matchSession.signal)return;releaseRoomHands();clearPreloadedSkins();downloadAbort=null;if(e.name==='AbortError'){$('loading-screen').hidden=true;loading=false;setEntryDisabled(false);$('menu-status').textContent='已取消加载。';}else{console.error(e);loadError(e);}}
 }
 async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null){
-  clearReconnect();
+  if(!matchSession.active)return null;
+  const entry=matchSession.signal;
   if(socket){intentionalLeave=true;socket.close(1000,'reconnect');}
   intentionalLeave=false;
   const ticket=resumeOpts?null:stagedJoinTicket;
@@ -1083,6 +1093,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
   };
   if(isOfflineLocal){
     const {createLocalBotSocket}=await import('./local-bot-server.js');
+    if(entry.aborted)return null;
     const offlineData=globalThis.__DUST2_OFFLINE_MAP_DATA__||{};
     socket=createLocalBotSocket({mapConfig:privateMap,meta:offlineData.meta||null,nav:offlineData.nav||null,navAudit:offlineData.navAudit||null,breakableCollision:mapResultCache?.breakableCollision||null,onStatus:onTransportStatus});
   }else{
@@ -1097,17 +1108,21 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
   const timeout=setTimeout(()=>{
     if(!connected&&socket===activeSocket){
       clearConnectTimers();
+      if(isResuming){
+        activeSocket.close(4001,'resume-timeout');
+        return;
+      }
       rejected=true;
       $('menu-status').textContent='服务器连接超时，请确认游戏服务已启动。';
       if(!$('loading-screen').hidden)loadError(new Error('服务器连接超时，请检查网络后重试'));
       settle(null);
       activeSocket.close(1000,'timeout');
     }
-  },12000);
+  },Math.min(12000,matchSession.remainingMs));
   socket.addEventListener('open',async()=>{if(socket!==activeSocket)return;
     const reqRoom=resumeOpts?.room||ticket?.roomCode||(joinExisting?getRoomCode():undefined);
     const reqExisting=isResuming?true:(ticket?.action==='join'?true:(ticket?.action==='create'?false:joinExisting));
-    const storedResume=resumeOpts?.resumeToken||(reqExisting?readStoredResume(privateMap?.mapId||'de_dust2',reqRoom):null);
+    const storedResume=!isOfflineLocal&&reqExisting?matchSession.ticket(reqRoom):null;
     const joinPassword=isOfflineLocal?'':(pendingRoomPassword||consumeStagedRoomPassword(privateMap?.mapId||'de_dust2',reqRoom,reqExisting));
     if(joinPassword)pendingRoomPassword=joinPassword;
     snapshots.reset();sessionInputKey=null;
@@ -1146,8 +1161,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       gotServerReply=true;
       const incompatible=compatibilityError(data)||privateCompatibilityError(data,privateMap);if(incompatible){rejected=true;clearConnectTimers();loadError(new Error(incompatible));settle(null);activeSocket.close();return;}
       if(!isOfflineLocal)preferences.setItem('dust2.last-session',JSON.stringify({room:data.room,mode:data.mode,mapId:privateMap?.mapId||'de_dust2',at:Date.now()}));
-      activeResumeToken=isOfflineLocal?null:(data.resumeToken||null);activeReconnectGraceMs=isOfflineLocal?0:(Number(data.reconnectGraceMs)||30000);reconnectAttempts=0;
-      if(!isOfflineLocal)saveStoredResume(privateMap?.mapId||'de_dust2',data.room,activeResumeToken,activeReconnectGraceMs);
+      if(!isOfflineLocal)matchSession.welcome(data);
       clearStagedRoomPassword();
       sessionInputKey=!isOfflineLocal&&typeof data.inputKey==='string'?hexToKeyBytes(data.inputKey):null;
       movementSupported=data.movementProtocol===1;movementPrediction.reset();fixed=0;networkAcc=0;
@@ -1193,6 +1207,7 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
       const mismatch=privateCompatibilityError(full,privateMap);
       if(mismatch){rejected=true;clearConnectTimers();clearGameInput();releasePointerLockSafely();loadError(new Error(mismatch));connected=false;activeSocket.close();return;}
       handleSnapshot(full);
+      matchSession.synchronized();
     }
     else if(data.type==='events'&&snapshot){
       for(const ev of data.events||[]){
@@ -1219,7 +1234,8 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         socket=null;intentionalLeave=true;
         activeSocket.close(1000,'password-prompt');
         const targetCode=resumeOpts?.room||getRoomCode();
-        promptRoomPassword({roomCode:targetCode,message:data.message,isWrong:data.code==='WRONG_PASSWORD'}).then(nextPw=>{
+        promptRoomPassword({roomCode:targetCode,message:data.message,isWrong:data.code==='WRONG_PASSWORD',signal:entry}).then(nextPw=>{
+          if(entry.aborted){settle(null);return;}
           if(nextPw===null){
             loading=false;setEntryDisabled(false);
             if(isPortalMatchRoute){location.assign(lobbyHref('#onlineRooms'));}
@@ -1242,22 +1258,31 @@ async function connect(joinExisting,revision,resumeOpts=null,transportOpts=null)
         settle({switchRoom:true,code:data.code,message:data.message});
         return;
       }
-      if(data.code==='AFK_KICK'){activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
-      if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){if(data.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();rejected=true;intentionalLeave=true;activeResumeToken=null;clearReconnect();saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);}
+      if(data.code==='AFK_KICK'){matchSession.end();}
+      if(data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){if(data.code==='TOY_AUTH_REQUIRED')toyIdentity.clearIdentityToken();rejected=true;intentionalLeave=true;matchSession.end();}
       if(data.code==='CHAT_REJECTED')chat.error(data.message);if(data.code==='TEAM_GEAR_REJECTED')shop.message(data.message);if(data.code?.startsWith('BOT_DIFFICULTY'))botSettings.settle();if(data.code?.startsWith('AGENT'))pendingAgentEquip?.reject(data.message);if(data.code?.startsWith('SKIN'))pendingSkinEquip?.reject(data.message);if(data.code?.startsWith('LOADOUT'))pendingLoadout?.reject(data.message);if(/^(BUY|REFUND)/.test(data.code||''))shop.result({ok:false,message:data.message});hud.toast(data.message||'操作未完成');$('menu-status').textContent=data.message||'服务器拒绝连接';if(!connected||data.code==='ANTICHEAT_KICK'||data.code==='ANTICHEAT_BANNED'||data.code==='TOY_AUTH_REQUIRED'){rejected=true;clearConnectTimers();loadError(new Error(data.message||'服务器拒绝连接'));settle(null);activeSocket.close();}}
   });
   socket.addEventListener('close',event=>{clearConnectTimers();if(socket!==activeSocket)return;sessionInputKey=null;const wasConnected=connected;connected=false;releasePointerLockSafely();exitDragFallback();loading=false;mouseFire=false;setEntryDisabled(false);if(rejected||intentionalLeave)return;
-    const canAutoReconnect=(wasConnected||isResuming)&&event.code!==1000&&activeResumeToken&&room&&activeReconnectGraceMs>0&&reconnectAttempts<4;
-    if(canAutoReconnect){
-      const delayMs=Math.min(6000,1000*(2**reconnectAttempts));
-      reconnectAttempts++;
-      saveStoredResume(privateMap?.mapId||'de_dust2',room,activeResumeToken,activeReconnectGraceMs);
-      hud.toast(`网络波动，${Math.round(delayMs/1000)}秒后自动重连 (${reconnectAttempts}/4)…`);
-      diagnostics.event('reconnecting',{attempt:reconnectAttempts,code:event.code});
-      reconnectTimer=setTimeout(()=>{reconnectTimer=null;connect(true,null,{room,resumeToken:activeResumeToken});},delayMs);
-      return;
-    }
-    if(wasConnected||isResuming){clearReconnect();activeResumeToken=null;saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);diagnostics.event('disconnected',{code:event.code,reason:event.reason.slice(0,120),wasClean:event.wasClean});pendingLoadout?.reject('连接已断开');shop.cancel();pendingAgentEquip?.reject('连接已断开');pendingSkinEquip?.reject('连接已断开，请重新加入后装备。');if(snapshot?.match?.status==='ended'||snapshot?.round?.phase==='matchEnded')return;if(isPortalMatchRoute){showMenu();$('menu').hidden=true;loadError(new Error(disconnectMessage(event.code,event.reason)));return;}showMenu();$('menu-status').textContent=disconnectMessage(event.code,event.reason);}else if(!$('loading-screen').hidden)loadError(new Error('连接失败，请确认服务器地址和网络后重试')); });
+    if(wasConnected||isResuming){
+      const disconnected=()=>{
+        if(entry!==matchSession.signal)return;
+        matchSession.end();
+        diagnostics.event('disconnected',{code:event.code,reason:event.reason.slice(0,120),wasClean:event.wasClean});
+        pendingLoadout?.reject('连接已断开');shop.cancel();pendingAgentEquip?.reject('连接已断开');pendingSkinEquip?.reject('连接已断开，请重新加入后装备。');
+        if(snapshot?.match?.status==='ended'||snapshot?.round?.phase==='matchEnded')return;
+        showMenu();
+        if(isPortalMatchRoute){$('menu').hidden=true;loadError(new Error(disconnectMessage(event.code,event.reason)));return;}
+        $('menu-status').textContent=disconnectMessage(event.code,event.reason);
+      };
+      const retry=event.code!==1000 && matchSession.retry({
+        connect:seat=>connect(true,null,seat).catch(disconnected),
+        expired:disconnected,
+      });
+      if(!retry){disconnected();return;}
+      hud.toast('网络波动，'+Math.round(retry.delayMs/1000)+'秒后自动重连 ('+retry.attempt+'/'+retry.limit+')…');
+      diagnostics.event('reconnecting',{attempt:retry.attempt,code:event.code});
+    }else if(!$('loading-screen').hidden)loadError(new Error('连接失败，请确认服务器地址和网络后重试'));
+  });
   socket.addEventListener('error',()=>{if(socket!==activeSocket)return;if(!connected)$('menu-status').textContent='无法连接游戏服务器，请稍后重试。';});
   activeSocket.addEventListener('close',()=>{if(!handingOff)settle(null);},{once:true});
   return outcome;
@@ -1660,7 +1685,7 @@ function enterDragFallback({fullscreen=false,autoFullscreen=false}={}){
   }
   if(snapshot?.match?.status==='ended'){$('pause-menu').hidden=true;return;}
   if(!connected){
-    const msg=reconnectTimer?'网络波动，正在自动重连战局，请稍候…':'当前未连接到对战房间，请稍候或退出房间重新进入。';
+    const msg=matchSession.recovering?'网络波动，正在自动重连战局，请稍候…':'当前未连接到对战房间，请稍候或退出房间重新进入。';
     setPauseEntryHint(msg,{showFallback:false});
     hud.toast(msg);
     return;
@@ -1707,7 +1732,7 @@ async function lockPointer({pointerType='',allowFallbackResume=false,fullscreen=
   }
   if(snapshot?.match?.status==='ended'){$('pause-menu').hidden=true;return;}
   if(!connected){
-    const msg=reconnectTimer?'网络波动，正在自动重连战局，请稍候…':'当前未连接到对战房间，请稍候或退出房间重新进入。';
+    const msg=matchSession.recovering?'网络波动，正在自动重连战局，请稍候…':'当前未连接到对战房间，请稍候或退出房间重新进入。';
     setPauseEntryHint(msg,{showFallback:false});
     hud.toast(msg);
     return;
@@ -1936,7 +1961,7 @@ $('mode').addEventListener('change',updateModeLabels);updateModeLabels();
 $('host-bots-apply')?.addEventListener('click',()=>{send({type:'setBots',bots:Number($('host-bots').value)});});
 $('menu-play-tab')?.addEventListener('click',()=>$('start-button').focus());
 const isPortalMatchRoute=Boolean(parseMatchRoute(location.href));
-$('cancel-load').addEventListener('click',()=>{if(downloadAbort)downloadAbort.abort();if(socket&&!connected){intentionalLeave=true;socket.close(1000,'cancel');socket=null;}if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;setEntryDisabled(false);$('loading-screen').hidden=true;});
+$('cancel-load').addEventListener('click',()=>{matchSession.end();if(downloadAbort)downloadAbort.abort();if(socket&&!connected){intentionalLeave=true;socket.close(1000,'cancel');socket=null;}if(isPortalMatchRoute){location.assign(lobbyHref());return;}loading=false;setEntryDisabled(false);$('loading-screen').hidden=true;});
 $('back-load').addEventListener('click',()=>{if(isPortalMatchRoute){location.assign(lobbyHref());return;}$('loading-screen').hidden=true;});
 $('retry-load').addEventListener('click',()=>start(pendingJoin));
 $('auto-switch-load')?.addEventListener('click',()=>{
@@ -1944,7 +1969,9 @@ $('auto-switch-load')?.addEventListener('click',()=>{
   const failed=getRoomCode();
   autoSwitchSession={active:true,quickJoin:true,mode:$('mode').value||'any',triedRooms:new Set(failed?[failed]:[]),attempts:0,maxAttempts:5,originalRoom:failed||null};
   lastAutoSwitchNotice=null;
+  const entry=matchSession.begin();
   resolveAutoSwitchTarget(failed,'').then(next=>{
+    if(entry.aborted)return;
     if(!next||next.action==='full'){loadError(new Error(next?.message||'当前暂无其他可用房间，请稍后再试'));return;}
     start(next.action==='join',true);
   });
@@ -1963,8 +1990,7 @@ fallbackResumeButton.addEventListener('click',()=>enterDragFallback({autoFullscr
 $('invite-button').addEventListener('click',invite);$('pause-invite').addEventListener('click',invite);
 function leaveRoom(lobbySection=''){
   if(snapshot)syncRecentMatchPlayers(snapshot,true);
-  intentionalLeave=true;clearReconnect();activeResumeToken=null;
-  saveStoredResume(privateMap?.mapId||'de_dust2',room,null,0);
+  intentionalLeave=true;matchSession.end();
   connected=false;socket?.close(1000,'leave');socket=null;
   if(isPortalMatchRoute){releaseMatchResources();location.assign(lobbyHref(lobbySection));return;}
   showMenu();const q=new URL(location.href);q.searchParams.delete('room');replaceRoomUrl(q);
@@ -2373,26 +2399,27 @@ function resourceMetrics(){return {clientBuild:CLIENT_BUILD,cdn:downloadMetrics(
 const diagnosticsTimer=window.setInterval(()=>{if(loaded&&!contextLost)diagnostics.sample(resourceMetrics());},10000);
 window.addEventListener('error',event=>diagnostics.event('javascript-error',{message:String(event.message).slice(0,300)}));
 window.addEventListener('unhandledrejection',event=>diagnostics.event('unhandled-rejection',{message:String(event.reason?.message||event.reason).slice(0,300)}));
-window.addEventListener('pagehide',event=>{
-  if(pageDisposed)return;
-  if(snapshot)syncRecentMatchPlayers(snapshot,true);
-  diagnostics.event('page-hide',{persisted:event.persisted});
-  // Background tabs and history-cache entries can resume with the same scene.
-  if(event.persisted)return;
-  pageDisposed=true;
-  clearInterval(memoryGuardTimer);clearInterval(diagnosticsTimer);clearReconnect();
-  downloadAbort?.abort();
-  // A refresh is not an intentional logout. Leave the online close code and
-  // the saved reconnect ticket alone, and stop the local simulation explicitly.
-  if(isOfflineLocal)socket?.close(1000,'unload');
-  socket=null;connected=false;
-  releaseMatchResources();
-  effects.dispose();utilityEffects.dispose();droppedWeapons.dispose();
-  mapResultCache?.atelier?.dispose?.();
-  weaponLighting.dispose();
-  try{audio.ctx?.close?.()?.catch?.(()=>{});}catch{}
-  renderer.dispose();
-  if(!contextLost&&renderer.extensions.has('WEBGL_lose_context'))renderer.forceContextLoss();
+bindMatchPage(matchSession,{
+  onHide(event){
+    if(snapshot)syncRecentMatchPlayers(snapshot,true);
+    diagnostics.event('page-hide',{persisted:event.persisted});
+  },
+  onDispose(){
+    pageDisposed=true;
+    clearInterval(memoryGuardTimer);clearInterval(diagnosticsTimer);
+    downloadAbort?.abort();
+    // A refresh is not an intentional logout. Leave the online close code and
+    // the saved reconnect ticket alone, and stop the local simulation explicitly.
+    if(isOfflineLocal)socket?.close(1000,'unload');
+    socket=null;connected=false;
+    releaseMatchResources();
+    effects.dispose();utilityEffects.dispose();droppedWeapons.dispose();
+    mapResultCache?.atelier?.dispose?.();
+    weaponLighting.dispose();
+    try{audio.ctx?.close?.()?.catch?.(()=>{});}catch{}
+    renderer.dispose();
+    if(!contextLost&&renderer.extensions.has('WEBGL_lose_context'))renderer.forceContextLoss();
+  }
 });
 for(const parent of [$('pause-menu').querySelector('.pause-actions'),$('menu').querySelector('footer')||$('menu').querySelector('.utility-row')||$('menu').querySelector('main')]){const button=document.createElement('button');button.textContent='导出运行诊断';button.className='diagnostics-button';button.onclick=()=>{if(loaded&&!contextLost)diagnostics.sample(resourceMetrics());diagnostics.download();};parent.append(button);}
 pauseTabs=mountPauseTabs({pauseMenu:$('pause-menu'),settingsUI});

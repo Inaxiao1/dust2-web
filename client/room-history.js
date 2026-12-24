@@ -29,6 +29,8 @@ export function readStoredResume(mapId, roomCode) {
 export function saveStoredResume(mapId, roomCode, resumeToken, graceMs) {
   try {
     if (!resumeToken || !roomCode) {
+      // Cleanup from an old room must not invalidate a newer room's seat.
+      if (roomCode && !readStoredResume(mapId, roomCode)) return;
       sessionStorage.removeItem(RESUME_STORAGE_KEY);
       return;
     }

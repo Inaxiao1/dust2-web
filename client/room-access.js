@@ -48,7 +48,8 @@ export function clearStagedRoomPassword() {
     sessionStorage.removeItem(ROOM_PASSWORD_STORAGE_KEY);
   } catch {}
 }
-export function promptRoomPassword({ roomCode = '', message = '', isWrong = false } = {}) {
+export function promptRoomPassword({ roomCode = '', message = '', isWrong = false, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     const prev = document.getElementById('match-password-prompt');
     if (prev) prev.remove();
@@ -82,11 +83,14 @@ export function promptRoomPassword({ roomCode = '', message = '', isWrong = fals
     const input = overlay.querySelector('input');
     const cancelBtn = overlay.querySelector('[data-pw-cancel]');
     const form = overlay.querySelector('form');
+    const cancel = () => finish(null);
     const finish = (val) => {
+      signal?.removeEventListener('abort',cancel);
       overlay.remove();
       resolve(val);
     };
-    cancelBtn.onclick = () => finish(null);
+    signal?.addEventListener('abort',cancel,{once:true});
+    cancelBtn.onclick = cancel;
     overlay.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {
         e.preventDefault();
