@@ -32,6 +32,8 @@ export function earlySkinIds() {
   return SKINS.filter(s => {
     const req = getSkinUnlockRequirement(s.id);
     if (req.type === 'starter') return false;
+    // Keep Dragon Lore available without an external download.
+    if (s.id === 'awp-dragon-lore') return true;
     if (s.weapon === 'bizon' || req.type === 'toy_follow' || req.type === 'toy_triple') return true;
     if (s.weapon === 'knife') return false;
     if (req.type === 'growth') return req.tier <= 2;
