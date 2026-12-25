@@ -6,7 +6,7 @@ import { SnapshotSender } from '../snapshot-stream.js';
 import { randomUUID, randomInt } from 'node:crypto';
 import { encodeDeltaSnapshot } from '../../shared/snapshot-delta.js';
 import { sentViewTime, tickTime } from '../../shared/snapshot-view.js';
-import { tickRate, snapshotTicks, protocol, arsenals, infectionRules } from '../../shared/infection.js';
+import { tickRate, snapshotTicks, protocol, infectionPrimary, infectionRules } from '../../shared/infection.js';
 import { InfectionMatch } from './match.js';
 import { CLIENT_BUILD, RULES_VERSION, ASSET_VERSION } from '../../shared/online-build.js';
 
@@ -255,7 +255,7 @@ export class Room {
   }
   connect(socket, join, context = {}) {
     if (join.version !== protocol) throw Error('客户端版本不匹配');
-    const weapon = Object.hasOwn(arsenals, join.weapon) && join.weapon !== 'deagle' ? join.weapon : 'ak47';
+    const weapon = infectionPrimary(join.weapon);
     this.lifetime.prune();
     let peer = this.peers.get(join.resumeToken);
     const resumed = Boolean(peer);

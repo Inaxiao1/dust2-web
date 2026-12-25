@@ -112,6 +112,7 @@ export function getStaticRuntime() {
     bundledMapsBinExt: typeof raw.bundledMapsBinExt === 'string' ? raw.bundledMapsBinExt : '',
     staticPlayPath: typeof raw.staticPlayPath === 'string' && raw.staticPlayPath ? raw.staticPlayPath : './play.html',
     staticLobbyPath: typeof raw.staticLobbyPath === 'string' && raw.staticLobbyPath ? raw.staticLobbyPath : './',
+    infectionConfigPath: raw.infectionConfigPath || 'assets/infection/config.json',
     offlineMapsPath: typeof raw.offlineMapsPath === 'string' && raw.offlineMapsPath ? raw.offlineMapsPath : './offline-maps.json',
     catalogPath: typeof raw.catalogPath === 'string' && raw.catalogPath ? raw.catalogPath : './catalog.json',
     assetManifestName: typeof raw.assetManifestName === 'string' && raw.assetManifestName ? raw.assetManifestName : 'asset-manifest.json',

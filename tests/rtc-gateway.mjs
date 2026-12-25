@@ -284,6 +284,16 @@ test('createGameSocket tries dynamic preferred wsFallbackUrls first and fails ov
   assert.deepEqual(dialed, [preferredUrl]);
   s1.close();
 
+  dialed.length = 0;
+  const ordered = createGameSocket(primaryUrl, {
+    enableRtc: false,
+    wsFallbackUrls: [primaryUrl, preferredUrl],
+    WebSocketCtor: RoutedWebSocket,
+  });
+  await new Promise(resolve => ordered.addEventListener('open', resolve, { once: true }));
+  assert.deepEqual(dialed, [primaryUrl]);
+  ordered.close();
+
   // 2) Preferred WS errors on connect -> automatically fails over to primaryUrl and backs off broken candidate
   dialed.length = 0;
   failPreferredMode = 'error';

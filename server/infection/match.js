@@ -3,7 +3,7 @@ import { packMovementState } from '../../shared/movement-commands.js';
 import { tickTime } from '../../shared/snapshot-view.js';
 import { PlayerTimeline } from '../../shared/player-timeline.js';
 import { createInfectionRound, infectionRules as rules } from '../infection-round.js';
-import { infectionRoles, tickRate } from '../../shared/infection.js';
+import { arsenals, infectionRoles, tickRate } from '../../shared/infection.js';
 import { canTeamUseWeapon, normalizeWeapon, WEAPONS } from '../../shared/weapons.js';
 import { createPlayerState, isHullClear } from '../../shared/physics.js';
 import { shotPose, loadout, selectWeapon, combat, Drops, infectionUtility, push } from './combat.js';
@@ -176,7 +176,7 @@ export class InfectionMatch {
     if (typeof rawWeapon !== 'string') return { ok: false, message: '无效的购买物品。' };
     const weapon = normalizeWeapon(rawWeapon), gun = WEAPONS[weapon];
     const team = a.spec.team === 'human' ? 'CT' : 'T';
-    if (!gun || ![1, 2].includes(gun.slot) || !canTeamUseWeapon(team, weapon))
+    if (!gun || !Object.hasOwn(arsenals, weapon) || ![1, 2].includes(gun.slot) || !canTeamUseWeapon(team, weapon))
       return { ok: false, message: '该枪械不在当前阵营的购买清单中。' };
     const current = a.kit?.slots[gun.slot - 1];
     if (!current || current.id === weapon) return { ok: false, message: '已经装备这把武器。' };

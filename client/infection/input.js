@@ -1,3 +1,5 @@
+import { DesktopShortcutGuard } from '../shortcut-guard.js';
+import { mountToyContainer } from '../toy-safe-area.js';
 import { GameChat } from '../chat.js';
 import { infectionRadio } from '../../shared/infection.js';
 import { mountPauseTabs, mountPauseDevices, showMatchEntry } from '../pause-tabs.js';
@@ -207,7 +209,18 @@ export function controls({
       p?.catch(() => {});
     },
   });
+  const guard = new DesktopShortcutGuard({
+    storage: preferences,
+    isMatchActive: live,
+    isTouchDevice: () => touch.enabled,
+    onWindowedCtrlHint: () => toast('窗口模式下 Ctrl+W 会关闭页签，可切换全屏或修改蹲下按键'),
+  });
+  const toyContainer = mountToyContainer({
+    autoLandscapeImmersive: true,
+    onViewportRefresh: () => { if (ui) onVideo(); },
+  });
   ui = mountSettings({
+    toyContainer,
     controls: keys,
     crosshair,
     getSettings: () => settings,
@@ -366,10 +379,8 @@ export function controls({
   }
   function onMouseDown(e) {
     if (!live() || touch.enabled || locked()) return;
-    if (!fallback) {
-      if (e.button === 0) lock();
-      return;
-    }
+    if (e.button === 0 && e.target === canvas) void lock();
+    if (!fallback) return;
     unlocked.move(e.clientX, e.clientY, innerWidth, innerHeight);
     refreshMouse();
   }
@@ -543,7 +554,13 @@ export function controls({
       touch.setActive(!open);
       if (open) {
         if (locked()) exitDocumentPointerLock();
-      } else lock();
+      } else if (touch.enabled || locked()) {
+        refreshMouse();
+      } else {
+        // A server-driven close has no user activation. Resume on the next canvas click.
+        if (navigator.userActivation?.isActive) void lock();
+        refreshMouse();
+      }
     },
     stop() {
       active = false;
@@ -553,6 +570,8 @@ export function controls({
       keys.destroy();
       paused = false;
       reset();
+      guard.destroy();
+      toyContainer.dispose();
       touch.dispose();
       motion.dispose();
       $('pause-menu').hidden = true;

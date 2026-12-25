@@ -11,6 +11,11 @@ export function mountPortalRoom(id, graphicsMode) {
   const rt = getStaticRuntime();
   const staticBase = rel => rt ? new URL('./' + rel.replace(/^\/+/, ''), document.baseURI).href : ('/perf/' + rel.replace(/^\/+/, ''));
   const library = lobbyHref();
+  for (const link of document.querySelectorAll('[data-map-library]')) {
+    link.href = library;
+    link.textContent = '对战大厅';
+  }
+
   // Set the first visible loading frame before importing the match and role assets.
   if (Object.hasOwn(infectionMaps, id)) {
     const arena = infectionMaps[id];
@@ -161,9 +166,5 @@ export function mountPortalRoom(id, graphicsMode) {
   const diffSelect = card.querySelector('#home-bot-difficulty');
   if (diffSelect) upgradeSelect(diffSelect, { variant: 'pills' });
 
-  for (const link of document.querySelectorAll('[data-map-library]')) {
-    link.href = library;
-    link.textContent = '对战大厅';
-  }
   document.title = map.nameZh + ' · 随时随地CS';
 }

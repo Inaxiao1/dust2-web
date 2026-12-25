@@ -136,6 +136,9 @@ for (const id of new Set(Object.values(TEAM_LOADOUTS).flatMap((groups) => Object
     tunedArsenals[id] = [WEAPONS[id].reserve ?? WEAPONS[id].magazine * 3, 1];
 }
 export const arsenals = Object.freeze(tunedArsenals);
+export const infectionPrimaries = Object.freeze(Object.keys(arsenals).filter(id => WEAPONS[id].slot === 1));
+export const infectionPrimary = id => infectionPrimaries.includes(id) ? id : 'ak47';
+
 export function infectionShopWeapons(team) {
   const groups = TEAM_LOADOUTS[team] || TEAM_LOADOUTS.T;
   return {

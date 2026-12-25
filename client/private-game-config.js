@@ -25,22 +25,8 @@ export function privateConfig(config,pageURL,{apiOrigin=null}={}){
  const socket=new URL(config.socketPath||'ws',apiBase);socket.protocol=apiBase.protocol==='https:'?'wss:':'ws:';
  if(socket.host!==apiBase.host||socket.pathname!==apiBase.pathname+'ws'||socket.username||socket.password)throw Error('私有对战连接地址无效');
  result.socketURL=socket.href;
- if(Array.isArray(config.wsOrigins)){
-  const loopbackHosts=new Set(['localhost','127.0.0.1','[::1]']);
-  const wsFallbacks=[];
-  for(const rawOrigin of config.wsOrigins.slice(0,4)){
-   if(typeof rawOrigin!=='string')continue;
-   try{
-    const parsed=new URL(rawOrigin.trim());
-    const local=parsed.protocol==='http:'&&loopbackHosts.has(parsed.hostname)&&apiBase.protocol==='http:'&&loopbackHosts.has(apiBase.hostname);
-    if((parsed.protocol!=='https:'&&!local)||parsed.username||parsed.password)continue;
-    const alt=new URL(socket.pathname,parsed.origin);
-    alt.protocol=parsed.protocol==='https:'?'wss:':'ws:';
-    if(alt.href!==socket.href&&!wsFallbacks.includes(alt.href))wsFallbacks.push(alt.href);
-   }catch{}
-  }
-  if(wsFallbacks.length)result.wsFallbackUrls=Object.freeze(wsFallbacks);
- }
+ const alternatives=routeSockets(config.wsOrigins,socket,apiBase);
+ if(alternatives.length)result.wsFallbackUrls=alternatives;
  if(result.compactRender?.url)result.compactRender={...result.compactRender,url:new URL(result.compactRender.url,apiBase).href};
  if(result.compactPhysics?.url)result.compactPhysics={...result.compactPhysics,url:new URL(result.compactPhysics.url,apiBase).href};
  if(result.navAudit?.url)result.navAudit={...result.navAudit,url:new URL(result.navAudit.url,apiBase).href};
@@ -71,4 +57,23 @@ export function privateMapMemoryReason({renderBytes,physicsBytes,deviceMemory=0,
  if(deviceMemory&&deviceMemory<=4&&renderBytes>180*1024*1024)return '当前设备内存预算不足，请使用电脑试玩这张原始精度地图。';
  if(renderBytes*3+physicsBytes*12>remainingHeap*.65)return '浏览器剩余内存不足，请关闭其他地图标签后重试。';
  return null;
+}
+export function routeSockets(origins,socket,apiBase,includeBase=false){
+ if(Array.isArray(origins)){
+  const loopbackHosts=new Set(['localhost','127.0.0.1','[::1]']);
+  const wsFallbacks=[];
+  for(const rawOrigin of origins.slice(0,4)){
+   if(typeof rawOrigin!=='string')continue;
+   try{
+    const parsed=new URL(rawOrigin.trim());
+    const local=parsed.protocol==='http:'&&loopbackHosts.has(parsed.hostname)&&apiBase.protocol==='http:'&&loopbackHosts.has(apiBase.hostname);
+    if((parsed.protocol!=='https:'&&!local)||parsed.username||parsed.password)continue;
+    const alt=new URL(socket.pathname,parsed.origin);
+    alt.protocol=parsed.protocol==='https:'?'wss:':'ws:';
+    if((includeBase||alt.href!==socket.href)&&!wsFallbacks.includes(alt.href))wsFallbacks.push(alt.href);
+   }catch{}
+  }
+  return Object.freeze(wsFallbacks);
+ }
+ return [];
 }

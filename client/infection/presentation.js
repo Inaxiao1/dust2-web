@@ -1,3 +1,5 @@
+import { getWeapon } from '../../shared/weapons.js';
+
 // Convert one server update to the common HUD, observer and radar shapes.
 // Only the local player gets private kit information.
 export function infectionFrame({ state, me, kit, waiting, room, teamOf }) {
@@ -73,7 +75,7 @@ export function infectionTouchActions({ kit, weapon, alive, canCycle, warm, acti
     inspect: action || { hidden: !kit },
     utility: { ...slot, label: '雷 ×' + (kit?.grenades || 0), disabled: !kit?.grenades || warm },
     interact: { hidden: !near },
-    altFire: { hidden: alive ? !['knife', 'awp'].includes(weapon) : !canCycle },
+    altFire: { hidden: alive ? weapon !== 'knife' && !(getWeapon(weapon).zoomFovs?.length > 1) : !canCycle },
     reload: { hidden: weapon === 'knife' },
     primary: slot,
     secondary: slot,

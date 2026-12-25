@@ -483,15 +483,18 @@ for (const e of fs.readdirSync(path.join(DIST, 'assets'), { withFileTypes: true 
 }
 
 // 1b. Hash mutable catalog JSON (offline-maps.json is emitted after Layer 6 once bundledPerf8Maps is finalized)
+let infectionConfigPath;
 let catalogBytes = fs.readFileSync(path.join(MAPS_SRC, 'catalog.json'));
 if (infection) {
   const { packPyramid } = await import('./toy-infection.mjs');
   const root = path.resolve(process.env.INFECTION_ROOT || path.join(ROOT, '../地图评估'));
   const config = await packPyramid(root, (name, data) => {
-    writeToyBuffer(name + '.zst.glb', compressContainer(data));
-    bundledZstAssets.push(name);
+    const hashed = hashedRelPath(name, data);
+    writeToyBuffer(hashed + '.zst.glb', compressContainer(data));
+    bundledZstAssets.push(hashed);
+    return hashed;
   });
-  writeToyBuffer('assets/infection/config.json', Buffer.from(JSON.stringify(config)));
+  infectionConfigPath = writeHashedToyBuffer('assets/infection/config.json', Buffer.from(JSON.stringify(config)));
   const catalog = JSON.parse(catalogBytes);
   const { pyramidMap } = await import('../server/local-mode-maps.js');
   for (const file of [pyramidMap.preview, pyramidMap.cover])
@@ -906,7 +909,7 @@ if (!maxSkins && toyMapsMode !== 'none') {
   breakdown.overflowMapsMB = +((toyBytes - layerStart) / 1e6).toFixed(2);
 }
 
-// Emit offline-maps.json: full manifest for CDN, Toy manifest strips perf8Render for non-bundled overflow maps
+// Emit offline-maps.json: full manifest for CDN, CDN maps keep their Perf8 URL with compact fallback
 const fullOfflineManifests = buildOfflineMapManifests(MAPS_SRC);
 const offlineManifestBytes = Buffer.from(JSON.stringify(fullOfflineManifests), 'utf8');
 fs.writeFileSync(path.join(CDN_OUT, 'offline-maps.json'), offlineManifestBytes);
@@ -915,7 +918,7 @@ const bundledMapSet = new Set(bundledMaps);
 const toyOfflineMaps = {};
 for (const [mapId, entry] of Object.entries(fullOfflineManifests.maps || {})) {
   const copy = { ...entry };
-  if (!bundledPerf8Set.has(mapId)) delete copy.perf8Render;
+  if (bundledMapSet.has(mapId) && !bundledPerf8Set.has(mapId)) delete copy.perf8Render;
   if (!bundledMapSet.has(mapId)) delete copy.navAudit;
   toyOfflineMaps[mapId] = copy;
 }
@@ -955,6 +958,7 @@ const runtimeConfig = {
   bundledMapsBinExt: useZstd ? '' : '.glb',
   staticPlayPath: './play.html',
   staticLobbyPath: './index.html',
+  infectionConfigPath,
   offlineMapsPath: './' + hashedOfflineMaps,
   catalogPath: './' + hashedCatalog,
   assetManifestName: path.posix.basename(hashedAssetManifest),

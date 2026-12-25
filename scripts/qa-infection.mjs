@@ -190,13 +190,28 @@ try {
   const m = (r.match = new InfectionMatch({ ...r.options, round: ++r.round, seed: 1 }));
   for (const a of m.actors.values()) m.link(a.id, true);
   r.baseline = null;
+  await pc.bringToFront();
+  await pc.keyboard.press('KeyB');
+  await pc.waitForSelector('#buy-menu:not([hidden])');
+  await pc.waitForFunction(() => !document.pointerLockElement);
+  await pc.evaluate(() => {
+    document.querySelector('#game-canvas').requestPointerLock = () =>
+      Promise.reject(new DOMException('No user activation', 'SecurityError'));
+  });
   while (m.state.phase === 'warmup') m.step();
   const [s, t] = m.actors.values();
   await Promise.all(
     pages.map((p) => p.waitForFunction(() => document.querySelector('#phase').textContent.includes('士气')))
   );
   await pc.bringToFront();
-  if (!(await pc.evaluate(() => !!document.pointerLockElement))) await pc.click('#mouse-recovery');
+  await pc.waitForSelector('#buy-menu[hidden]', { state: 'attached' });
+  await pc.waitForSelector('#mouse-recovery');
+  await pc.mouse.click(576, 336);
+  await pc.evaluate(() => { delete document.querySelector('#game-canvas').requestPointerLock; });
+  await pc.mouse.click(576, 336);
+  await pc.waitForFunction(() => document.pointerLockElement === document.querySelector('#game-canvas'));
+  assert.equal(await pc.locator('#mouse-recovery').isVisible(), false);
+  console.log('auto close, denied lock and canvas recovery passed');
   await pc.keyboard.press('KeyU');
   await pc.waitForSelector('#game-chat.open');
   await pc.keyboard.press('Digit1');
@@ -512,6 +527,23 @@ try {
   await mb.tap('#touch-controls [data-action=knife]');
   await wait(() => again.actors.get(t.id).kit.slot === 2, 'touch switch in warmup');
   console.log('fresh human kit, hidden inspect and warmup weapon switch ok');
+  while (again.state.phase === 'warmup') again.step();
+  await mb.waitForFunction(() => document.querySelector('#phase').textContent.includes('士气'));
+  const { loadout } = await import('../server/infection/combat.js');
+  const shooter = again.actors.get(t.id);
+  for (const [weapon, mode] of [['ssg08', 'scope'], ['sg553', 'optic']]) {
+    shooter.kit = loadout(weapon);
+    r.baseline = null;
+    await mb.locator('.touch-alt:enabled').filter({ hasText: '开镜' }).waitFor({ state: 'visible' });
+    await mb.tap('.touch-alt');
+    await mb.waitForSelector('#scope:not([hidden])[data-mode=' + mode + ']');
+    await wait(() => again.actors.get(t.id).input.alt, weapon + ' scoped input');
+    shooter.kit = loadout('ak47');
+    r.baseline = null;
+    await mb.waitForSelector('.touch-alt', { state: 'hidden' });
+    await mb.waitForSelector('#scope', { state: 'hidden', timeout: 1500 });
+  }
+  console.log('touch scope, optic and switch reset passed');
   await mb.tap('#touch-controls [data-action=menu]');
   await mb.tap('#leave-button');
   await mb.waitForURL(src + '/perf/');

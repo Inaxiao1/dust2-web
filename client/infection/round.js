@@ -18,6 +18,7 @@ import { matchModes } from '../../shared/match-modes.js';
 import { hydrateHomeImages } from '../image-asset-url.js';
 import { shotKick, decayKick } from '../shot-prediction.js';
 import { aimPitch, eyePosition, accuracyForShot } from '../../shared/aim.js';
+import { mobileDevice } from '../device-profile.js';
 import { getWeapon } from '../../shared/weapons.js';
 import { cs2FovToVertical } from '../../shared/cs2-settings.js';
 import { normalizeFlatScale, renderPixelRatio } from '../../shared/render-quality.js';
@@ -58,7 +59,7 @@ export function createInfectionRound({
   failMatch,
 }) {
   const $ = (id) => document.getElementById(id);
-  let touch = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
+  let touch = mobileDevice();
   const text = (id, value) => {
     if ($(id).textContent !== String(value)) $(id).textContent = value;
   };
@@ -205,7 +206,7 @@ export function createInfectionRound({
   }
   function zoomed() {
     return (
-      me?.weapon === 'awp' &&
+      getWeapon(me?.weapon)?.zoomFovs?.length > 1 &&
       !(me.throwUntil > state.time) &&
       time() >= zoomResume &&
       !(meData?.kit?.reload > state.time)
@@ -220,7 +221,7 @@ export function createInfectionRound({
     if (!connected || !me || waiting || me.status !== 'alive' || !canSend()) return;
     const packet = snapshots.attach(input.packet());
     packet.pitch = aimPitch(packet.pitch, recoil);
-    if (me.weapon === 'awp' && !zoomed()) packet.alt = false;
+    if (getWeapon(me.weapon).zoomFovs?.length > 1 && !zoomed()) packet.alt = false;
     sendPacket({
       type: 'input',
       seq: ++seq,
@@ -825,7 +826,7 @@ export function createInfectionRound({
   }
   async function prepare() {
     config = await (
-      await fetch(new URL(getStaticRuntime() ? 'assets/infection/config.json' : 'config', location.href), {
+      await fetch(new URL(getStaticRuntime()?.infectionConfigPath || 'config', location.href), {
         signal: entry,
       })
     ).json();

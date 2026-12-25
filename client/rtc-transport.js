@@ -63,12 +63,12 @@ function buildWsCandidates(primaryWsUrl, wsFallbackUrls) {
   const preferred = [];
   if (Array.isArray(wsFallbackUrls)) {
     for (const candidate of wsFallbackUrls) {
-      if (typeof candidate !== 'string' || !candidate || candidate === primaryWsUrl) continue;
+      if (typeof candidate !== 'string' || !candidate) continue;
       if ((wsBackoffUntil.get(candidate) || 0) > now) continue;
       if (!preferred.includes(candidate)) preferred.push(candidate);
     }
   }
-  preferred.push(primaryWsUrl);
+  if (!preferred.includes(primaryWsUrl)) preferred.push(primaryWsUrl);
   return preferred;
 }
 

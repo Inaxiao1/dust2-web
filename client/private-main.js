@@ -4,7 +4,7 @@ import {replaceRoomUrl} from './room-history.js';
 import './style.css';
 import {laddersForMap,PRIVATE_MOVEMENT_MODEL} from '../shared/ladder-movement.js';
 import {configurePrivateMap} from '../shared/private-map-context.js';
-import {privateConfig} from './private-game-config.js';
+import {privateConfig,routeSockets} from './private-game-config.js';
 import {MIRAGE_JUMP_LINKS} from '../shared/private-map-jump-links.js';
 import {sha256Hex} from '../shared/sha256.js';
 import {initDownloadOrigin} from './download-origin.js';
@@ -12,7 +12,7 @@ import {hydrateHomeImages} from './image-asset-url.js';
 import {privateMapDownloads,privateMapFetcher} from './private-map-download.js';
 import {mountPortalRoom} from './portal-room.js';
 import {consumeDirectoryJoin} from '../scripts/maps/mode-ui/room-directory.js';
-import {getStaticRuntime,fetchGameApi,lobbyHref,parseMatchRoute,setDynamicCdnConfig,getEffectiveCdnBases} from '../shared/static-runtime.js';
+import {getStaticRuntime,getGameServerOrigins,fetchGameApi,lobbyHref,parseMatchRoute,setDynamicCdnConfig,getEffectiveCdnBases} from '../shared/static-runtime.js';
 
 // Single-lobby flow: /perf/ (or Toy ./) is the only lobby & armory/settings homepage.
 // /perf/play/<map>/ (or Toy play.html?map=<map>) is strictly the match runtime.
@@ -41,8 +41,22 @@ if(!directoryRoute && getStaticRuntime()){
  }
 }
 
+async function syncCdn(usedApiOrigin){
+   // Dynamically sync live CDN bases from the active healthy game server (falls back to baked-in runtime-config.js).
+   try{
+    const dlRes=await fetch(new URL('/perf/download-config.json',usedApiOrigin).href,{cache:'no-store',signal:AbortSignal.timeout(2000)});
+    if(dlRes.ok)setDynamicCdnConfig(await dlRes.json());
+   }catch{}
+}
+
 async function configureMatch(){
  const rt=getStaticRuntime();
+  const configQuery=new URLSearchParams();
+  const hintNode=initialParams.get('node');
+  const hintRoom=initialParams.get('room');
+  if(hintNode&&/^[a-zA-Z0-9_-]{1,32}$/.test(hintNode))configQuery.set('node',hintNode);
+  if(hintRoom&&/^[A-Za-z0-9]{4,12}$/.test(hintRoom))configQuery.set('room',hintRoom.toUpperCase());
+  const configSuffix=configQuery.toString()?('?'+configQuery.toString()):'';
  if(Object.hasOwn(infectionMaps,parsedMatchRoute?.mapId)){
   if(isOfflineMode || initialParams.get('matchMode')!=='infection')throw Error('该地图仅支持生化联机');
   document.body.classList.add('infection','portal-room');
@@ -51,9 +65,28 @@ async function configureMatch(){
   pulse.id='pulse';
   document.getElementById('game-canvas').after(pulse);
   const mapId=parsedMatchRoute.mapId;
-  const endpoint=rt ? new URL('/perf/play/'+mapId+'/ws',rt.gameServerOrigin) : new URL('ws',location.href);
-  endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
-  globalThis.__DUST2_PRIVATE_MAP__={mapId,id:mapId,mode:'infection',socketURL:endpoint.href};
+  let origin=rt?.gameServerOrigin||location.origin, origins=[];
+  if(rt){
+   // Older gateways can still serve the match over the baked-in endpoints.
+   try{
+    const route=await fetchGameApi('/perf/play/'+mapId+'/private-map.json'+configSuffix,{cache:'no-store',timeoutMs:2500});
+    origin=route.origin||origin;
+    if(route.response.ok){
+     const config=await route.response.json();
+     if(config.mapId===mapId&&Array.isArray(config.wsOrigins)&&config.wsOrigins.length)origins=config.wsOrigins;
+    }
+   }catch{}
+   await syncCdn(origin);
+  }
+  const base=rt?new URL('/perf/play/'+mapId+'/',origin):new URL(location.href);
+  const endpoint=new URL('ws',base);
+  endpoint.protocol=base.protocol==='https:'?'wss:':'ws:';
+  // Transport tries the preferred list first and the base socket last.
+  // Keep the API-selected node ahead of other baked-in gateways.
+  const preferred=routeSockets(origins,endpoint,base,true);
+  const candidates=preferred.length ? preferred :
+    [endpoint.href,...routeSockets(getGameServerOrigins(),endpoint,base)];
+  globalThis.__DUST2_PRIVATE_MAP__={mapId,id:mapId,mode:'infection',socketURL:endpoint.href,wsFallbackUrls:candidates};
   return;
  }
  const request=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('私有地图配置暂不可用 ('+r.status+')');return r.json();};
@@ -68,12 +101,6 @@ async function configureMatch(){
   originalConfig=privateConfig(rawOfflineCfg,location.href,{apiOrigin:location.origin});
   delivery={schemaVersion:1,assetBaseURL:rt?.assetBaseURL||null,mapBaseURL:rt?.mapBaseURL||null,fallbackToGameServer:false};
  }else{
-  const configQuery=new URLSearchParams();
-  const hintNode=initialParams.get('node');
-  const hintRoom=initialParams.get('room');
-  if(hintNode&&/^[a-zA-Z0-9_-]{1,32}$/.test(hintNode))configQuery.set('node',hintNode);
-  if(hintRoom&&/^[A-Za-z0-9]{4,12}$/.test(hintRoom))configQuery.set('room',hintRoom.toUpperCase());
-  const configSuffix=configQuery.toString()?('?'+configQuery.toString()):'';
   let rawConfig,usedApiOrigin=rt?.gameServerOrigin||null;
   if(rt&&parsedMatchRoute){
    const apiPath='/perf/play/'+parsedMatchRoute.mapId+'/private-map.json'+configSuffix;
@@ -81,11 +108,7 @@ async function configureMatch(){
    if(!response.ok)throw Error('私有地图配置暂不可用 ('+response.status+')');
    rawConfig=await response.json();
    usedApiOrigin=origin||usedApiOrigin;
-   // Dynamically sync live CDN bases from the active healthy game server (falls back to baked-in runtime-config.js).
-   try{
-    const dlRes=await fetch(new URL('/perf/download-config.json',usedApiOrigin).href,{cache:'no-store',signal:AbortSignal.timeout(2000)});
-    if(dlRes.ok)setDynamicCdnConfig(await dlRes.json());
-   }catch{}
+   await syncCdn(usedApiOrigin);
   }else{
    rawConfig=await request(new URL('private-map.json'+configSuffix,location.href));
   }

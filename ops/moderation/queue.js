@@ -36,6 +36,7 @@ export function sanctionAvailability(item, feed) {
   const offline = feed.connection.filter((node) => !node.online);
   if (offline.length) return unavailable('暂时无法核对节点 ' + offline.map((node) => node.label).join('、') + ' 的封禁状态。');
   const node = item.ban ? feed.connection.find((entry) => entry.id === item.ban.node) : feed.connection[0];
+  if (!node && !item.ban) return unavailable('当前无在线节点可执行封禁操作。');
   if (!node) return unavailable('原封禁节点 ' + item.ban.node + ' 未接入后台，需核对原始记录。');
   if (!node.writable) return unavailable(node.label + ' 暂未开放在线' + (item.ban ? '解封' : '封禁') + '。');
   return { action, available: true };

@@ -61,10 +61,9 @@ export async function packPyramid(root, write) {
   const models = {};
   const save = (name, data) => {
     const path = 'assets/infection/' + name + '.glb';
-    write(path, data);
-    return path;
+    return write(path, data) || path;
   };
-  save('arena', map.asset);
+  const arenaPath = save('arena', map.asset);
   for (const role of new Set(
     Object.values(infectionRoles)
       .map((r) => r.model)
@@ -85,6 +84,7 @@ export async function packPyramid(root, write) {
     catalog: infectionRoles,
     models,
     map: {
+      arenaPath,
       key: map.key,
       name: map.name,
       center: map.center,

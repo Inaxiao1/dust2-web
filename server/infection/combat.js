@@ -4,7 +4,7 @@ import { EQUIP_SECONDS, reloadCommitSeconds, loadAmmo } from '../firearm.js';
 import { weaponFireInterval } from '../../shared/revolver.js';
 import { Vector3 } from 'three';
 import { WEAPONS } from '../../shared/weapons.js';
-import { arsenals, infectionRules, meleeProfiles, supplies, tickRate } from '../../shared/infection.js';
+import { infectionPrimary, arsenals, infectionRules, meleeProfiles, supplies, tickRate } from '../../shared/infection.js';
 import { GrenadeSimulation } from '../grenades.js';
 import { raycastWorldContact, raycastGrenadeWorld } from '../../shared/physics.js';
 import { clearLine } from './maps.js';
@@ -14,8 +14,8 @@ export const direction = (b) =>
   new Vector3(-Math.sin(b.yaw) * Math.cos(b.pitch), Math.sin(b.pitch), -Math.cos(b.yaw) * Math.cos(b.pitch));
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 export function loadout(key, pistol = 'deagle') {
-  if (!Object.hasOwn(arsenals, key) || key === 'deagle') key = 'ak47';
-  if (!Object.hasOwn(arsenals, pistol)) pistol = 'deagle';
+  key = infectionPrimary(key);
+  if (!Object.hasOwn(arsenals, pistol) || WEAPONS[pistol].slot !== 2) pistol = 'deagle';
   const gun = (id) => ({ id, ammo: WEAPONS[id].magazine, reserve: arsenals[id][0] });
   return {
     slots: [gun(key), gun(pistol), { id: 'knife', ammo: 0, reserve: 0 }],

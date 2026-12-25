@@ -100,7 +100,7 @@ import {recordRecentMatchPlayers,cleanHttpOrigin} from '../scripts/maps/mode-ui/
 
 import {expandGlassState} from '../shared/private-map-breakables.js';
 import './ingame-mw.css';
-import {arsenals, infectionRules, protocol as infectionProtocol, tickRate, snapshotTicks} from '../shared/infection.js';
+import {infectionPrimary, infectionRules, protocol as infectionProtocol, tickRate, snapshotTicks} from '../shared/infection.js';
 const privateMap=globalThis.__DUST2_PRIVATE_MAP__||null;
 const infection=privateMap?.mode==='infection';
 const TICKET_STORAGE_KEY='cs.join.ticket.v1';
@@ -213,7 +213,7 @@ const clientIntegrity=createClientIntegrity();
 const framePacer=new FramePacer();
 function useRtc(){return !isOfflineLocal&&new URLSearchParams(location.search).get('transport')==='udp'&&privateMap?.rtcEnabled!==false;}
 const requestedPrimary=infection && (new URLSearchParams(location.search).get('primary')||preferences.readJSON('duskrain.map-graphics.v1')?.primary);
-const infectionWeapon=Object.hasOwn(arsenals,requestedPrimary)&&requestedPrimary!=='deagle'?requestedPrimary:'ak47';
+const infectionWeapon=infectionPrimary(requestedPrimary);
 const audio=new GameAudio({context:globalThis.__DUSTII_BOOT_AUDIO_CONTEXT__||null,
   initialBanks:infection?[infectionWeapon,'deagle','knife','bodyHit','kill','headHit','heExplosion']:null});
 delete globalThis.__DUSTII_BOOT_AUDIO_CONTEXT__;
@@ -400,7 +400,6 @@ function recoverConnection(event,options){
 }
 
 function infectionMatch(){
-  applyRouteWsOrigins(getStaticRuntime()?.gameServerOrigins||[]);
   let round,entry,room,weapon=infectionWeapon,seat,watchdog,inputTimer,lastFrame;
   function disconnect(){
     clearInterval(inputTimer);

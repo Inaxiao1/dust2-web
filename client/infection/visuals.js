@@ -94,7 +94,7 @@ export async function arena(scene, renderer, map, touch, signal) {
     }
     return;
   }
-  const url = new URL(getStaticRuntime() ? 'assets/infection/arena.glb' : 'arena.glb', location.href);
+  const url = new URL(getStaticRuntime() ? (map.arenaPath || 'assets/infection/arena.glb') : 'arena.glb', location.href);
   const response = await fetchAssetDownload(url, { signal });
   if (!response.ok) throw Error('HTTP ' + response.status);
   const world = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), new URL('.', url).href))

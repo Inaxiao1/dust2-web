@@ -902,7 +902,7 @@ function decorateClusterRoom(row) {
     mapId: row.mapId,
     mapName: info?.name || row.mapId,
     mapNameZh: info?.nameZh || row.mapId,
-    mode: row.mode === 'deathmatch' ? 'deathmatch' : 'defuse',
+    mode: matchModes.modes[row.mode]?.id ?? 'defuse',
     botDifficulty: row.botDifficulty || 'normal',
     humans,
     bots: Number(row.bots) || 0,
@@ -1278,6 +1278,12 @@ const server=http.createServer(async(req,res)=>{
   const modeRoute=/^\/perf\/play\/(de_[a-z0-9_]+)\/(.*)$/.exec(p);
   if(modeRoute && modeMaps.has(modeRoute[1]) && modeRoute[2] && modeRoute[2]!=='rtc-offer'){
     const [,id,asset]=modeRoute;
+    if(asset==='private-map.json' && ['GET','HEAD','OPTIONS'].includes(req.method)){
+      applyCors(req,res);
+      if(req.method==='OPTIONS'){res.writeHead(204).end();return;}
+      const route=resolveWsOriginsForRequest(id,url.searchParams.get('node'),url.searchParams.get('room'));
+      json(res,200,{mapId:id,wsOrigins:route.wsOrigins});return;
+    }
     if(logicGatewayOnly || disableLocalAssets || host!=='127.0.0.1'){res.writeHead(404).end();return;}
     if(!['GET','HEAD'].includes(req.method)||!/^(?:config|assets\/ui-cs2\/[\w-]+\.svg|[\w-]+\.glb|health|(?:gear|models?)\/[\w.-]+)$/.test(asset)){
       res.writeHead(404).end();return;
@@ -1494,14 +1500,14 @@ const server=http.createServer(async(req,res)=>{
       const body=await readJsonBody(req);
       const {status,ok,data}=await fetchControlPlane('/api/v1/quick-join',{method:'POST',headers:clientForwardHeaders,body:JSON.stringify(body)});
       if(!ok){json(res,status,data);return;}
-      const mode=data.mode==='deathmatch'?'deathmatch':'defuse';
+      const mode=matchModes.modes[data.mode]?.id ?? 'defuse';
       const createTarget=QUICK_JOIN_WIN_TARGETS[mode];
       const params=data.action==='join'
         ? new URLSearchParams({room:data.roomCode,join:'1',matchMode:mode,quickJoin:'1'})
-        : new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode,winTarget:String(createTarget)});
+        : new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode,...(createTarget?{winTarget:String(createTarget)}:{})});
       json(res,status,{
         ...data,
-        ...(data.action!=='join'?{winTarget:createTarget,timeLimitSeconds:roomTimeLimitSeconds(mode,createTarget)}:{}),
+        ...(data.action!=='join'&&createTarget?{winTarget:createTarget,timeLimitSeconds:roomTimeLimitSeconds(mode,createTarget)}:{}),
         joinUrl:'/perf/play/'+data.mapId+'/?'+params,
       });return;
     }
@@ -1509,7 +1515,7 @@ const server=http.createServer(async(req,res)=>{
       const body=await readJsonBody(req);
       const {status,ok,data}=await fetchControlPlane('/api/v1/rooms',{method:'POST',headers:clientForwardHeaders,body:JSON.stringify(body)});
       if(!ok){json(res,status,data);return;}
-      const mode=data.mode==='deathmatch'?'deathmatch':'defuse';
+      const mode=matchModes.modes[data.mode]?.id ?? 'defuse';
       const params=new URLSearchParams({autostart:'1',matchMode:mode,room:data.roomCode});
       const reqTarget=data.winTarget??body?.winTarget;
       if(reqTarget!==undefined&&reqTarget!==null&&isAllowedWinTarget(mode,reqTarget)){
@@ -1523,7 +1529,7 @@ const server=http.createServer(async(req,res)=>{
       const code=joinMatch[1].toUpperCase();
       const {status,ok,data}=await fetchControlPlane('/api/v1/rooms/'+code+'/join',{method:'POST',headers:clientForwardHeaders,body:JSON.stringify(body)});
       if(!ok){json(res,status,data);return;}
-      const params=new URLSearchParams({room:data.roomCode,join:'1',matchMode:data.mode==='deathmatch'?'deathmatch':'defuse'});
+      const params=new URLSearchParams({room:data.roomCode,join:'1',matchMode:matchModes.modes[data.mode]?.id ?? 'defuse'});
       json(res,status,{...data,joinUrl:'/perf/play/'+data.mapId+'/?'+params});return;
     }
     res.writeHead(404).end();return;

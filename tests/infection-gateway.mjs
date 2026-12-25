@@ -84,6 +84,9 @@ test(
     assert.equal(create.action, 'create');
     assert.equal(create.mapId, 'de_pyramid');
     assert.doesNotMatch(create.joinUrl, /winTarget/);
+    const routing = await json('play/de_pyramid/private-map.json?node=local&room=AB1234');
+    assert.equal(routing.mapId, 'de_pyramid');
+    assert.ok(Array.isArray(routing.wsOrigins));
     assert.equal((await json('health')).workers.length, 0);
     const shell = await (await fetch(base + create.joinUrl)).text();
     for (const id of [
