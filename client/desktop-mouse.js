@@ -22,6 +22,7 @@ export class UnlockedMouseLook {
     this.dx = this.dy = 0;
     this.outside = outside;
     this.exitCheckAt = Infinity;
+    this.suspectExit = false;
   }
 
   move(x, y, width, height, now = Infinity, buttons = 0) {
@@ -35,7 +36,11 @@ export class UnlockedMouseLook {
     this.x = x;
     this.y = y;
     // Rebase a discontinuity without applying an artificial flick.
-    const jump = Math.hypot(dx, dy) > 220;
+    let jump = Math.hypot(dx, dy) > 220;
+    // The sample after an unconfirmed exit may be a return from outside the
+    // frame, so rebase it instead of applying the gap as a flick.
+    if (this.suspectExit) jump = true;
+    this.suspectExit = false;
     this.dx = jump ? 0 : dx;
     this.dy = jump ? 0 : dy;
     // Only guard a pending action. A stationary aim (including a vertical
@@ -46,6 +51,19 @@ export class UnlockedMouseLook {
 
   confirmInside() {
     this.exitCheckAt = Infinity;
+  }
+
+  // A suspected exit without a leave notice is ambiguous: the cursor may have
+  // left a cross-origin frame, or the player may have stopped inside the edge
+  // band to keep edge-turning. Never treat it as leaving the frame (that
+  // stopped edge turning while the cursor was still inside). Only release held
+  // mouse buttons, which a release outside the frame would not report, and
+  // rebase the next sample in case the cursor really did leave and came back.
+  settleSuspectExit() {
+    if (this.exitCheckAt === Infinity) return false;
+    this.exitCheckAt = Infinity;
+    this.suspectExit = true;
+    return true;
   }
 
   missedExit(now) {
@@ -289,7 +307,10 @@ export function bindMatchInput({
   listen(document, 'mouseup', e => {
     if (dragging() && e.isTrusted && !e.buttons && inside(e)) look.confirmInside();
   });
-  listen(window, 'mouseout', e => { if (!e.relatedTarget) onLeave(); });
+  listen(window, 'mouseout', e => {
+    if (!e.relatedTarget && !(e.clientX > 0 && e.clientX < innerWidth - 1 && e.clientY > 0 && e.clientY < innerHeight - 1))
+      onLeave();
+  });
   listen(window, 'pointercancel', e => { if (e.pointerType === 'mouse') onLeave(); });
   const block = e => { if (locked() || dragging()) e.preventDefault(); };
   const blockAux = e => { if ([1, 3, 4].includes(e.button)) block(e); };

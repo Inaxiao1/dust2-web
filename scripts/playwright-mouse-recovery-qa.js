@@ -39,15 +39,21 @@ async (page, mode = 'recovery', gameBase = page.url()) => {
     if ((await state()).menu) await resume();
     await wait(() => window.__dust2.getStatus().dragMousePlaying);
     await page.mouse.move(450, 340);
-    await page.mouse.move(855, 340, { steps: 20 });
+    await page.mouse.move(872, 340, { steps: 3 });
     await wait(() => window.__dust2.getStatus().resources.mouse.edgeFrames > 2);
     const right = await state();
-    await page.waitForTimeout(400);
-    assert(turn(right, await state()) < -1, 'No continuous turn near right edge');
-    await page.mouse.move(960, 340, { steps: 8 });
+    await page.waitForTimeout(980);
+    const afterTimeout = await state();
+    await page.waitForTimeout(380);
+    const stillTurning = await state();
+    assert(!stillTurning.outside && !stillTurning.menu, 'Edge parking must not cancel free look');
+    assert(turn(right, afterTimeout) < -1 && turn(afterTimeout, stillTurning) < -1,
+      'Edge turning stopped after cross-origin suspect timeout');
+    await page.mouse.click(960, 340);
     await wait(() => !document.querySelector('#mouse-outside').hidden);
     await page.waitForTimeout(150);
     const away = await state();
+    assert(away.drag && !away.menu, 'Outer-page blur must keep free look ready without opening pause menu');
     await page.waitForTimeout(350);
     assert(Math.abs(turn(away, await state())) < .01, 'Still rotating outside iframe');
     await page.mouse.move(745, 340);

@@ -78,6 +78,10 @@ export function controls({
     raw = false,
     downgraded = false,
     verified = false,
+    lockWorked = false,
+    preferFallback = false,
+    lockFailures = 0,
+    lastUnlockAt = -Infinity,
     lowLatencyUntil = 0,
     lockRequest = 0;
   const scopeLevel = () => (live() && zoomed() ? scope : 0);
@@ -95,7 +99,7 @@ export function controls({
   const opts = {},
     out = {};
   function refreshMouse() {
-    recovery.button.hidden = !live() || touch.enabled || locked();
+    recovery.button.hidden = !live() || touch.enabled || locked() || fallback;
     recovery.outside.hidden = !live() || !fallback || !unlocked.outside;
   }
   const motion = new MobileAim({ storage: preferences, raycast });
@@ -112,7 +116,13 @@ export function controls({
     onClose() {
       if (!live()) return;
       touch.setActive(true);
-      lock();
+      if (preferFallback && !touch.enabled) {
+        fallback = true;
+        refreshMouse();
+        return;
+      }
+      if (navigator.userActivation?.isActive) void lock({ allowFallback: false });
+      else refreshMouse();
     },
   });
   const keys = new GameControls({
@@ -128,7 +138,7 @@ export function controls({
         return false;
       if (
         event?.type === 'mousedown' &&
-        ((!locked() && !fallback) || event.target?.closest?.('button,a,select,input'))
+        (lockPending || !recovery.button.hidden || (!locked() && !fallback) || event.target?.closest?.('button,a,select,input'))
       )
         return false;
       return !paused || action === 'menu';
@@ -293,24 +303,49 @@ export function controls({
     $('scoreboard').hidden = true;
   };
   $('scoreboard').querySelector('.board-heading').append(dismiss);
-  async function lock() {
+  async function lock({ allowFallback = true } = {}) {
     unlock();
     if (touch.enabled) {
       motion.authorize({ once: true }).catch(() => {});
       return;
     }
+    if (preferFallback && !allowFallback) {
+      fallback = true;
+      refreshMouse();
+      return;
+    }
     const request = ++lockRequest;
+    lockPending = true;
     raw = settings.rawInput && rawAllowed && !downgraded;
     const attempt = { mode: 'standard' };
     const current = () => request === lockRequest && live() && !touch.enabled;
     const result = await acquirePointerLock(canvas, attempt, {
+      fastTimeout: preferFallback,
       raw, verified, current,
       downgrade() { downgraded = true; ui.syncMouse?.(); },
     });
+    if (request === lockRequest) lockPending = false;
     if (!current()) return;
-    raw = result.ok && attempt.mode === 'raw';
-    if (raw) verified = true;
-    fallback = !result.ok;
+    if (result.ok || locked()) {
+      lockWorked = true;
+      preferFallback = false;
+      lockFailures = 0;
+      raw = attempt.mode === 'raw';
+      if (raw) verified = true;
+      fallback = false;
+    } else {
+      raw = false;
+      const escCooldown = performance.now() - lastUnlockAt < 1800 || /exited the lock/i.test(result.message || '');
+      if (!lockWorked && allowFallback && !escCooldown && !result.unadjustedFallbackRetry) {
+        lockFailures++;
+        if (preferFallback || result.reason === 'unsupported' || lockFailures >= 1) {
+          const entering = !preferFallback;
+          preferFallback = true;
+          fallback = true;
+          if (entering) toast('浏览器限制鼠标锁定 · 鼠标停在画面左右边缘可持续转向，向内移即停止');
+        }
+      }
+    }
     if (request === lockRequest) refreshMouse();
   }
   function reset({ keepPointer = false } = {}) {
@@ -320,6 +355,7 @@ export function controls({
     scope = 0;
     if (!keepPointer) {
       lockRequest++;
+      lockPending = false;
       fallback = false;
     }
     unlocked.reset();
@@ -357,8 +393,22 @@ export function controls({
     }
   }
   window.addEventListener('wheel', scrollBoard, { passive: false });
+  let lockPending = false;
   function loseFocus() {
     if (!active) return;
+    // A blur while the page stays visible (host UI, OS toast, clicking the
+    // surrounding page of an embedded frame) is transient. Match the team and
+    // defuse modes: keep pointer lock and free-look fallback, and only release
+    // held input. Resetting here cleared `fallback`, so free look stopped
+    // responding to mouse movement until the player clicked the canvas again.
+    if (!document.hidden && (locked() || lockPending || (fallback && live()))) {
+      if (fallback && !locked()) outside();
+      keys.clear();
+      touch.clear();
+      send();
+      refreshMouse();
+      return;
+    }
     reset();
     send();
     refreshMouse();
@@ -368,8 +418,13 @@ export function controls({
       exitDocumentPointerLock();
       return;
     }
-    if (!locked()) loseFocus();
-    else {
+    if (!locked()) {
+      lastUnlockAt = performance.now();
+      loseFocus();
+    } else {
+      lockWorked = true;
+      preferFallback = false;
+      lockFailures = 0;
       fallback = false;
       unlocked.reset();
     }
@@ -379,8 +434,13 @@ export function controls({
   }
   function onMouseDown(e) {
     if (!live() || touch.enabled || locked()) return;
-    if (e.button === 0 && e.target === canvas) void lock();
-    if (!fallback) return;
+    if (!fallback) {
+      if (e.button === 0 && e.target === canvas) {
+        e.preventDefault();
+        void lock({ allowFallback: !lockWorked });
+      }
+      return;
+    }
     unlocked.move(e.clientX, e.clientY, innerWidth, innerHeight);
     refreshMouse();
   }
@@ -409,10 +469,6 @@ export function controls({
     refreshMouse();
   }
   function onDrag(e, now) {
-    if (e.target?.closest?.('button,input,a,select')) {
-      unlocked.reset();
-      return;
-    }
     unlocked.move(
       e.clientX,
       e.clientY,
@@ -511,7 +567,11 @@ export function controls({
     motion(dt, alive, aim) {
       if (!touch.enabled) {
         if (live() && alive && fallback && !locked()) {
-          if (unlocked.missedExit(performance.now()) && !document.fullscreenElement) outside();
+          if (unlocked.missedExit(performance.now()) && !document.fullscreenElement && unlocked.settleSuspectExit()) {
+            // Keep edge turning: the cursor may still be resting inside the edge band.
+            keys.cancelMouseButtons();
+            send();
+          }
           const dx = unlocked.edgeDelta(innerWidth, dt);
           if (dx) apply(dx, 0, 1.35);
         }
@@ -556,9 +616,12 @@ export function controls({
         if (locked()) exitDocumentPointerLock();
       } else if (touch.enabled || locked()) {
         refreshMouse();
+      } else if (preferFallback) {
+        fallback = true;
+        refreshMouse();
       } else {
         // A server-driven close has no user activation. Resume on the next canvas click.
-        if (navigator.userActivation?.isActive) void lock();
+        if (navigator.userActivation?.isActive) void lock({ allowFallback: false });
         refreshMouse();
       }
     },

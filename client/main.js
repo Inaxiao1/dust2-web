@@ -2214,9 +2214,10 @@ function handleDragMove(e,now){
   }
 }
 function updateEdgeLook(dt,now){
-  if(unlockedLook.missedExit(now)&&!shortcutGuard.isFullscreen()){
-    leaveMouseFrame(true);
-    return;
+  if(unlockedLook.missedExit(now)&&!shortcutGuard.isFullscreen()&&unlockedLook.settleSuspectExit()){
+    // Keep edge turning: the cursor may still be resting inside the edge band.
+    controls.cancelMouseButtons();
+    mouseStats.edgeTimeouts++;
   }
   const dx=unlockedLook.edgeDelta(innerWidth,dt);
   if(!dx||!gameSurfaceActive()||getPointerLockElement()||!self?.alive)return;
@@ -2254,10 +2255,10 @@ function handleMatchBlur(){
     clearGameInput();
     return;
   }
-  // Do not force-release an active or in-flight pointer lock on transient iframe/OS toast/fullscreen blur;
+  // Do not force-release an active or in-flight pointer lock or free-look fallback on transient iframe/OS toast/fullscreen blur;
   // if the user genuinely switched windows, the browser fires pointerlockchange itself.
   const now=performance.now();
-  if(!document.hidden&&(getPointerLockElement()===canvas||now<fullscreenTransitionUntil||pendingLock)){
+  if(!document.hidden&&(getPointerLockElement()===canvas||now<fullscreenTransitionUntil||pendingLock||(dragMousePlaying&&gameSurfaceActive()))){
     if(dragMousePlaying)leaveMouseFrame();
     clearGameInput();mouseFire=false;
     return;

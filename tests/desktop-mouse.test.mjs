@@ -182,9 +182,11 @@ test('match input shares raw deduplication, frame exits, focus and cancellation 
   surface.fire('mousemove',sample);
   surface.fire('mouseup',sample);
   surface.fire('mousemove',{...sample,clientX:800});
+  win.dispatchEvent(Object.assign(new Event('mouseout'),{relatedTarget:null,clientX:400,clientY:220}));
+  win.dispatchEvent(Object.assign(new Event('mouseout'),{relatedTarget:null,clientX:800,clientY:220}));
   win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'touch'}));
   win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'mouse'}));
-  assert.deepEqual(log.splice(0),['untrusted','buttons','drag','confirm','leave','leave']);
+  assert.deepEqual(log.splice(0),['untrusted','buttons','drag','confirm','leave','leave','leave']);
   win.dispatchEvent(new Event('blur'));
   surface.hidden=true;
   surface.fire('visibilitychange');
@@ -198,4 +200,35 @@ test('match input shares raw deduplication, frame exits, focus and cancellation 
   await new Promise(resolve=>setTimeout(resolve,210));
   assert.equal(surface.listeners.size,0);
   assert.deepEqual(log,['blur','hidden','visible','resize']);
+});
+
+test('a suspected exit without a leave notice keeps edge turning and rebases the next sample', () => {
+  const look = new UnlockedMouseLook();
+  // Fast flick that stops inside the right edge band of a cross-origin frame.
+  look.move(450, 300, 900, 600, 100);
+  look.move(870, 300, 900, 600, 120);
+  assert.equal(look.missedExit(1000), false);
+  assert.equal(look.missedExit(1020), true);
+  assert.equal(look.settleSuspectExit(), true);
+  assert.equal(look.missedExit(5000), false, 'settled suspicion must not fire again');
+  assert.equal(look.settleSuspectExit(), false);
+  assert.equal(look.outside, false, 'a suspected exit must not mark the cursor as outside');
+  assert.ok(look.edgeDelta(900, 0.01) > 0, 'edge turning continues while the cursor rests near the edge');
+  // Small movement afterwards is rebased, so a return from outside never flicks.
+  look.move(860, 300, 900, 600, 5100);
+  assert.deepEqual([look.dx, look.dy], [0, 0]);
+  look.move(850, 300, 900, 600, 5120);
+  assert.deepEqual([look.dx, look.dy], [-10, 0]);
+  // A real leave notice still marks the cursor outside and stops edge turning.
+  look.move(880, 300, 900, 600, 5200);
+  look.reset(true);
+  assert.equal(look.outside, true);
+  assert.equal(look.edgeDelta(900, 0.01), 0);
+  look.move(870, 300, 900, 600, 5300);
+  assert.deepEqual([look.dx, look.dy], [0, 0]);
+  look.settleSuspectExit();
+  look.reset();
+  look.move(450, 300, 900, 600, 5400);
+  look.move(470, 300, 900, 600, 5420);
+  assert.deepEqual([look.dx, look.dy], [20, 0], 'reset clears a pending rebase');
 });
