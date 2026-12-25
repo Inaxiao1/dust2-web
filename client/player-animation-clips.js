@@ -12,8 +12,11 @@ export function playerAnimationClips(source) {
   }
   const isUpper=track=>upperBones.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName);
   for(const clip of source.animations){
-    if(native&&clip.name.startsWith('grenade/')){
-      const additive=/\/(idle|crouchIdle)$/.test(clip.name);
+    // Gun recoil stores offsets from the locomotion pose. Treating these as
+    // absolute transforms collapses every upper joint onto the spine.
+    const recoil=/^(rifle|pistol)\/shoot$/.test(clip.name);
+    if(native&&(recoil||clip.name.startsWith('grenade/'))){
+      const additive=recoil||/\/(idle|crouchIdle)$/.test(clip.name);
       const tracks=clip.tracks.filter(isUpper).map(track=>{
         if(!additive||!track.name.endsWith('.scale'))return track;
         // Only the additive overlay needs scale offsets. The source also feeds regular poses.
@@ -21,7 +24,7 @@ export function playerAnimationClips(source) {
         for(let i=0;i<offset.values.length;i++)offset.values[i]-=1;
         return offset;
       });
-      upper.set(clip.name.slice('grenade/'.length),new THREE.AnimationClip(clip.name,clip.duration,tracks,additive?THREE.AdditiveAnimationBlendMode:clip.blendMode));
+      upper.set(recoil?clip.name:clip.name.slice('grenade/'.length),new THREE.AnimationClip(clip.name,clip.duration,tracks,additive?THREE.AdditiveAnimationBlendMode:clip.blendMode));
       continue;
     }
     body.set(clip.name,clip);

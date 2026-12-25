@@ -67,7 +67,7 @@ test('sustained fire restarts a single gesture, stale shots cannot reach another
   for (let i = 0; i < 50; i++) {
     actor.shoot(p.weapon);
     actor.updatePose(p, 0.05, options);
-    assert.equal(actor.current, 'lower/rifle/run_e');
+    assert.equal(actor.current, 'rifle/run_e');
     assert.ok(actor.upperActions['rifle/shoot'].time < 0.15);
   }
   assert.equal(actor.mixer.stats.actions.inUse, 2);
@@ -129,4 +129,25 @@ test('worker rejection falls back, and late results are ignored after cleanup', 
   assert.equal(pool.jobs.size, 0);
   assert.equal(mesh.geometry, full);
   assert.equal(pool.disabled, true);
+});
+
+test('rifle and pistol recoil preserve the head offset while knife attacks replace the pose', () => {
+  const source = characters();
+  const head = new T.Bone();
+  head.name = 'head_0';
+  source.scene.getObjectByName('spine_3').add(head);
+  for (const clip of source.animations) {
+    const offset = /^(rifle|pistol)\/shoot$/.test(clip.name) ? 0 : 0.3;
+    clip.tracks.push(new T.VectorKeyframeTrack('head_0.position', [0], [offset, 0, 0]));
+  }
+  const actor = new PlayerModel('CT', null, null, { source, weaponId: null });
+  for (const weapon of ['ak47', 'deagle', 'knife']) {
+    const state = { ...p, vx: 0, weapon };
+    actor.updatePose(state, 0.25, options);
+    actor.shoot(weapon);
+    actor.updatePose(state, 0.2, options);
+    assert.ok(Math.abs(actor.model.getObjectByName('head_0').position.x - 0.3) < 1e-5, weapon);
+    assert.equal(actor.current.startsWith('lower/'), weapon === 'knife');
+  }
+  actor.dispose();
 });

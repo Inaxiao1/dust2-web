@@ -259,7 +259,8 @@ export class PlayerModel{
     const moving=Math.hypot(p.vx,p.vz)>.7;
     let animation=this.nativeAgent?choosePlayerAnimation(p,getWeapon(p.weapon)):!p.alive?'Death':moving?(p.weapon==='knife'?'Run':'Run_Shoot'):(p.weapon==='knife'?'Idle_Sword':'Idle_Gun_Pointing');
     const gesture=this.nativeAgent&&this.weaponGesture(p,animation);
-    if(gesture||(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0)))animation='lower/'+animation;
+    const replacesUpper=gesture&&this.clips.upper.get(this.upperName).blendMode!==THREE.AdditiveAnimationBlendMode;
+    if(replacesUpper||(this.nativeAgent&&p.alive&&UTILITY_IDS.includes(p.weapon)&&(p.grenadeState?.state==='primed'||this.throwRemaining>0)))animation='lower/'+animation;
     this.animate(animation);
     if(!gesture)this.updateGrenadePose(p,dt);
     if(this.mixer)this.advanceAnimations(dt);
