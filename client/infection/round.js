@@ -450,7 +450,7 @@ export function createInfectionRound({
       map: { metersPerSourceUnit: 1, overview: { size: side, scale: step, pos_x: left, pos_y: -top } },
     };
   }
-  function hud(wins) {
+  function hud(wins, totalRounds) {
     const spec = config.catalog[me.role],
       kit = meData?.kit,
       slot = kit?.slots[kit.slot],
@@ -464,7 +464,7 @@ export function createInfectionRound({
     );
     const phaseText =
       '第 ' +
-      state.round +
+      state.round + (totalRounds ? '/' + totalRounds : '') +
       ' 局　' +
       (warm
         ? '准备阶段'
@@ -539,6 +539,10 @@ export function createInfectionRound({
     if (state.winner)
       message =
         { survivors: '幸存方获胜', infected: '感染方获胜', draw: '平局' }[state.winner] + ' · 即将换局';
+    if (state.winner && state.round === totalRounds) {
+      const result = wins.survivors === wins.infected ? '双方战平' : wins.survivors > wins.infected ? '人类获胜' : '感染者获胜';
+      message = result + ' · ' + wins.survivors + ' : ' + wins.infected + (wins.draw ? ' · ' + wins.draw + ' 平' : '') + ' · 即将返回大厅';
+    }
     banner(message);
     if ($('hud').dataset.side !== spec.base) $('hud').dataset.side = spec.base;
     $('round-time').classList.toggle('danger', !warm && state.remaining <= 20);
@@ -706,7 +710,7 @@ export function createInfectionRound({
       camera.position.set(me.x, me.y + me.height - 0.17, me.z);
     }
     prediction.expire(performance.now());
-    hud(msg.wins);
+    hud(msg.wins, msg.totalRounds);
     const listener = observedPlayer();
     sound.update(state, me, listener === me ? input.angles.yaw : listener.yaw, teamOf, waiting, listener);
     for (const e of state.events || []) {

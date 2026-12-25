@@ -38,7 +38,14 @@ export const modeDefinitions = [
   {
     id: 'infection',
     label: '生化对抗',
-    summary: '16 人 · 感染与生存',
+    summary: '16 人 · 打满 5 / 9 / 13 回合',
+    fixedRounds: true,
+    quickTarget: 9,
+    targetLabel: '总回合数',
+    unit: '回合',
+    shortUnit: '回合',
+    savedTarget: 'customInfectionTarget',
+    targets: [[5], [9], [13]],
     autoRoster: true,
     capacity: 16,
     hint: '人机自动补位',
@@ -55,28 +62,28 @@ export function createModeRegistry(definitions) {
       if (
         !Number.isSafeInteger(value) ||
         value <= 0 ||
-        !Number.isSafeInteger(timeMinutes) ||
-        timeMinutes <= 0
+        (!def.fixedRounds && (!Number.isSafeInteger(timeMinutes) || timeMinutes <= 0))
       )
         throw Error('Invalid target in ' + id);
       return Object.freeze({
         value,
         timeMinutes,
         label: value + ' ' + def.unit,
-        sub: '限时 ' + timeMinutes + ' 分钟',
+        sub: def.fixedRounds ? '打满全部回合' : '限时 ' + timeMinutes + ' 分钟',
       });
     });
     if (new Set(options.map((o) => o.value)).size !== options.length)
       throw Error('Duplicate target in ' + id);
     if (!options.length && !(Number.isInteger(def.capacity) && def.capacity > 0))
       throw Error('Missing capacity in ' + id);
+    const preferred = options.find(o => o.value === def.quickTarget) || options[0];
     modes[id] = Object.freeze({
       ...def,
       offline: !!def.offline,
       pool: def.pool ?? id,
       options: Object.freeze(options),
-      quickTarget: options[0]?.value,
-      info: options[0] || Object.freeze({ label: def.capacity + ' 人', sub: def.hint || def.summary }),
+      quickTarget: preferred?.value,
+      info: preferred || Object.freeze({ label: def.capacity + ' 人', sub: def.hint || def.summary }),
     });
   }
   const ids = Object.freeze(Object.keys(modes));

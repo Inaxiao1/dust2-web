@@ -1396,7 +1396,7 @@ function syncCustomUI() {
   const targetLabel = $('customWinTargetLabel');
   if (targetLabel) targetLabel.textContent = rule.targetLabel || '';
   const timeNote = $('customTimeLimitNote');
-  if (timeNote && targetOpts.length) timeNote.textContent = `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
+  if (timeNote && targetOpts.length) timeNote.textContent = rule.fixedRounds ? `打满 ${curTarget} 回合 · 平局计入总回合数` : `房间上限 ${curOpt.timeMinutes} 分钟 · 超时按比分结算`;
   const targetRow = $('customWinTargetRow');
   if (targetRow) {
     targetRow.replaceChildren(...targetOpts.map(opt => {

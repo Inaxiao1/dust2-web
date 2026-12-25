@@ -400,6 +400,7 @@ function recoverConnection(event,options){
 }
 
 function infectionMatch(){
+  const totalRounds=Number(new URLSearchParams(location.search).get('winTarget'));
   let round,entry,room,weapon=infectionWeapon,seat,watchdog,inputTimer,lastFrame;
   function disconnect(){
     clearInterval(inputTimer);
@@ -449,6 +450,7 @@ function infectionMatch(){
     lastFrame=performance.now();
     bindJoin(ws,entry,token=>{
       send({...joinFields(round.touch,token),mode:'infection',version:infectionProtocol,
+        ...(!room&&isAllowedWinTarget('infection',totalRounds)?{winTarget:totalRounds}:{}),
         room,existing:!!room,resumeToken:resume,resumeOnly:Boolean(seat&&matchSession.recovering),weapon,password:pendingRoomPassword});
     });
     receivePackets(ws,async msg=>{
@@ -469,6 +471,7 @@ function infectionMatch(){
         if(!confirmed){finish(true);location.replace(lobbyHref());return;}
         return connect();
       }
+      if(msg.type==='matchEnded'){finish(true);location.replace(lobbyHref());return;}
       if(msg.type==='welcome'){
         const incompatible=compatibilityError(msg);
         if(incompatible)return round.stop(incompatible);

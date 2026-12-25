@@ -1,3 +1,4 @@
+import { normalizeWinTarget } from '../../shared/match-rules.js';
 import { say } from '../team-social.js';
 import { infectionRadio } from '../../shared/infection.js';
 import { afkLimits, initAfkState, resetAfkState, isActiveInputMessage, advanceAfk } from '../afk.js';
@@ -15,6 +16,7 @@ export class Room {
   constructor(
     key,
     {
+      winTarget,
       password = '',
       antiCheat = null,
       telemetry = null,
@@ -24,6 +26,7 @@ export class Room {
     }
   ) {
     this.key = key;
+    this.totalRounds = normalizeWinTarget('infection', winTarget);
     this.password = password;
     this.antiCheat = antiCheat;
     this.telemetry = telemetry;
@@ -219,8 +222,11 @@ export class Room {
   holdsSeat(token) {
     return this.peers.has(token);
   }
+  get complete() {
+    return this.round >= this.totalRounds && Boolean(this.match.state.winner);
+  }
   get joinable() {
-    return this.peers.size < this.match.actors.size;
+    return !this.complete && this.peers.size < this.match.actors.size;
   }
   directoryEntry() {
     const capacity = this.match.actors.size;
@@ -233,7 +239,8 @@ export class Room {
       bots: capacity - humans,
       locked: Boolean(this.password),
       joinable: this.joinable,
-      phase: this.match.state.phase,
+      winTarget: this.totalRounds,
+      phase: this.complete ? 'matchEnded' : this.match.state.phase,
       round: this.round,
     };
   }
@@ -408,7 +415,10 @@ export class Room {
   }
   advance() {
     this.frame++;
-    if (this.restart !== null && this.frame >= this.restart) this.start();
+    if (this.restart !== null && this.frame >= this.restart) {
+      if (this.complete) return;
+      this.start();
+    }
     // Return an expired warmup seat to its bot before advancing the round.
     this.lifetime.prune();
     this.match.step();
@@ -470,6 +480,7 @@ export class Room {
           type: 'frame',
           state,
           me: peer.waiting ? null : this.match.personal(peer.id),
+          totalRounds: this.totalRounds,
           wins: this.wins,
           waiting: peer.waiting,
         })

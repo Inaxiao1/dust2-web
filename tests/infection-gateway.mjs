@@ -74,7 +74,7 @@ test(
     const preferred = await sameMap('any','de_pyramid');
     assert.equal(preferred.mode,'infection');
     assert.equal(preferred.mapId,'de_pyramid');
-    assert.doesNotMatch(preferred.joinUrl,/winTarget/);
+    assert.match(preferred.joinUrl,/winTarget=9/);
     for (const [mode, map] of [['defuse','de_pyramid'],['infection','de_dust2'],['any','de_unknown']]) {
       const rejected = await sameMap(mode,map);
       assert.equal(rejected.unavailable,true);
@@ -83,7 +83,7 @@ test(
     const create = await quick('infection');
     assert.equal(create.action, 'create');
     assert.equal(create.mapId, 'de_pyramid');
-    assert.doesNotMatch(create.joinUrl, /winTarget/);
+    assert.match(create.joinUrl, /winTarget=9/);
     const routing = await json('play/de_pyramid/private-map.json?node=local&room=AB1234');
     assert.equal(routing.mapId, 'de_pyramid');
     assert.ok(Array.isArray(routing.wsOrigins));
@@ -120,7 +120,7 @@ test(
     assert.equal(gone.code, 'ROOM_GONE');
     assert.equal((await json('rooms.json')).totalRooms, 0);
     const password = 'local-test-239';
-    const owner = await join({ password, playerUid: 'toy.gateway.test' });
+    const owner = await join({ password, winTarget: 5, playerUid: 'toy.gateway.test' });
     assert.equal(owner.type, 'welcome');
     assert.match(owner.room, /^[A-F0-9]{6}$/);
     const client = sockets.at(-1);
@@ -145,6 +145,7 @@ test(
     assert.equal(result.room.locked, true);
     assert.equal(result.room.humans, 2);
     assert.equal(result.room.capacity, 16);
+    assert.equal(result.room.winTarget, 5);
     assert.ok(!JSON.stringify(result).includes(password));
     assert.ok(!JSON.stringify(result).includes(owner.resumeToken));
     assert.equal((await quick('infection')).action, 'create');

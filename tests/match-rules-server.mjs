@@ -149,7 +149,7 @@ test('real sockets enforce owner-only bot changes and drop message bounds',{time
 
 test('configurable defuse targets (5/10/16) swap at halfRounds, win at target, and enter MR3 overtime',()=>{
   assert.deepEqual([...DEFUSE_WIN_TARGETS],[5,10,16]);
-  assert.deepEqual(QUICK_JOIN_WIN_TARGETS,{defuse:5,deathmatch:40});
+  assert.deepEqual(QUICK_JOIN_WIN_TARGETS,{defuse:5,deathmatch:40,infection:9});
   for(const [target,expectedLimit] of [[5,900],[10,1500],[16,2100]]){
     const half=target-1,regMax=half*2,otTarget=half+4;
     assert.equal(roomTimeLimitSeconds('defuse',target),expectedLimit);

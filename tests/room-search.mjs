@@ -69,7 +69,7 @@ test('same-map search handles role-specific maps and newly registered modes with
     [{ id: 'de_test', modes: ['practice'] }, 'practice'],
   ]) {
     const search = new SameMapSearch({ map, mode, registry, createOnMiss: true, lookup: null });
-    assert.deepEqual(await search.next('LOST99'), { action: 'create', mode, mapId: map.id });
+    assert.deepEqual(await search.next('LOST99'), { action: 'create', mode, mapId: map.id, ...(mode === 'infection' ? {winTarget: 9} : {}) });
     const miss = new SameMapSearch({ map, mode, registry, lookup: null });
     assert.equal(await miss.next('LOST99'), null);
   }

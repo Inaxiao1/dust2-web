@@ -928,3 +928,24 @@ test('team radio follows conversion, enforces presets and rate limits, and hides
   assert.ok(frame.includes(a.reportId));
   assert.ok(!frame.includes(a.secret));
 });
+
+test('fixed series count draws, never clinch early and never start an extra round', async () => {
+  const map = await loadMap('depot', root);
+  for (const winTarget of [5, 9, 13, undefined, 7]) {
+    const room = new Room('SERIES', { map, winTarget });
+    const total = [5,13].includes(winTarget) ? winTarget : 9;
+    assert.equal(room.directoryEntry().winTarget, total);
+    for (let i = 1; i <= total; i++) {
+      assert.equal(room.round, i);
+      room.match.state = { ...room.match.state, phase: 'ended', winner: i === total ? 'draw' : 'survivors' };
+      room.advance();
+      assert.equal(room.complete, i === total);
+      assert.equal(room.joinable, i < total);
+      assert.equal(room.directoryEntry().phase === 'matchEnded', i === total);
+      room.frame = room.restart - 1;
+      room.advance();
+    }
+    assert.equal(room.round, total);
+    assert.deepEqual(room.wins, {survivors: total-1, infected: 0, draw: 1});
+  }
+});

@@ -57,7 +57,7 @@ test('only enabled maps with present assets can publish metadata, never worker c
   assert.throws(() => localModeMaps({ ...opts, reserved: new Set([map.id]) }));
 });
 
-test('lobby targets agree with server timeouts, legacy regulation preserved and auto roster has no score goal', () => {
+test('lobby targets agree with server timeouts, legacy regulation preserved and fixed rounds have no time cap', () => {
   for (const id of ['deathmatch', 'defuse']) {
     const { options } = matchModes.modes[id];
     assert.equal(QUICK_JOIN_WIN_TARGETS[id], options[0].value);
@@ -67,7 +67,8 @@ test('lobby targets agree with server timeouts, legacy regulation preserved and 
     }
   }
   assert.equal(roomTimeLimitSeconds('defuse', 13), 1800);
-  assert.equal(isAllowedWinTarget('infection', 5), false);
+  for (const n of [5,9,13]) assert.ok(isAllowedWinTarget('infection',n));
+  assert.equal(isAllowedWinTarget('infection',7),false);
   assert.equal(roomTimeLimitSeconds('infection', 5), undefined);
   const params = matchModes.createParams(
     'infection',
@@ -75,7 +76,7 @@ test('lobby targets agree with server timeouts, legacy regulation preserved and 
     { primary: 'ak47' }
   );
   assert.equal(params.get('primary'), 'nova');
-  assert.equal(params.has('winTarget'), false);
+  assert.equal(params.get('winTarget'), '9');
 });
 
 test('quick creation respects map bindings, exact modes and unscored modes with no extra routing code', () => {

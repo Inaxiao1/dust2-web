@@ -95,7 +95,7 @@ try {
   const origin = 'http://127.0.0.1:' + host.port;
   await page.route(origin + '/perf/', (route) => route.fulfill({ contentType: 'text/html', body: 'Lobby' }));
   await useMatchBuild(page, origin);
-  await page.goto(origin + '/play.html?map=de_pyramid&matchMode=infection&autostart=1');
+  await page.goto(origin + '/play.html?map=de_pyramid&matchMode=infection&autostart=1&winTarget=13');
   await page.tap('#resume-button');
   await page.waitForSelector('#identity:not(:empty)');
   await page.waitForLoadState('networkidle');
@@ -104,12 +104,12 @@ try {
   const socket = peer.socket;
   const phase = (n, text) =>
     page.waitForFunction(
-      ([n, text]) => document.querySelector('#phase').textContent.includes('第 ' + n + ' 局　' + text),
+      ([n, text]) => document.querySelector('#phase').textContent.includes('第 ' + n + '/13 局　' + text),
       [n, text],
       { timeout: 10000 }
     );
   let listenerBaseline;
-  for (let n = 1; n <= 10; n++) {
+  for (let n = 1; n <= 13; n++) {
     await phase(n, '准备阶段');
     assert.equal(room.round, n);
     assert.equal(peer.socket, socket);
@@ -131,21 +131,18 @@ try {
     assert.ok([...m.actors.values()].some((a) => a.spec.claw));
     while (!m.state.winner && m.frames < limit) m.step();
     assert.ok(m.state.winner);
-    await page.waitForFunction(() =>
-      document.querySelector('#center-message').textContent.includes('即将换局')
+    await page.waitForFunction(expected =>
+      document.querySelector('#center-message').textContent.includes(expected), n === 13 ? '即将返回大厅' : '即将换局'
     );
     assert.equal(
       Object.values(room.wins).reduce((a, b) => a + b, 0),
       n
     );
     // Only shorten the intermission after the client has seen settlement.
-    room.restart = room.frame + 1;
+    if (n < 13) room.restart = room.frame + 1;
   }
-  await phase(11, '准备阶段');
-  assert.equal(peer.socket, socket);
-  assert.equal(await sample(11), listenerBaseline);
-  await page.tap('#touch-controls [data-action=menu]');
-  await page.tap('#leave-button');
+  assert.equal(room.complete, true);
+  assert.equal(room.joinable, false);
   await page.waitForURL(origin + '/perf/');
   for (let i = 0; i < 30 && host.rooms.size; i++) await pause(100);
   assert.equal(host.rooms.size, 0);
@@ -153,7 +150,7 @@ try {
   console.log('after leave', await cdp.send('Memory.getDOMCounters'));
   assert.ok((await cdp.send('Memory.getDOMCounters')).jsEventListeners <= listenerBaseline);
   assert.deepEqual(errors, []);
-  console.log('Completed 10 rotations, room reclaimed', room.wins);
+  console.log('Completed 13 rounds, room reclaimed', room.wins);
 } finally {
   host?.close();
   await browser.close();

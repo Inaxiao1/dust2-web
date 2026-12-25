@@ -20,7 +20,7 @@ export const QUICK_JOIN_WIN_TARGETS = Object.freeze(Object.fromEntries(scoredMod
 
 // Room hard-termination countdowns (seconds), calibrated from production room durations
 // (215 live rooms: defuse MR12 avg 11.6m / p90 29.9m; deathmatch 100 avg 8.3m / p90 16.0m / max AFK 54.9m).
-export const ROOM_TIME_LIMIT_SECONDS = Object.freeze(Object.fromEntries(scoredModes.map(id=>{
+export const ROOM_TIME_LIMIT_SECONDS = Object.freeze(Object.fromEntries(scoredModes.filter(id=>!matchModes.modes[id].fixedRounds).map(id=>{
   const seconds=Object.fromEntries(matchModes.modes[id].options.map(o=>[o.value,o.timeMinutes*60]));
   if(id==='defuse')seconds[MATCH_RULES.regulationWinTarget]=1800;
   return [id,Object.freeze(seconds)];
@@ -32,6 +32,7 @@ export function botCount(value, fallback = 6) { return Number.isInteger(value) &
 
 export function isAllowedWinTarget(mode, value) {
   const n = Number(value);
+  if (matchModes.modes[mode]?.fixedRounds) return matchModes.modes[mode].options.some(o=>o.value===n);
   return Number.isInteger(n) && Object.hasOwn(ROOM_TIME_LIMIT_SECONDS[mode] ?? {}, n);
 }
 

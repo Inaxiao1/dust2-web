@@ -317,7 +317,7 @@ async function createHost({
           }
           if (!room) {
             if (rooms.size >= maxRooms) throw Error('服务器当前房间数量已达上限');
-            room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password, antiCheat, telemetry });
+            room = new Room(newRoomCode(rooms), { map, nav, catalog, roster, password, winTarget: join.winTarget, antiCheat, telemetry });
           }
           const clientIpHash = gateway && /^[a-f0-9]{12}$/.test(request.headers['x-cs2-client-ip-hash'])
             ? request.headers['x-cs2-client-ip-hash'].slice(0, 16)
@@ -391,7 +391,17 @@ async function createHost({
       }
     },
     // Actors still advance during the grace period, even when the room is empty.
-    active: (room, key, wall) => !retireVacantRoom(rooms, key, room, wall),
+    active: (room, key, wall) => {
+      if (!room.complete || room.restart === null || room.frame < room.restart)
+        return !retireVacantRoom(rooms, key, room, wall);
+      rooms.delete(key);
+      for (const { socket } of room.peers.values()) {
+        if (socket?.readyState !== 1) continue;
+        socket.send(JSON.stringify({ type: 'matchEnded', wins: room.wins }));
+        socket.close(1000, '本场已结束');
+      }
+      return false;
+    },
     advance: (room) => room.advance(),
     publish: (room, wall) => room.publish(wall),
     onError(err, room, key) {
