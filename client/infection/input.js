@@ -100,7 +100,7 @@ export function controls({
     out = {};
   function refreshMouse() {
     recovery.button.hidden = !live() || touch.enabled || locked() || fallback;
-    recovery.outside.hidden = !live() || !fallback || !unlocked.outside;
+    recovery.outside.hidden = !live() || touch.enabled || !fallback || !unlocked.outside;
   }
   const motion = new MobileAim({ storage: preferences, raycast });
   const bind = (a) => formatBinding(keys.bindings[a]?.[0]);
@@ -112,6 +112,7 @@ export function controls({
       touch.setActive(false);
       send();
       if (locked()) exitDocumentPointerLock();
+      refreshMouse();
     },
     onClose() {
       if (!live()) return;
@@ -154,7 +155,8 @@ export function controls({
         return;
       }
       if (action === 'menu' && pressed) {
-        pause(!paused);
+        if (!$('buy-menu').hidden) buy();
+        else pause(!paused);
         return;
       }
       if (action === 'scoreboard') {
@@ -201,7 +203,13 @@ export function controls({
     storage: preferences,
     getFov: fov,
     onMode(enabled) {
-      if (!enabled) motion.clear();
+      if (enabled) {
+        fallback = false;
+        unlocked.reset();
+        if (locked()) exitDocumentPointerLock();
+      } else {
+        motion.clear();
+      }
       onMode(enabled);
       if (touch) refreshMouse();
     },
@@ -307,6 +315,10 @@ export function controls({
     unlock();
     if (touch.enabled) {
       motion.authorize({ once: true }).catch(() => {});
+      return;
+    }
+    if (!live()) {
+      refreshMouse();
       return;
     }
     if (preferFallback && !allowFallback) {
@@ -434,6 +446,7 @@ export function controls({
   }
   function onMouseDown(e) {
     if (!live() || touch.enabled || locked()) return;
+    canvas.focus?.({ preventScroll: true });
     if (!fallback) {
       if (e.button === 0 && e.target === canvas) {
         e.preventDefault();
@@ -610,10 +623,14 @@ export function controls({
     shop(open) {
       if (!active) return;
       reset({ keepPointer: !open });
-      if (paused) return;
+      if (paused) {
+        refreshMouse();
+        return;
+      }
       touch.setActive(!open);
       if (open) {
         if (locked()) exitDocumentPointerLock();
+        refreshMouse();
       } else if (touch.enabled || locked()) {
         refreshMouse();
       } else if (preferFallback) {

@@ -12,6 +12,7 @@ import { applyDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { loadMap, maps, clearLine } from '../server/infection/maps.js';
 import { InfectionMatch } from '../server/infection/match.js';
 import { Room } from '../server/infection/rooms.js';
+import { roomAdmissionError } from '../server/room-access.js';
 import { navigation } from '../server/infection/bots.js';
 import { launch } from '../server/infection/host.js';
 import { createAntiCheat } from '../server/anti-cheat.js';
@@ -983,4 +984,58 @@ test('host matchEnded releases seats cleanly without reserving reconnect grace',
   assert.equal(host.rooms.size, 0);
   assert.equal(room.peers.size, 0);
   assert.equal(room.lifetime.held.size, 0);
+});
+
+test('expired resumeToken is pruned before room admission checks password or finalRoundLive', async () => {
+  const map = await loadMap('depot', root);
+  const room = new Room('LOCK05', { map, password: 'secret', winTarget: 5 });
+  const sock = () => ({ readyState: 1, bufferedAmount: 0, send() {} });
+  const owner = room.connect(sock(), { version: protocol });
+  assert.ok(owner);
+  const s1 = sock();
+  const guest1 = room.connect(s1, { version: protocol });
+  const s2 = sock();
+  const guest2 = room.connect(s2, { version: protocol });
+
+  // Move room into final live round (!room.joinable) without background loop interference.
+  room.round = 5;
+  while (room.match.state.phase === 'warmup') room.match.step();
+  assert.equal(room.joinable, false);
+
+  // Abnormal disconnect puts both guests into reconnect grace.
+  room.disconnect(guest1, s1, false);
+  room.disconnect(guest2, s2, false);
+  assert.equal(room.lifetime.held.size, 2);
+
+  // 1) Unexpired resumeToken still bypasses password & finalRoundLive and reclaims the same seat.
+  assert.equal(
+    roomAdmissionError(room, { resumeToken: guest1.secret, existing: true, password: '' }),
+    null
+  );
+  const resumed = room.connect(sock(), { version: protocol, resumeToken: guest1.secret });
+  assert.equal(resumed.id, guest1.id);
+
+  // 2) Expire guest2's reservation and check admission synchronously BEFORE room.advance() runs prune().
+  const heldEntry = room.lifetime.held.get(guest2.secret);
+  assert.ok(heldEntry);
+  heldEntry.expiresAt = room.lifetime.clock() - 1;
+  assert.equal(room.peers.has(guest2.secret), true, 'peer is still in map prior to admission check');
+
+  // Even on a joinable locked room, expired token must require password and prune the stale peer.
+  room.round = 4;
+  assert.equal(room.joinable, true);
+  const pwErr = roomAdmissionError(room, { resumeToken: guest2.secret, existing: true, password: '' });
+  assert.equal(pwErr?.code, 'PASSWORD_REQUIRED');
+  assert.equal(room.peers.has(guest2.secret), false, 'stale peer was pruned during admission check');
+
+  // Re-reserve and expire on final live round: even with right password, expired token hits ROOM_UNAVAILABLE.
+  const s3 = sock();
+  const guest3 = room.connect(s3, { version: protocol });
+  room.round = 5;
+  assert.equal(room.joinable, false);
+  room.disconnect(guest3, s3, false);
+  room.lifetime.held.get(guest3.secret).expiresAt = room.lifetime.clock() - 1;
+  const fullErr = roomAdmissionError(room, { resumeToken: guest3.secret, existing: true, password: 'secret' });
+  assert.equal(fullErr?.code, 'ROOM_UNAVAILABLE');
+  assert.equal(room.peers.has(guest3.secret), false);
 });

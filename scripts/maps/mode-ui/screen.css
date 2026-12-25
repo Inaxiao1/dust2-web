@@ -1911,20 +1911,48 @@ html.arena-theme {
 .cs-map-grid.single-map { grid-template-columns: 1fr; }
 .cs-map-grid.single-map .cs-map-card { aspect-ratio: 16/9; max-height: 42dvh; padding: 12px; }
 .cs-map-grid.single-map .cs-map-card strong { font-size: clamp(14px, 1.35vw, 20px); }
-@media (max-height: 490px) {
-  #customModal.auto-roster .cs-modal-col { gap: 8px; }
-  #customModal.auto-roster .cs-field { gap: 4px; }
-  #customModal.auto-roster .cs-choice { min-height: 34px; padding-block: 5px; text-align: center; align-items: center; }
-  #customModal.auto-roster .cs-choice small,
-  #customModal.auto-roster .cs-modal-col[data-accent="gold"] > h3 { display: none; }
-  #customModal.auto-roster .cs-input { height: 34px; padding-block: 5px; }
-  #primaryChoices .cs-seg { padding-block: 5px; }
-}
-
 /* Keep the password and launch controls in view as the arsenal grows. */
 #customModal.auto-roster #primaryChoices {
   overflow-y: auto;
   max-height: clamp(74px, 19dvh, 190px);
   grid-auto-rows: minmax(34px, auto);
   overscroll-behavior: contain;
+}
+@media (max-width: 900px) and (min-height: 501px) {
+  #customModal.auto-roster .cs-modal-columns { gap: 12px; }
+  #customModal.auto-roster .cs-modal-col { gap: 10px; }
+  #customModal.auto-roster .cs-field { gap: 5px; }
+  #customModal.auto-roster .cs-map-grid.single-map .cs-map-card {
+    aspect-ratio: 2.6 / 1;
+    max-height: 124px;
+    padding: 10px 12px;
+  }
+}
+@media (max-width: 600px) and (min-height: 501px) {
+  #customModal.auto-roster .cs-choice { padding: 8px 6px; text-align: center; align-items: center; }
+  #customModal.auto-roster .cs-choice small { display: none; }
+  #customModal.auto-roster .cs-modal-footer { margin-top: 10px; padding-top: 8px; }
+}
+@media (max-height: 490px) {
+  #customModal.auto-roster .cs-modal-card { padding: 8px 14px; }
+  #customModal.auto-roster .cs-modal-close { padding: 5px 12px; }
+  #customModal.auto-roster .cs-modal-columns { margin-top: 6px; gap: 12px; }
+  #customModal.auto-roster .cs-modal-col { gap: 5px; }
+  #customModal.auto-roster .cs-field { gap: 2px; }
+  #customModal.auto-roster .cs-choice { min-height: 30px; padding-block: 4px; text-align: center; align-items: center; }
+  #customModal.auto-roster .cs-choice small,
+  #customModal.auto-roster .cs-seg.cs-seg-target small,
+  #customModal.auto-roster .cs-field-note,
+  #customModal.auto-roster .cs-modal-col[data-accent="gold"] > h3 { display: none; }
+  #customModal.auto-roster .cs-seg.cs-seg-target { min-height: 30px; padding: 4px 6px; align-items: center; }
+  #customModal.auto-roster .cs-input { height: 30px; padding-block: 4px; }
+  #customModal.auto-roster #primaryChoices {
+    max-height: clamp(58px, 16dvh, 190px);
+    grid-auto-rows: minmax(28px, auto);
+  }
+  #primaryChoices .cs-seg { padding-block: 4px; }
+  #customModal.auto-roster .cs-modal-footer { margin-top: 6px; padding-top: 6px; flex-wrap: nowrap; }
+  #customModal.auto-roster .cs-modal-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #customModal.auto-roster .cs-modal-actions { width: auto; flex: none; }
+  #customModal.auto-roster .cs-btn-gold { width: auto; min-width: 124px; min-height: 32px; padding: 0 14px; }
 }

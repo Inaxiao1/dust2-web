@@ -581,8 +581,10 @@ const mouseStats={locks:0,losses:0,failures:0,lastFailure:null,lastLoss:null,mov
 let lastMouseMoveAt=null,lastMouseAppliedAt=null;
 const inEmbeddedIframe=(()=>{try{return globalThis.self!==globalThis.top;}catch{return true;}})();
 const crossOriginFrame=inEmbeddedIframe&&(()=>{
-  try{return Array.from(location.ancestorOrigins||[]).some(origin=>origin!==location.origin);}
-  catch{return false;}
+  try{
+    if(location.ancestorOrigins)return Array.from(location.ancestorOrigins).some(origin=>origin!==location.origin);
+    return !globalThis.frameElement||globalThis.top.location.origin!==location.origin;
+  }catch{return true;}
 })();
 const platformUnadjustedEligible=shouldTryUnadjustedPointerLock(globalThis.navigator?.userAgent||'',{inIframe:inEmbeddedIframe});
 let unadjustedLockSupported=platformUnadjustedEligible,unadjustedLockVerified=false,activeLockMode='none';
@@ -2198,6 +2200,7 @@ function handleCanvasMouseDown(e){
     return;
   }
   if(!dragMousePlaying||getPointerLockElement()===canvas||!gameSurfaceActive())return;
+  focusGameCanvas();
   unlockedLook.move(e.clientX,e.clientY,innerWidth,innerHeight);
   mouseRecovery.outside.hidden=true;
   if(e.button===1)e.preventDefault();

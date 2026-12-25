@@ -308,7 +308,7 @@ export function bindMatchInput({
     if (dragging() && e.isTrusted && !e.buttons && inside(e)) look.confirmInside();
   });
   listen(window, 'mouseout', e => {
-    if (!e.relatedTarget && !(e.clientX > 0 && e.clientX < innerWidth - 1 && e.clientY > 0 && e.clientY < innerHeight - 1))
+    if (!e.relatedTarget && !(e.clientX > 0 && e.clientX < innerWidth && e.clientY > 0 && e.clientY < innerHeight))
       onLeave();
   });
   listen(window, 'pointercancel', e => { if (e.pointerType === 'mouse') onLeave(); });

@@ -183,7 +183,8 @@ export const ready=bootstrap().then(async module=>{
  if(!module)return null;
  for(const button of document.querySelectorAll('[data-enable-after-map]'))button.disabled=false;
  if(directoryRoute){
-  const target=consumeDirectoryJoin(new URL(location.href),replaceRoomUrl);
+  const isInfection=globalThis.__DUST2_PRIVATE_MAP__?.mode==='infection';
+  const target=consumeDirectoryJoin(new URL(location.href),isInfection?()=>{}:replaceRoomUrl);
   if(target){
    await module.joinDirectoryRoom({...target,autoSwitch:true},true);
   }else{

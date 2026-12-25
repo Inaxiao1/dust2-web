@@ -111,16 +111,18 @@ export function createInfectionRound({
     location.replace(lobbyHref());
   }
   function toggleBuy() {
-    if (!connected || !me || waiting) return;
-    if (config?.catalog?.[me.role]?.gun !== true) {
-      notice('感染者不能购买枪械');
-      return;
-    }
-    if ($('buy-menu').hidden && meData?.buyAllowed !== true) {
-      notice(meData?.buyReason || '开战后不能购买或更换武器');
-      return;
-    }
     const opening = $('buy-menu').hidden;
+    if (opening) {
+      if (!connected || !me || waiting) return;
+      if (config?.catalog?.[me.role]?.gun !== true) {
+        notice('感染者不能购买枪械');
+        return;
+      }
+      if (meData?.buyAllowed !== true) {
+        notice(meData?.buyReason || '开战后不能购买或更换武器');
+        return;
+      }
+    }
     $('buy-menu').hidden = !opening;
     $('pause-menu').hidden = true;
     input.shop(opening);
@@ -667,7 +669,6 @@ export function createInfectionRound({
       lastEvent = 0;
       observation.reset();
       models.reset();
-      if (input.chat.opened) input.chat.close();
       input.chat.reset();
       sound.reset();
       display.reset();

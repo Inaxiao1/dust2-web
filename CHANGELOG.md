@@ -2,6 +2,15 @@
 
 开发记录按日期列出本地改动和验证结果。只有在确认对应版本已发布后才填写上线时间。旧版的测试数量和公网记录适用于当时的构建。
 
+## 跨模式联动回归修复：移动端弹窗、生化进房重试与遮罩输入（本地）
+
+- 适配移动端横屏（`667×375`、`844×390`）与窄屏竖屏（`390×844`）下的生化自建房弹窗，避免新增回合数选项后密码框被底部按钮遮挡裁剪。
+- 保留生化目录进房在 `welcome` 前的 `matchMode=infection` 等 URL 参数，防止资源失败点击重试重载后报“该地图仅支持生化联机”；生化回合切换直接调用 `chat.reset()` 避免误触锁鼠。
+- 统一生化模式商店/聊天/切触屏时的鼠标状态：打开商店或聊天即时隐藏 `#mouse-recovery` 与出框提示，商店开启时按 `Esc` 优先关店不叠开暂停菜单，`lock()` 增加 `live()` 守卫，自由视角点击画布恢复键盘焦点。
+- 生化服务端 `hasValidResumeToken` 与 `holdsSeat` 校验前先行清理过期席位，避免过期 `resumeToken` 在下一次 tick 清理前绕过房间密码或终局准入限制。
+- 补全 Firefox 跨域 iframe 检测回退、高分屏 `window.mouseout` 边界判定、审核后台缺失节点名兜底，并改造 `scripts/qa-match-page.mjs` 通过真实 `127.0.0.1` 静态服务转发以兼容 Chrome 159 Local Network Access 策略。
+- 验证：生产构建、逻辑检查与全量单测 1187 通过 / 13 跳过 / 0 失败；Chrome 159 全套自动化 QA（`qa-infection-lobby`、`qa-infection-rounds`、`qa-infection-actors`、`qa-infection`、`qa-match-touch`、`qa-match-session`、`qa-room-search`、`playwright-mouse-recovery-qa` 跨域自由视角+原生锁鼠，以及进房重载/关店/聊天边界专项）全部通过。
+
 ## 三模式鼠标边缘转向、失焦保持与锁鼠恢复统一（本地）
 
 - 跨域嵌入页自由视角停在左右边缘持续转向时，超时仅取消可能遗留在框外的按住开火并重置下次进入基线，不再误判出界断转。

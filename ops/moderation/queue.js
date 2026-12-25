@@ -41,7 +41,7 @@ export function sanctionAvailability(item, feed) {
   if (!item.uid) return unavailable('该举报尚未匹配玩家 UID。');
   const node = selectSanctionNode(item, feed);
   if (!node && !item.ban) return unavailable('当前无在线节点可执行封禁操作。');
-  if (!node) return unavailable('原封禁节点 ' + item.ban.node + ' 未接入后台，需核对原始记录。');
+  if (!node) return unavailable('原封禁节点 ' + (item.ban.node || '未知') + ' 未接入后台，需核对原始记录。');
   if (!node.online) return unavailable(node.label + ' 当前离线，需恢复原节点后再处理。');
   if (!node.writable) return unavailable(node.label + ' 暂未开放在线' + (item.ban ? '解封' : '封禁') + '。');
   return { action, available: true };

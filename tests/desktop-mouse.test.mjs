@@ -183,6 +183,7 @@ test('match input shares raw deduplication, frame exits, focus and cancellation 
   surface.fire('mouseup',sample);
   surface.fire('mousemove',{...sample,clientX:800});
   win.dispatchEvent(Object.assign(new Event('mouseout'),{relatedTarget:null,clientX:400,clientY:220}));
+  win.dispatchEvent(Object.assign(new Event('mouseout'),{relatedTarget:null,clientX:799.5,clientY:449.5}));
   win.dispatchEvent(Object.assign(new Event('mouseout'),{relatedTarget:null,clientX:800,clientY:220}));
   win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'touch'}));
   win.dispatchEvent(Object.assign(new Event('pointercancel'),{pointerType:'mouse'}));

@@ -63,6 +63,7 @@ export class Room {
     if (ackSid === 0) peer.eventCursor = peer.confirmedEvent;
   }
   hasValidResumeToken(token, playerUid = null) {
+    this.lifetime.prune();
     const peer = this.peers.get(token);
     if (!peer) return false;
     return !peer.playerUid || (typeof playerUid === 'string' && peer.playerUid === playerUid.trim());
@@ -220,6 +221,7 @@ export class Room {
     return result;
   }
   holdsSeat(token) {
+    this.lifetime.prune();
     return this.peers.has(token);
   }
   get complete() {
