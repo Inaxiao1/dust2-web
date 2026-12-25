@@ -937,6 +937,11 @@ test('fixed series count draws, never clinch early and never start an extra roun
     assert.equal(room.directoryEntry().winTarget, total);
     for (let i = 1; i <= total; i++) {
       assert.equal(room.round, i);
+      assert.equal(room.joinable, true);
+      if (i === total) {
+        room.match.state = { ...room.match.state, phase: 'live' };
+        assert.equal(room.joinable, false, 'final live round stops admitting new spectators');
+      }
       room.match.state = { ...room.match.state, phase: 'ended', winner: i === total ? 'draw' : 'survivors' };
       room.advance();
       assert.equal(room.complete, i === total);
@@ -948,4 +953,34 @@ test('fixed series count draws, never clinch early and never start an extra roun
     assert.equal(room.round, total);
     assert.deepEqual(room.wins, {survivors: total-1, infected: 0, draw: 1});
   }
+});
+
+test('host matchEnded releases seats cleanly without reserving reconnect grace', async (t) => {
+  const prevLogicOnly = process.env.INFECTION_LOGIC_ONLY;
+  process.env.INFECTION_LOGIC_ONLY = '1';
+  const host = await launch({ port: 0, key: 'depot' });
+  t.after(async () => {
+    if (prevLogicOnly === undefined) delete process.env.INFECTION_LOGIC_ONLY;
+    else process.env.INFECTION_LOGIC_ONLY = prevLogicOnly;
+    await host.close();
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${host.port}/ws`);
+  t.after(() => ws.terminate());
+  const packets = [];
+  ws.on('message', (buf) => packets.push(JSON.parse(buf)));
+  await once(ws, 'open');
+  ws.send(JSON.stringify({ type: 'join', mode: 'infection', version: protocol, winTarget: 5 }));
+  while (!packets.some((p) => p.type === 'welcome')) await pause(15);
+  const welcome = packets.find((p) => p.type === 'welcome');
+  const room = host.rooms.get(welcome.room);
+  room.round = 5;
+  room.match.state = { ...room.match.state, round: 5, phase: 'ended', winner: 'survivors' };
+  room.advance();
+  room.restart = room.frame + 1;
+  const closed = once(ws, 'close');
+  await closed;
+  assert.ok(packets.some((p) => p.type === 'matchEnded'));
+  assert.equal(host.rooms.size, 0);
+  assert.equal(room.peers.size, 0);
+  assert.equal(room.lifetime.held.size, 0);
 });

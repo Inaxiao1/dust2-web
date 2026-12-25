@@ -199,13 +199,15 @@ export const ready=bootstrap().then(async module=>{
     const requestedTeam=currentUrl.searchParams.get('team')||'auto';
     const requestedDifficulty=currentUrl.searchParams.get('difficulty')||null;
     const requestedWinTarget=currentUrl.searchParams.get('winTarget');
-    currentUrl.searchParams.delete('autostart');
-    currentUrl.searchParams.delete('matchMode');
-    currentUrl.searchParams.delete('bots');
-    currentUrl.searchParams.delete('team');
-    currentUrl.searchParams.delete('difficulty');
-    currentUrl.searchParams.delete('winTarget');
-    replaceRoomUrl(currentUrl);
+    if(globalThis.__DUST2_PRIVATE_MAP__?.mode!=='infection'){
+     currentUrl.searchParams.delete('autostart');
+     currentUrl.searchParams.delete('matchMode');
+     currentUrl.searchParams.delete('bots');
+     currentUrl.searchParams.delete('team');
+     currentUrl.searchParams.delete('difficulty');
+     currentUrl.searchParams.delete('winTarget');
+     replaceRoomUrl(currentUrl);
+    }
     await module.quickStartRoom({mode:requestedMode,bots:requestedBots,team:requestedTeam,difficulty:requestedDifficulty,winTarget:requestedWinTarget});
    }
   }

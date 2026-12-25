@@ -226,7 +226,8 @@ export class Room {
     return this.round >= this.totalRounds && Boolean(this.match.state.winner);
   }
   get joinable() {
-    return !this.complete && this.peers.size < this.match.actors.size;
+    const finalRoundLive = this.round >= this.totalRounds && this.match.state.phase !== 'warmup';
+    return !this.complete && !finalRoundLive && this.peers.size < this.match.actors.size;
   }
   directoryEntry() {
     const capacity = this.match.actors.size;

@@ -400,7 +400,7 @@ function recoverConnection(event,options){
 }
 
 function infectionMatch(){
-  const totalRounds=Number(new URLSearchParams(location.search).get('winTarget'));
+  let totalRounds=Number(new URLSearchParams(location.search).get('winTarget'));
   let round,entry,room,weapon=infectionWeapon,seat,watchdog,inputTimer,lastFrame;
   function disconnect(){
     clearInterval(inputTimer);
@@ -414,8 +414,9 @@ function infectionMatch(){
     else matchSession.end();
     disposePage();
   }
-  async function start({code='',quickJoin=false}={}){
+  async function start({code='',quickJoin=false,winTarget}={}){
     if(entry||pageDisposed)return;
+    if(winTarget!==undefined&&winTarget!==null&&winTarget!=='')totalRounds=Number(winTarget);
     entry=matchSession.begin();
     room=code;
     pendingRoomPassword=quickJoin?'':consumeStagedRoomPassword(privateMap.mapId,room,!!room);
@@ -491,7 +492,7 @@ function infectionMatch(){
       recoverConnection(e,{connect,expired,allowInitial:!seat});
     });
   }
-  return {joinDirectoryRoom:start,quickStartRoom:()=>start(),onDispose:disconnect,
+  return {joinDirectoryRoom:start,quickStartRoom:(opts)=>start({winTarget:opts?.winTarget}),onDispose:disconnect,
     graphicsLost:()=>round?.suspendGraphics(),
     graphicsRestored:()=>round?.restoreGraphics(reducedBuffer),
     update:()=>round?.playing,

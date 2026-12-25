@@ -395,11 +395,17 @@ async function createHost({
       if (!room.complete || room.restart === null || room.frame < room.restart)
         return !retireVacantRoom(rooms, key, room, wall);
       rooms.delete(key);
-      for (const { socket } of room.peers.values()) {
-        if (socket?.readyState !== 1) continue;
-        socket.send(JSON.stringify({ type: 'matchEnded', wins: room.wins }));
-        socket.close(1000, '本场已结束');
+      for (const peer of [...room.peers.values()]) {
+        const { socket } = peer;
+        if (socket) {
+          if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'matchEnded', wins: room.wins }));
+          room.disconnect(peer, socket, true);
+          if (socket.readyState === 1 || socket.readyState === 0) socket.close(1000, '本场已结束');
+        } else {
+          room.release(peer);
+        }
       }
+      room.lifetime.held.clear();
       return false;
     },
     advance: (room) => room.advance(),

@@ -29,15 +29,20 @@ async function request(node, endpoint, body) {
   return data;
 }
 
+function selectSanctionNode(item, feed) {
+  if (item.ban) return feed.connection.find((entry) => entry.id === item.ban.node);
+  return feed.connection.find((entry) => entry.online && entry.writable)
+    || feed.connection.find((entry) => entry.online);
+}
+
 export function sanctionAvailability(item, feed) {
   const action = item.ban ? 'unban' : 'ban';
   const unavailable = (reason) => ({ action, available: false, reason });
   if (!item.uid) return unavailable('该举报尚未匹配玩家 UID。');
-  const offline = feed.connection.filter((node) => !node.online);
-  if (offline.length) return unavailable('暂时无法核对节点 ' + offline.map((node) => node.label).join('、') + ' 的封禁状态。');
-  const node = item.ban ? feed.connection.find((entry) => entry.id === item.ban.node) : feed.connection[0];
+  const node = selectSanctionNode(item, feed);
   if (!node && !item.ban) return unavailable('当前无在线节点可执行封禁操作。');
   if (!node) return unavailable('原封禁节点 ' + item.ban.node + ' 未接入后台，需核对原始记录。');
+  if (!node.online) return unavailable(node.label + ' 当前离线，需恢复原节点后再处理。');
   if (!node.writable) return unavailable(node.label + ' 暂未开放在线' + (item.ban ? '解封' : '封禁') + '。');
   return { action, available: true };
 }
@@ -96,7 +101,10 @@ export function createNodeQueue(nodes) {
     const availability = sanctionAvailability(target, snapshots);
     if (!availability.available) throw new ModerationError(409, availability.reason);
     if (action === 'ban') {
-      const saved = await request(nodes[0], 'bans', {
+      const selected = selectSanctionNode(target, snapshots);
+      const banNode = nodes.find((entry) => entry.id === selected?.id);
+      if (!banNode) throw new ModerationError(409, '当前无在线节点可执行封禁操作。');
+      const saved = await request(banNode, 'bans', {
         uid: target.uid, nm: target.name, days, reason: 'MANUAL_BAN_REVIEW', banIp: false, expectedIssuedAt: 0,
       });
       if (saved.uidRecord?.reason !== 'MANUAL_BAN_REVIEW') throw new Error('Ban result needs verification');

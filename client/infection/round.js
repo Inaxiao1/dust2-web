@@ -529,7 +529,7 @@ export function createInfectionRound({
     radar.supplies = state.drops;
     const alive = viewer.alive;
     let message = waiting
-      ? '观战中 · 下局入场'
+      ? '观战中 · ' + (totalRounds && state.round >= totalRounds ? '本场终局' : '下局入场')
       : me.status === 'down'
         ? me.down + ' 秒后复活'
         : me.status === 'out'
