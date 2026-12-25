@@ -452,6 +452,7 @@ const breakdown = {};
 // Layer 1: Frontend Shell (HTML, contenthashed UI/hub/config JS+CSS, Vite assets, previews, radars, catalog)
 let layerStart = toyBytes;
 const hashedShellMap = {};
+copyToyFile(path.join(PUBLIC, 'icons/icon-192.png'), 'icons/icon-192.png');
 for (const name of licenseFiles) copyToyFile(path.join(DIST, name), name);
 
 // 1a. Emit Vite dist/assets (contenthashing lobby-hub.js, lobby-hub.css, and asset-manifest*.json so Bilibili Toy enables cross-version asset reuse!)
