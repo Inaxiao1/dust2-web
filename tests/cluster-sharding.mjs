@@ -295,3 +295,38 @@ test('static-runtime fetchGameApi automatically fails over across gameServerOrig
     globalThis.__CS2_STATIC_RUNTIME__ = prevRt;
   }
 });
+
+test('unreachable peer does not fan out lobby requests and recovers after backoff', {skip:!HAS_MAPS}, async t => {
+  const {createServer} = await import('node:http');
+  const calls = [];
+  let failed = true;
+  const peer = createServer((req,res) => {
+    calls.push(req.url);
+    res.writeHead(failed ? 503 : 200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({ready:true,node:{enabled:true},rooms:[]}));
+  });
+  await new Promise(resolve => peer.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{peer.close();peer.closeAllConnections();});
+  const gateway = await startGateway({
+    PORT:'0',PERF_HOST:'127.0.0.1',PERF_NODE_ID:'A',PERF_RTC_UDP_PORT:'0',PERF_ROOMS_CACHE_MS:'0',
+    PERF_CLUSTER_PEERS:'B|peer|http://127.0.0.1:'+peer.address().port
+  });
+  t.after(()=>gateway.child.kill('SIGTERM'));
+  const stats = async () => (await (await fetch(gateway.origin+'/perf/internal/telemetry.json')).json()).peerPolling[0];
+  for(let i=0;i<40 && calls.length<2;i++)await new Promise(r=>setTimeout(r,50));
+  assert.equal(calls.length,2);
+  for(let i=0;i<15;i++){
+    const res=await fetch(gateway.origin+'/perf/rooms.json');
+    assert.ok(res.ok);
+    await res.json();
+    await new Promise(r=>setTimeout(r,20));
+  }
+  assert.equal(calls.length,2);
+  assert.equal((await stats()).errors,1);
+  failed=false;
+  for(let i=0;i<35&&calls.length<4;i++)await new Promise(r=>setTimeout(r,200));
+  assert.equal(calls.length,4);
+  const info=await stats();
+  assert.equal(info.failCount,0);
+  assert.equal(info.attempts,2);
+});

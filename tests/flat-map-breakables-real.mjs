@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {Scene} from 'three';
+import {Scene,Texture} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {flattenMapDocument} from '../client/flat-map-materials.js';
 import {applyFlatMaterials} from '../client/flat-map-renderer.js';
@@ -24,7 +24,12 @@ test('compiled Mirage panels hide and restore every visible render part and leav
   const before=globalThis.ProgressEvent;
   globalThis.ProgressEvent ||= class extends Event {constructor(type,options){super(type);Object.assign(this,options);}};
   let gltf;
-  try {gltf=await new GLTFLoader().parseAsync(json,'');}
+  // Node has no browser image decoder. Keep the actual mesh and material
+  // graph for the visibility assertions, substituting only decoded textures.
+  const loader=new GLTFLoader().register(()=>({
+    name:'test-texture',loadTexture:()=>Promise.resolve(new Texture()),
+  }));
+  try {gltf=await loader.parseAsync(json,'');}
   finally {if(!before)delete globalThis.ProgressEvent;}
   applyFlatMaterials(gltf.scene);
   const scene=new Scene();scene.add(gltf.scene);

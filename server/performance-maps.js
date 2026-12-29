@@ -143,7 +143,7 @@ const envHardMaxHumans=envMaxHumans>0?Math.max(envMaxHumans,Math.floor(Number(pr
 const envMaxLoadPerCpu=Math.max(0,Number(process.env.PERF_MAX_LOAD_PER_CPU)||0);
 const envNodeWeight=Math.max(0.1,Math.min(10,Number(process.env.PERF_NODE_WEIGHT)||1));
 function makePeerState({id,label,origin,publicWsOrigin='',enabled=true,acceptNewRooms=true,maxHumans=0,hardMaxHumans=0,weight=1},prev=null){
-  const keepLive=prev&&prev.origin===origin;
+  const keepLive=prev&&prev.origin===origin&&prev.cfgEnabled===(enabled!==false);
   return {
     id,
     label:(label||id).slice(0,24),
@@ -171,7 +171,7 @@ function makePeerState({id,label,origin,publicWsOrigin='',enabled=true,acceptNew
     rooms:keepLive?prev.rooms:[],
     failCount:keepLive?prev.failCount:0,
     updatedAt:keepLive?prev.updatedAt:0,
-    pollInFlightAt:0,
+    poll:keepLive?prev.poll:{pending:null,next:0,last:0,attempts:0,errors:0,reason:null},
   };
 }
 const envClusterPeers=(()=>{
@@ -316,7 +316,9 @@ function loadClusterConfig(force=false){
     for(const [k,peer] of clusterRoomToPeer.entries()){
       if(!nextPeers.some(p=>p.id===peer.id&&p.cfgEnabled))clusterRoomToPeer.delete(k);
     }
-    if(hadNewPeer&&typeof pollClusterPeers==='function')void pollClusterPeers();
+    rebuildClusterRoomIndex();
+    invalidateRoomsCache();
+    if(hadNewPeer)void pollClusterPeers();
   }
   clusterConfigMeta.version=Number.isFinite(Number(parsed.version))?Number(parsed.version):(clusterConfigMeta.version+1);
   clusterConfigMeta.mtimeMs=stat.mtimeMs;
@@ -526,7 +528,7 @@ function fetchJsonWithHardTimeout(url,options={},timeoutMs=2500){
     timer.unref?.();
   });
   const req=fetch(url,{...options,cache:'no-store',signal:ctrl.signal}).then(async(res)=>{
-    if(!res.ok)throw new Error('peer-status-'+res.status);
+    if(!res.ok){void res.body?.cancel().catch(()=>{});throw new Error('peer-status-'+res.status);}
     return await res.json();
   });
   // Attach noop catch on req so if hardTimeout wins first, late rejection never triggers unhandledRejection.
@@ -544,16 +546,31 @@ function rebuildClusterRoomIndex(){
     }
   }
 }
-async function pollSinglePeer(peer){
-  const startedAt=Date.now();
-  // Independent per-peer lock with a 6s stale-lock breaker: a hung/expired peer can NEVER block other peers.
-  if(peer.pollInFlightAt&&(startedAt-peer.pollInFlightAt)<6000)return;
-  peer.pollInFlightAt=startedAt;
+// A room-list read never schedules network fan-out. Explicit room lookups
+// may refresh a healthy peer early, but share its lock and failure backoff.
+function pollSinglePeer(peer,lookup){
+  const poll=peer.poll,now=Date.now();
+  if(!peer.cfgEnabled)return;
+  if(poll.pending)return lookup&&!peer.healthy?undefined:poll.pending;
+  if(lookup&&poll.errors&&!peer.healthy)return;
+  if(now<poll.next&&(!lookup||poll.reason||now-poll.last<1500))return;
+  poll.last=now;
+  poll.attempts++;
+  poll.pending=probePeer(peer).finally(()=>{poll.pending=null;});
+  return poll.pending;
+}
+async function probePeer(peer){
+  const {poll}=peer;
   try{
-    const [health,dir]=await Promise.all([
-      fetchJsonWithHardTimeout(peer.origin+'/perf/health?local=1',{},2500),
-      fetchJsonWithHardTimeout(peer.origin+'/perf/rooms.json?local=1',{},2500),
-    ]);
+    const healthRequest=()=>fetchJsonWithHardTimeout(peer.origin+'/perf/health?local=1',{},2500);
+    const roomsRequest=()=>fetchJsonWithHardTimeout(peer.origin+'/perf/rooms.json?local=1',{},2500);
+    // Once offline, stop requesting room lists until health recovers.
+    const [health,dir]=peer.failCount>=2
+      ? [await healthRequest(),await roomsRequest()]
+      : await Promise.all([healthRequest(),roomsRequest()]);
+    peer=clusterPeers.find(p=>p.poll===poll);
+    if(!peer)return;
+    poll.reason=null;
     const node=health?.node||{};
     peer.healthy=true;
     peer.failCount=0;
@@ -581,24 +598,29 @@ async function pollSinglePeer(peer){
         if(snap&&typeof snap==='object')banStore.mergeSnapshot(snap);
       }).catch(()=>{peer.lastBanDigest='';});
     }
-  }catch{
+  }catch(err){
+    peer=clusterPeers.find(p=>p.poll===poll);
+    if(!peer)return;
+    poll.errors++;
+    poll.reason=err.cause?.code||err.message||'failed';
     peer.failCount++;
     if(peer.failCount>=2){peer.healthy=false;peer.humans=0;peer.rooms=[];}
   }finally{
-    if(peer.pollInFlightAt===startedAt)peer.pollInFlightAt=0;
-    rebuildClusterRoomIndex();
-    invalidateRoomsCache();
+    if(peer){
+      const delay=peer.failCount?Math.min(270000,5000*2**Math.min(6,peer.failCount-1)):3000;
+      poll.next=Date.now()+Math.round(delay*(1+Math.random()*0.1));
+      rebuildClusterRoomIndex();
+      roomsCache.global=null;
+    }
   }
 }
-function pollClusterPeers(){
-  const activePeers=clusterPeers.filter(p=>p.cfgEnabled!==false);
-  if(!activePeers.length)return;
-  for(const peer of activePeers){
-    void pollSinglePeer(peer);
-  }
+function pollClusterPeers(lookup=false){
+  return Promise.all(clusterPeers.map(peer=>pollSinglePeer(peer,lookup)));
 }
 if(clusterConfigPath)loadClusterConfig(true);
-const clusterPollTimer=(clusterPeers.length||clusterConfigPath)?setInterval(()=>{if(clusterPeers.length)void pollClusterPeers();},2500):null;
+const clusterPollTimer=(clusterPeers.length||clusterConfigPath)?setInterval(()=>{
+  if(clusterPeers.length&&!draining)void pollClusterPeers();
+},500):null;
 clusterPollTimer?.unref();
 const clusterConfigTimer=clusterConfigPath?setInterval(()=>{loadClusterConfig(false);},2500):null;
 clusterConfigTimer?.unref();
@@ -985,7 +1007,6 @@ async function performanceRooms({localOnly=false}={}){
     }
   }
   if (!localOnly && clusterPeers.length) {
-    if (clusterPeers.some(p => p.cfgEnabled && p.updatedAt === 0)) await pollClusterPeers();
     const seenIds = new Set(rooms.map(r => r.id));
     for (const peer of clusterPeers) {
       const pSnap = peerNodeSnapshot(peer);
@@ -1689,7 +1710,11 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/perf/internal/telemetry.json'){
     if(!isInternalLoopbackReq(req)){json(res,403,{ok:false,error:'LOOPBACK_ONLY'});return;}
     const [network,store]=await Promise.all([refreshLiveNetwork(true),telemetryStore.summary()]);
-    json(res,200,{ok:true,network,rtc:rtcGateway?rtcGateway.status():{enabled:false},...store});return;
+    const peerPolling=clusterPeers.map(({id,cfgEnabled,poll,failCount})=>({
+      id,enabled:cfgEnabled,attempts:poll.attempts,errors:poll.errors,failCount,
+      reason:poll.reason,inFlight:!!poll.pending,nextMs:Math.max(0,poll.next-Date.now())
+    }));
+    json(res,200,{ok:true,peerPolling,network,rtc:rtcGateway?rtcGateway.status():{enabled:false},...store});return;
   }
   if(p==='/perf/config.json'){
     const summary=buildClusterSummary();
@@ -1775,9 +1800,6 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'}).end(req.method==='HEAD'?undefined:html);return;
     }
     const routeHint={requestedNodeId:url.searchParams.get('node')||'',requestedRoomCode:url.searchParams.get('room')||''};
-    if(play[2]==='private-map.json'&&clusterPeers.length&&clusterPeers.some(peer=>peer.cfgEnabled&&peer.updatedAt===0)){
-      await pollClusterPeers();
-    }
     const remoteOrigin=controlPlaneUrl?await remoteWorkerOriginForMap(play[1]):null;
     if(remoteOrigin){
       json(res,200,play[2]==='private-map.json'?await mapConfig(play[1],remoteOrigin,quality,routeHint):await fetch(remoteOrigin+'/health').then(r=>r.json()));return;
@@ -2089,7 +2111,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
           if(!target&&clusterPeers.length){
             let remotePeer=clusterRoomToPeer.get(mapId+':'+code);
             if(!remotePeer){
-              await pollClusterPeers();
+              await pollClusterPeers(true);
               remotePeer=clusterRoomToPeer.get(mapId+':'+code);
             }
             const pSnap=remotePeer?peerNodeSnapshot(remotePeer):null;
@@ -2150,7 +2172,7 @@ function routeShardedWebSocket(mapId,query,req,clientWs){
           if(!target&&clusterPeers.length){
             let remotePeer=clusterRoomToPeer.get(mapId+':'+code);
             if(!remotePeer&&msg.existing===true){
-              await pollClusterPeers();
+              await pollClusterPeers(true);
               remotePeer=clusterRoomToPeer.get(mapId+':'+code);
             }
             const pSnap=remotePeer?peerNodeSnapshot(remotePeer):null;
