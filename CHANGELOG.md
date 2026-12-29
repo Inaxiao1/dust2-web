@@ -6,6 +6,7 @@
 
 - 移除 `server/ban-store.js` 中硬编码的 8 个生产/历史服务器公网 IP，改为仅内置回环/私网地址，支持通过环境变量 `PERF_PROTECTED_IPS` 或 `cluster-config.json`（`protectedInfraIps` 及 IP 形式节点 `origin`/`publicWsOrigin`）在启动和热重载时动态注册并透传给子进程。
 - 将 `tests/anti-cheat.test.mjs`、`tests/quick-join-flow.mjs`、`tests/rtc-gateway.mjs` 中的真实公网 IP 与历史域名替换为 RFC 5737 保留示例 IP（`198.51.100.x` / `203.0.113.x`）与 `example.com`，并在 `ops/cluster-config.example.json` 补充 `protectedInfraIps` 模板字段。
+- 在 `docs/handbook/OPERATIONS.md` 与 `docs/handbook/MODERATION.md` 补充线上升级提醒：明确域名/中转节点需在私有配置填写 `protectedInfraIps`（或 `PERF_PROTECTED_IPS`）、`PERF_CLUSTER_BAN_SALT` 全集群一致性与轮换影响、热重载对旧子进程的边界，以及含活跃生化房旧网关避免发送 `SIGUSR2` 的排空注意事项。
 - 验证：全量测试 1,201 项中 1,187 通过、14 跳过、0 失败，`npm run logic:check` 通过，工作树全量检索生产节点 IP 与历史域名 0 命中。
 
 ## 2026-12-29 · 集群探测与本地资源恢复

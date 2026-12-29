@@ -9,6 +9,7 @@
 | 项目 | 配置来源 | 生效后检查 |
 | --- | --- | --- |
 | 集群、容量和 CDN | `PERF_CLUSTER_CONFIG` 指向的文件，参见[集群模板](../../ops/cluster-config.example.json) | `/perf/config.json` 中的节点状态和配置版本，实际新房的去向 |
+| 反作弊保护 IP 与盐值 | `cluster-config.json` 的 `protectedInfraIps` / `PERF_PROTECTED_IPS`、`PERF_CLUSTER_BAN_SALT` | 节点或中转 IP 不被写入 IP 封禁；跨节点 `/perf/internal/ac-bans-sync` 正常同步无 `403` |
 | 公告与奖励 | `PERF_MAIL_CONFIG` 指向的文件，参见[邮件模板](../../ops/mail-announcements.example.json) | `/perf/mail.json` 的邮件版本、受众过滤和生效时间 |
 | 本机服务 | `/perf/health?local=1` | `ready`、`draining`、`node.humans`、`workers` 和 `maps` |
 | 集群整体 | `/perf/health` | 已配置集群时核对 `cluster` 汇总与各节点情况，检查 `config.error` |
@@ -20,6 +21,27 @@
 3. 逐节点核对加载结果和版本，确认新房路由或邮件展示符合预期。异常时恢复上一版文件，重新加载并复查。
 
 新邮件使用独立的 `id`。定向邮件用测试账号分别验证目标和非目标视图，检查公开响应不包含 `targetUids`。线上正文和真实名单保留在私密运营配置中。
+
+## 反作弊保护 IP 与封禁盐值（线上升级提醒）
+
+> **升级 `a97e63b` 及之后版本前必查**：代码库已移除 [ban-store.js](../../server/ban-store.js) 中硬编码的真实服务器公网 IP，改为运行时注入。直接升级但未补齐私有配置时，可能影响代理/中转场景下的防误封保护。
+
+### 1. 受保护基础设施 IP（`protectedInfraIps` / `PERF_PROTECTED_IPS`）
+
+- **默认范围**：源码仅内置回环（`127.0.0.1`、`::1`、`0.0.0.0`）和私网/链路本地段（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、`fe80:`、`fc`/`fd`）。
+- **自动提取**：[九图网关](../../server/performance-maps.js)启动及热重载 `cluster-config.json` 时，会自动收集各节点 `origin` / `publicWsOrigin` 中直接写成**纯 IP** 的主机地址，并与配置文件的 `protectedInfraIps`（或 `security.protectedInfraIps`）数组及环境变量 `PERF_PROTECTED_IPS`（逗号或空白分隔）合并保护。
+- **域名与中转节点必须显式填写**：若节点入口使用**域名**（如 `https://ws.example.com`），或前面有独立中转机/反向代理，网关无法从 URL 反推其公网 IP。升级前必须在服务器本地私有的 `cluster-config.json` 中填写：
+  ```json
+  "protectedInfraIps": ["<节点或中转公网IP1>", "<节点或中转公网IP2>"]
+  ```
+  或在服务环境变量中设置 `PERF_PROTECTED_IPS`（切勿提交到公开 Git 仓库）。否则当代理头（`X-Real-IP` / `X-Forwarded-For`）意外丢失时，可能将节点或中转公网 IP 写入封禁列表，导致该入口下的正常玩家被连带拦截。
+- **热重载生效边界**：热重载 `cluster-config.json` 后，网关自身的 `banStore.hashIp()` 立即使用新保护列表，并通过 `X-CS2-Ban-Ip-Hash` 透传给对局进程；新拉起的子进程也会自动继承最新 `PERF_PROTECTED_IPS`。**已经在运行中的旧子进程不会自动更新自身的环境变量**，如需子进程兜底校验同步生效，等待旧 worker 空闲退出或按双槽位流程切换。
+
+### 2. 集群封禁哈希盐值（`PERF_CLUSTER_BAN_SALT`）
+
+- **生产建议**：源码保留默认盐值仅用于旧节点兼容。生产环境建议为全集群统一配置强随机环境变量 `PERF_CLUSTER_BAN_SALT`（放在主机私有服务环境文件内，权限 `600`，不入库）。
+- **必须全集群一致**：`PERF_CLUSTER_BAN_SALT` 同时用于计算 `clusterIpHash` 与跨节点封禁同步鉴权头 `X-CS2-Ban-Sync`。**禁止只修改部分节点**——若新旧节点盐值不一致，跨节点封禁拉取（`/perf/internal/ac-bans-sync`）会返回 `403 FORBIDDEN`，且各节点对同一玩家 IP 算出的哈希无法互相识别。
+- **更换盐值的影响**：更换 `PERF_CLUSTER_BAN_SALT` 后，此前已落盘的旧 **IP 封禁哈希**将不再匹配新连接（已有 **UID 封禁**不受影响）。如需从默认盐迁移或轮换盐值，应选择低峰期全集群同步切换并重启网关与子进程。
 
 ## CDN 节点池
 
@@ -76,7 +98,7 @@
 1. 核对代理当前指向和两个槽位的本机健康信息。确认备用槽位无人且没有活动连接，再更新该槽位。无法读取健康信息时，先查清进程状态。
 2. 启动新版本，确认服务就绪、地图数量符合预期，实测建房、加入和资源加载。保留旧版本和代理配置。
 3. 检查代理配置后切换新连接。确认新版本能够正常接房，已有对局保持连接。若验证失败，在旧槽位仍可接房时切回。
-4. 验收通过后，对旧网关发送 `SIGUSR2`。检查 `draining` 变为 `true`，等 `node.humans` 和活动连接归零，再停止旧进程。
+4. 验收通过后，对旧网关发送 `SIGUSR2` 并检查 `draining` 变为 `true`，等 `node.humans` 和活动连接归零再停止旧进程。**注意**：若旧网关仍有活跃的生化对抗（`de_pyramid`）对局，**不要**发送 `SIGUSR2`——网关会把 `SIGUSR2` 转发给所有子进程，但 [server/infection/host.js](../../server/infection/host.js) 未注册该信号处理器，发送 `SIGUSR2` 会导致生化子进程直接退出并踢出正在游玩的玩家；此时只切走代理入口，保持旧槽位自然排空（`node.humans` 归零）后再停止旧服务。
 5. 如旧槽位已进入排空状态，先在空闲槽位恢复已知可用版本并验证 `ready`，再切回流量。记录切换时间、版本和验证结果。
 
 ## 常见故障
@@ -86,6 +108,8 @@
 | 网页可打开，但进不了房间 | 代理是否转发 WebSocket 升级请求，目标节点是否就绪，外观预检和加入是否到达同一节点 |
 | 新房分配异常 | 对照各节点的 `enabled`、`acceptNewRooms`、容量、负载和权重，检查配置是否同步 |
 | 地图或外观加载失败 | 检查本次构建的 CDN 基址、文件清单、跨域响应头和缓存。仅对内容随路径版本化的文件启用长期不可变缓存 |
+| 正常玩家突然集体报被 IP 封禁 | 检查 Nginx 是否透传真实客户端 IP，以及私有 `cluster-config.json` 的 `protectedInfraIps` / `PERF_PROTECTED_IPS` 是否包含所有域名节点与中转公网 IP |
+| 跨节点封禁不同步（日志或拉取出现 `403`） | 核对全集群所有节点的 `PERF_CLUSTER_BAN_SALT` 是否完全一致 |
 | 证书或入口异常 | 检查续期任务、代理配置和默认站点，确认变更没有影响同机其他服务 |
 
 ## 视频三连活动

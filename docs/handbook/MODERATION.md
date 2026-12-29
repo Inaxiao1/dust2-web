@@ -25,7 +25,7 @@
 
 后台用 Node 24 运行，单进程承载审核员登录、认领和审计。游戏网关仍处理举报、封禁和跨服同步。后台中的结案状态以本地 SQLite 为准，游戏网关保留原始举报。
 
-1. 先更新要纳入审核的对战节点，包含本仓库的 `server/performance-maps.js`、`server/report-store.js` 和 `server/moderation-evidence.js`。按现有蓝绿流程切换。确认实例已设置 `PERF_TELEMETRY_DIR`，举报和封禁文件正常落盘。
+1. 先更新要纳入审核的对战节点，包含本仓库的 `server/performance-maps.js`、`server/report-store.js` 和 `server/moderation-evidence.js`。按现有蓝绿流程切换。确认实例已设置 `PERF_TELEMETRY_DIR`，举报和封禁文件正常落盘；升级到 `a97e63b` 及之后版本时，同步按[运维说明 · 反作弊保护 IP 与封禁盐值](OPERATIONS.md#反作弊保护-ip-与封禁盐值线上升级提醒)核对私有 `protectedInfraIps` 与全集群一致的 `PERF_CLUSTER_BAN_SALT`。
 2. 给后台主机建立到各节点活跃网关的 SSH 本地转发。每个转发只绑定后台主机的 `127.0.0.1`，并沿用已验证的主机密钥。节点更换活跃端口时，同步调整转发。命令中的端口需要按实际槽位填写。
 
    ```sh
