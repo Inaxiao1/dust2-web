@@ -23,7 +23,7 @@ import {validateDownloadConfig} from '../shared/download-config.js';
 import {buildOfflineMapManifests} from './offline-map-manifests.js';
 import {readVideoActivities} from './video-activities.js';
 import {createMailStore} from './mail-store.js';
-import {createBanStore, formatBanRemaining} from './ban-store.js';
+import {createBanStore, formatBanRemaining, getProtectedInfraIps, setProtectedInfraIps} from './ban-store.js';
 import {createReportStore} from './report-store.js';
 import {createModerationEvidence} from './moderation-evidence.js';
 import {createToyIdentityVerifier, normalizeIdentityMode} from './toy-identity-verifier.js';
@@ -207,6 +207,30 @@ const runtimeLocal={
 };
 let runtimeRtcEnabled=true;
 let clusterPeers=[...envClusterPeers];
+function extractOriginIp(rawOrigin){
+  if(typeof rawOrigin!=='string'||!rawOrigin.trim())return '';
+  try{
+    const hostName=new URL(rawOrigin.trim()).hostname.replace(/^\[|\]$/g,'');
+    return net.isIP(hostName)?hostName:'';
+  }catch{return '';}
+}
+function syncClusterProtectedIps(extraIps=[]){
+  const ips=new Set();
+  const add=(raw)=>{const ip=extractOriginIp(raw);if(ip)ips.add(ip);};
+  add(envPublicWsOrigin);
+  add(runtimeLocal.publicWsOrigin);
+  for(const peer of clusterPeers){
+    add(peer?.origin);
+    add(peer?.publicWsOrigin);
+  }
+  if(Array.isArray(extraIps)){
+    for(const item of extraIps){
+      if(typeof item==='string'&&item.trim())ips.add(item.trim());
+    }
+  }
+  setProtectedInfraIps([...ips]);
+}
+syncClusterProtectedIps();
 const clusterConfigPath=(process.env.PERF_CLUSTER_CONFIG||'').trim()?path.resolve(process.env.PERF_CLUSTER_CONFIG.trim()):'';
 const clusterConfigMeta={path:clusterConfigPath||null,version:0,mtimeMs:0,loadedAt:0,error:null};
 const roomsCacheTtlMs=Math.max(0,Math.min(5000,process.env.PERF_ROOMS_CACHE_MS!==undefined?Number(process.env.PERF_ROOMS_CACHE_MS)||0:750));
@@ -324,6 +348,8 @@ function loadClusterConfig(force=false){
   clusterConfigMeta.mtimeMs=stat.mtimeMs;
   clusterConfigMeta.loadedAt=Date.now();
   clusterConfigMeta.error=null;
+  const cfgProtected=parsed.protectedInfraIps??parsed.security?.protectedInfraIps;
+  syncClusterProtectedIps(Array.isArray(cfgProtected)?cfgProtected:[]);
   invalidateRoomsCache();
   return true;
 }
@@ -744,6 +770,7 @@ async function spawnWorker(id){
       PERF_TELEMETRY_TOKEN:telemetryToken,
     }:{}),
     ...(banConfigPath?{PERF_AC_BAN_FILE:banConfigPath}:{}),
+    ...(()=>{const protectedList=getProtectedInfraIps();return protectedList.length?{PERF_PROTECTED_IPS:protectedList.join(',')}:{};})(),
     ...(disableLocalAssets?{
       DUST2_LOGIC_ONLY:process.env.DUST2_LOGIC_ONLY??'1',
       DUST2_SERVE_MAP_FILES:process.env.DUST2_SERVE_MAP_FILES??'0',

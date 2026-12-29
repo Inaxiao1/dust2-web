@@ -62,8 +62,8 @@ test('rankQuickJoinCandidates prioritizes fewest-humans active rooms, avoids 9/1
   assert.equal(isAutoSwitchableJoinError('PASSWORD_REQUIRED', '请输入密码'), false);
   assert.equal(isAutoSwitchableJoinError('WRONG_PASSWORD', '密码错误'), false);
   assert.equal(
-    wsUrlForOrigin('https://160.30.230.81:3246', 'wss://111.170.156.109:3245/perf/play/de_dust2/ws'),
-    'wss://160.30.230.81:3246/perf/play/de_dust2/ws',
+    wsUrlForOrigin('https://198.51.100.81:3246', 'wss://203.0.113.109:3245/perf/play/de_dust2/ws'),
+    'wss://198.51.100.81:3246/perf/play/de_dust2/ws',
   );
 
   // consumeDirectoryJoin preserves quickJoin=1 flag cleanly.

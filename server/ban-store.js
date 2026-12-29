@@ -21,22 +21,21 @@ const SECOND_OFFENSE_BAN_MS = 30 * DAY_MS;
 const THIRD_OFFENSE_BAN_MS = 90 * DAY_MS;
 const REVOCATION_TTL_MS = 14 * DAY_MS;
 const OFFENSE_HISTORY_TTL_MS = 180 * DAY_MS;
+// Default fallback salt preserves cross-node compatibility; override via PERF_CLUSTER_BAN_SALT in production.
 const DEFAULT_CLUSTER_BAN_SALT = 'cs2-web-cluster-ban-salt-v1';
 
-// Known cluster relay / node public IPs that must NEVER be IP-banned even if proxy headers are stripped.
-const PROTECTED_INFRA_IPS = new Set([
+// Built-in loopback / unspecified addresses that must NEVER be IP-banned.
+// Cluster node and relay public IPs are injected at runtime via PERF_PROTECTED_IPS
+// or cluster-config.json (`protectedInfraIps` and IP-based node origins) via setProtectedInfraIps().
+const BUILTIN_PROTECTED_IPS = new Set([
   '127.0.0.1',
   '::1',
   '0.0.0.0',
-  '160.30.230.81',   // kunming relay & node
-  '156.225.18.250',  // server-156 gateway & relay
-  '111.170.156.109', // xiangyang32 flagship
-  '122.228.116.58',  // wenzhou node
-  '175.178.168.136', // guangzhou node
-  '111.170.156.78',  // xiangyang
-  '211.154.19.71',   // shiyan
-  '114.66.0.56',     // ningbo
 ]);
+
+let runtimeProtectedInfraIps = new Set();
+let cachedEnvProtectedRaw = null;
+let cachedEnvProtectedSet = new Set();
 
 export function normalizeRawIp(raw) {
   if (typeof raw !== 'string') return '';
@@ -45,9 +44,44 @@ export function normalizeRawIp(raw) {
   return first;
 }
 
-export function isProtectedIp(ip) {
+export function parseProtectedIps(raw) {
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === 'string' ? raw.split(/[\s,;]+/) : []);
+  const out = new Set();
+  for (const item of items) {
+    const ip = normalizeRawIp(String(item || '').replace(/^\[|\]$/g, ''));
+    if (ip && (ip.includes('.') || ip.includes(':'))) out.add(ip);
+  }
+  return out;
+}
+
+function getEnvProtectedIps() {
+  const raw = typeof process.env.PERF_PROTECTED_IPS === 'string' ? process.env.PERF_PROTECTED_IPS : '';
+  if (raw !== cachedEnvProtectedRaw) {
+    cachedEnvProtectedRaw = raw;
+    cachedEnvProtectedSet = parseProtectedIps(raw);
+  }
+  return cachedEnvProtectedSet;
+}
+
+export function setProtectedInfraIps(ips) {
+  runtimeProtectedInfraIps = parseProtectedIps(ips);
+  return [...runtimeProtectedInfraIps];
+}
+
+export function getProtectedInfraIps() {
+  return [...new Set([...runtimeProtectedInfraIps, ...getEnvProtectedIps()])];
+}
+
+export function isProtectedIp(ip, extraProtectedIps = null) {
   if (!ip) return true;
-  if (PROTECTED_INFRA_IPS.has(ip)) return true;
+  if (BUILTIN_PROTECTED_IPS.has(ip)) return true;
+  if (runtimeProtectedInfraIps.has(ip) || getEnvProtectedIps().has(ip)) return true;
+  if (extraProtectedIps) {
+    const extraSet = extraProtectedIps instanceof Set ? extraProtectedIps : parseProtectedIps(extraProtectedIps);
+    if (extraSet.has(ip)) return true;
+  }
   if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('127.') || ip.startsWith('169.254.')) return true;
   if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
   if (ip === 'localhost' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
@@ -76,12 +110,12 @@ export function computeClusterSyncToken(salt = '') {
   return createHash('sha256').update('cs2-ban-sync-token:' + resolveClusterBanSalt(salt)).digest('hex').slice(0, 32);
 }
 
-export function clusterIpHash(rawIp, salt = '') {
+export function clusterIpHash(rawIp, salt = '', extraProtectedIps = null) {
   if (typeof rawIp === 'string' && /^[a-f0-9]{20}$/.test(rawIp.trim())) {
     return rawIp.trim();
   }
   const ip = normalizeRawIp(rawIp);
-  if (!ip || isProtectedIp(ip)) return '';
+  if (!ip || isProtectedIp(ip, extraProtectedIps)) return '';
   // Reject non-IP tokens (e.g. 12-char telemetry IP hashes) so protected relay/node IPs
   // that hashed to '' at the gateway can never be re-hashed into a bannable IP key.
   if (!ip.includes('.') && !ip.includes(':')) return '';
@@ -128,6 +162,7 @@ export function createBanStore({
   persist = true,
   nodeId = process.env.PERF_NODE_ID || 'local',
   salt = '',
+  protectedIps = null,
   banDurationMs = Number(process.env.PERF_AC_BAN_MS) || (Number(process.env.PERF_AC_BAN_DAYS) > 0 ? Number(process.env.PERF_AC_BAN_DAYS) * DAY_MS : DEFAULT_BAN_MS),
   pollMs = 0,
   onChange = null,
@@ -135,6 +170,7 @@ export function createBanStore({
   const resolvedPath = typeof filePath === 'string' && filePath.trim() ? path.resolve(filePath.trim()) : '';
   const canPersist = Boolean(resolvedPath && persist);
   const resolvedSalt = resolveClusterBanSalt(salt);
+  const extraProtectedSet = protectedIps ? parseProtectedIps(protectedIps) : null;
   const syncToken = computeClusterSyncToken(resolvedSalt);
   const baseBanMs = Math.max(60_000, Number(banDurationMs) || DEFAULT_BAN_MS);
 
@@ -309,7 +345,7 @@ export function createBanStore({
   }
 
   function hashIp(rawIp) {
-    return clusterIpHash(rawIp, resolvedSalt);
+    return clusterIpHash(rawIp, resolvedSalt, extraProtectedSet);
   }
 
   function checkBan({ uid = null, ipHash = null, rawIp = null, now = Date.now() } = {}) {

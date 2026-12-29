@@ -3,6 +3,7 @@
   "transport": {
     "rtcEnabled": false
   },
+  "protectedInfraIps": [],
   "cdn": {
     "assetBaseURL": "https://cdn.example.com/assets/",
     "mapBaseURL": "https://cdn.example.com/maps/",

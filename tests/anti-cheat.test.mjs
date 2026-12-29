@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { computeSideVisibleEnemies, maskHiddenEnemy, HIDDEN_Y, VISIBILITY_GRACE_MS } from '../server/visibility-culling.js';
 import { snapshotForSide } from '../server/snapshot-view.js';
 import { createAntiCheat, CLIENT_AC_FLAGS } from '../server/anti-cheat.js';
-import { createBanStore, clusterIpHash, formatBanRemaining, DEFAULT_BAN_MS, DAY_MS } from '../server/ban-store.js';
+import { createBanStore, clusterIpHash, formatBanRemaining, setProtectedInfraIps, DEFAULT_BAN_MS, DAY_MS } from '../server/ban-store.js';
 import { encodeInputEnvelope, decodeInputEnvelope, isInputEnvelope, hexToKeyBytes } from '../shared/input-envelope.js';
 import { encodeDeltaSnapshot } from '../shared/snapshot-delta.js';
 import { interpolatePlayer } from '../shared/player-timeline.js';
@@ -727,22 +727,31 @@ test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, UI
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cs2-ban-test-'));
   const fileA = path.join(dir, 'nodeA-bans.json');
   const fileB = path.join(dir, 'nodeB-bans.json');
+  const prevProtectedEnv = process.env.PERF_PROTECTED_IPS;
   try {
     const t0 = 1_800_000_000_000;
+    const relayIp = '198.51.100.81';
+    const gatewayIp = '198.51.100.250';
+    const flagshipIp = '203.0.113.109';
+    const envProtectedNodeA = '198.51.100.58';
+    const envProtectedNodeB = '203.0.113.136';
+    setProtectedInfraIps([relayIp, gatewayIp, flagshipIp]);
+    process.env.PERF_PROTECTED_IPS = `${envProtectedNodeA}, ${envProtectedNodeB}`;
+
     const nodeA = createBanStore({ filePath: fileA, nodeId: 'ningbo' });
     const nodeB = createBanStore({ filePath: fileB, nodeId: 'xiangyang32' });
 
     // 1. Protected infra / loopback / relay IPs and non-IP 12-char telemetry tokens must NEVER produce a bannable IP hash.
     assert.equal(clusterIpHash('127.0.0.1'), '');
-    assert.equal(clusterIpHash('160.30.230.81'), ''); // kunming relay
-    assert.equal(clusterIpHash('156.225.18.250'), '');
-    assert.equal(clusterIpHash('111.170.156.109'), '');
-    assert.equal(clusterIpHash('122.228.116.58'), ''); // wenzhou node
-    assert.equal(clusterIpHash('175.178.168.136'), ''); // guangzhou node
+    assert.equal(clusterIpHash(relayIp), '');
+    assert.equal(clusterIpHash(gatewayIp), '');
+    assert.equal(clusterIpHash(flagshipIp), '');
+    assert.equal(clusterIpHash(envProtectedNodeA), '');
+    assert.equal(clusterIpHash(envProtectedNodeB), '');
     assert.equal(clusterIpHash('192.168.1.25'), '');
     assert.equal(clusterIpHash('92f185b09380'), ''); // 12-char telemetry hash must never be re-hashed as raw IP
     const cheaterIp = '203.0.113.77';
-    const cheaterIpHash = nodeA.hashIp(`${cheaterIp}, 160.30.230.81`);
+    const cheaterIpHash = nodeA.hashIp(`${cheaterIp}, ${relayIp}`);
     assert.match(cheaterIpHash, /^[a-f0-9]{20}$/);
     assert.equal(cheaterIpHash, nodeB.hashIp(cheaterIp), 'same client IP produces identical ban hash across nodes');
 
@@ -809,8 +818,14 @@ test('cluster ban-store enforces 7-day minimum bans, 7d->30d->90d escalation, UI
 
     nodeA.close(); nodeB.close(); restartedA.close();
   } finally {
+    setProtectedInfraIps([]);
+    if (prevProtectedEnv === undefined) delete process.env.PERF_PROTECTED_IPS;
+    else process.env.PERF_PROTECTED_IPS = prevProtectedEnv;
     await rm(dir, { recursive: true, force: true });
   }
+  // Once removed from runtime & env protection lists, regular public IPs hash normally again.
+  assert.match(clusterIpHash('198.51.100.81'), /^[a-f0-9]{20}$/);
+  assert.match(clusterIpHash('198.51.100.58'), /^[a-f0-9]{20}$/);
 });
 
 test('client signals cannot authorize sanctions and stale server evidence expires', () => {

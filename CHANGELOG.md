@@ -2,6 +2,12 @@
 
 开发记录按日期列出本地改动和验证结果。只有在确认对应版本已发布后才填写上线时间。旧版的测试数量和公网记录适用于当时的构建。
 
+## 2026-12-29 · 清理硬编码生产节点 IP 与历史测试域名
+
+- 移除 `server/ban-store.js` 中硬编码的 8 个生产/历史服务器公网 IP，改为仅内置回环/私网地址，支持通过环境变量 `PERF_PROTECTED_IPS` 或 `cluster-config.json`（`protectedInfraIps` 及 IP 形式节点 `origin`/`publicWsOrigin`）在启动和热重载时动态注册并透传给子进程。
+- 将 `tests/anti-cheat.test.mjs`、`tests/quick-join-flow.mjs`、`tests/rtc-gateway.mjs` 中的真实公网 IP 与历史域名替换为 RFC 5737 保留示例 IP（`198.51.100.x` / `203.0.113.x`）与 `example.com`，并在 `ops/cluster-config.example.json` 补充 `protectedInfraIps` 模板字段。
+- 验证：全量测试 1,201 项中 1,187 通过、14 跳过、0 失败，`npm run logic:check` 通过，工作树全量检索生产节点 IP 与历史域名 0 命中。
+
 ## 2026-12-29 · 集群探测与本地资源恢复
 
 - 大厅列表和地图配置读取不再触发全节点探测。针对同一节点合并并发请求，指定房间查询限频，连续失败后退避并优先检查健康状态，恢复后再读取房间。内部遥测提供各节点请求次数、错误及下次探测时间。

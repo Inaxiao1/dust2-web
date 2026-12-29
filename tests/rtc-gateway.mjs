@@ -59,8 +59,8 @@ class FakeWebSocket extends EventTarget {
 
 test('rtcOfferUrlForSocket maps perf play WebSocket URLs and rejects non-perf URLs', () => {
   assert.equal(
-    rtcOfferUrlForSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws?token=abc'),
-    'https://cs2-ws.apikeygame.top/perf/play/de_dust2/rtc-offer?token=abc'
+    rtcOfferUrlForSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws?token=abc'),
+    'https://cs2-ws.example.com/perf/play/de_dust2/rtc-offer?token=abc'
   );
   assert.equal(
     rtcOfferUrlForSocket('http://127.0.0.1:3240/perf/quality/play/de_mirage/ws'),
@@ -124,12 +124,12 @@ test('createGameSocket opens direct UDP DataChannel when offer succeeds and neve
   }
 
   const phases = [];
-  const sock = createGameSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws', {
+  const sock = createGameSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws', {
     onStatus: ({ phase }) => phases.push(phase),
     WebSocketCtor: MockWebSocket,
     PeerConnectionCtor: MockPeerConnection,
     fetchFn: async (url, init) => {
-      assert.equal(url, 'https://cs2-ws.apikeygame.top/perf/play/de_dust2/rtc-offer');
+      assert.equal(url, 'https://cs2-ws.example.com/perf/play/de_dust2/rtc-offer');
       assert.equal(init.method, 'POST');
       assert.equal(init.headers['Content-Type'], 'text/plain;charset=UTF-8');
       return { ok: true, status: 200, async json() { return { ok: true, type: 'answer', sdp: 'v=0\r\nanswer\r\n' }; } };
@@ -174,7 +174,7 @@ test('createGameSocket transparently falls back to WebSocket on RTC timeout or n
   }
 
   // Timeout fallback (simulating blocked UDP firewall)
-  const sock1 = createGameSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws', {
+  const sock1 = createGameSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws', {
     rtcTimeoutMs: 50,
     WebSocketCtor: FakeWebSocket,
     PeerConnectionCtor: StalledPeerConnection,
@@ -189,7 +189,7 @@ test('createGameSocket transparently falls back to WebSocket on RTC timeout or n
 
   // Subsequent connection during backoff bypasses RTC immediately without delay
   let fetchCalled = 0;
-  const sock2 = createGameSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws', {
+  const sock2 = createGameSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws', {
     WebSocketCtor: FakeWebSocket,
     PeerConnectionCtor: StalledPeerConnection,
     fetchFn: async () => { fetchCalled++; throw new Error('should skip rtc during backoff'); },
@@ -202,7 +202,7 @@ test('createGameSocket transparently falls back to WebSocket on RTC timeout or n
   // Non-200 (503) fallback after backoff reset + status callback verification
   resetRtcBackoff();
   const fallbackPhases = [];
-  const sock3 = createGameSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws', {
+  const sock3 = createGameSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws', {
     onStatus: ({ phase }) => fallbackPhases.push(phase),
     WebSocketCtor: FakeWebSocket,
     PeerConnectionCtor: StalledPeerConnection,
@@ -217,7 +217,7 @@ test('createGameSocket transparently falls back to WebSocket on RTC timeout or n
   resetRtcBackoff();
   markRtcBackoff(60000);
   let fetchCalled4 = 0;
-  const sock4 = createGameSocket('wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws', {
+  const sock4 = createGameSocket('wss://cs2-ws.example.com/perf/play/de_dust2/ws', {
     WebSocketCtor: FakeWebSocket,
     PeerConnectionCtor: StalledPeerConnection,
     fetchFn: async () => { fetchCalled4++; throw new Error('should skip rtc after markRtcBackoff'); },
@@ -232,7 +232,7 @@ test('createGameSocket transparently falls back to WebSocket on RTC timeout or n
 test('createGameSocket tries dynamic preferred wsFallbackUrls first and fails over to primary WS on error/timeout', async () => {
   resetRtcBackoff();
   const preferredUrl = 'wss://198.51.100.10:3244/perf/play/de_dust2/ws';
-  const primaryUrl = 'wss://cs2-ws.apikeygame.top/perf/play/de_dust2/ws';
+  const primaryUrl = 'wss://cs2-ws.example.com/perf/play/de_dust2/ws';
   const dialed = [];
   let failPreferredMode = null;
 
